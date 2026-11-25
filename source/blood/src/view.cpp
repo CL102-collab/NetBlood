@@ -4170,6 +4170,13 @@ void viewDrawScreen(bool worldOnly)
     int nPalette = 0;
     static ClockTicks lastUpdate;
     int defaultHoriz = gCenterHoriz ? 100 : 90;
+    bool isCamera = false;
+    int nCamScrAng = 0;
+
+#ifdef NOONE_EXTENSIONS
+    // The local sound proxy does not hold the camera's rendered view state.
+    isCamera = gModernMap && gView != gMe && isViewCamera(gView);
+#endif
 
 #ifdef USE_OPENGL
     polymostcenterhoriz = defaultHoriz;
@@ -4240,6 +4247,31 @@ void viewDrawScreen(bool worldOnly)
         int v4c = gView->swayWidth;
         int v48 = gView->swayHeight;
         int nSectnum = gView->pSprite->sectnum;
+
+#ifdef NOONE_EXTENSIONS
+        if (isCamera)
+        {
+            auto const* pCam = static_cast<VIEWCAMERA const*>(gView);
+
+            cA = pCam->viewAng;
+            nCamScrAng = pCam->scrAng;
+            q16horiz = pCam->viewSlope;
+
+            if (gViewInterpolate && !intermission)
+            {
+                cX = interpolate(pCam->ix, cX, gInterpolate);
+                cY = interpolate(pCam->iy, cY, gInterpolate);
+                cZ = interpolate(pCam->iz, cZ, gInterpolate);
+                cA = interpolateang(pCam->ia, cA, gInterpolate);
+                q16horiz = interpolate(pCam->ih, q16horiz, gInterpolate);
+                nCamScrAng = interpolateang(pCam->it, nCamScrAng, gInterpolate);
+            }
+
+            cA = fix16_from_int(cA);
+            q16horiz = fix16_from_int(q16horiz);
+        }
+        else
+#endif
         if (!intermission && (gViewInterpolate || netPredictActive()))
         {
             if (netPredictActive() && !gViewInterpolate) gInterpolate = 65536;
@@ -4318,7 +4350,15 @@ void viewDrawScreen(bool worldOnly)
             CalcPosition(gView->pSprite, (int*)&cX, (int*)&cY, (int*)&cZ, &nSectnum, fix16_to_int(cA), q16horiz);
         }
         const char bLink = CheckLink((int*)&cX, (int*)&cY, (int*)&cZ, &nSectnum);
-        int nTilt = gViewInterpolate ? interpolateang(gScreenTiltO, gScreenTilt, gInterpolate) : gScreenTilt;
+        int nTilt;
+
+        if (nCamScrAng)
+            nTilt = nCamScrAng;
+        else if (gViewInterpolate)
+            nTilt = interpolateang(gScreenTiltO, gScreenTilt, gInterpolate);
+        else
+            nTilt = gScreenTilt;
+
         char nPalCrystalBall = 0;
         bool bDelirium = powerupCheck(gView, kPwUpDeliriumShroom) > 0;
         static bool bDeliriumOld = false;
@@ -4808,7 +4848,7 @@ RORHACK:
         {
             viewDrawText(1, "PAUSED", 160, 10, 0, 0, 1, 0);
         }
-        else if (gView != gMe && !netCoopPlayerIsSpectator(myconnectindex))
+        else if (gView != gMe && !isCamera && !netCoopPlayerIsSpectator(myconnectindex))
         {
             sprintf(gTempStr, "] %s [", gProfile[gView->nPlayer].name);
             viewDrawText(0, gTempStr, 160, 10, 0, 0, 1, 0);
