@@ -46,6 +46,7 @@ void polymost_beginAmbientOcclusion(void);
 void polymost_cancelAmbientOcclusion(void);
 void polymost_applyAmbientOcclusion(void);
 void polymost_ambientOcclusionDepthWrite(bool enabled);
+void polymost_drawVoxelElements(GLuint vertexBuffer, GLuint indexBuffer, GLsizei indexCount, uint32_t voxelId);
 // Custom world renderers supply a positive-eye-Z perspective and its inverse
 // camera transform into isotropic Build coordinates (x, y, z / 16).
 // Call after beginAmbientOcclusion; both passes use this view until cancellation.

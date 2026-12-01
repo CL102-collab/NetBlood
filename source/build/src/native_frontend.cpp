@@ -168,6 +168,7 @@ NativeDrawState snapshot()
         kind = it->second.kind;
     }
     auto &u = out.uniforms;
+    u.voxelId[0] = state.draw.uniforms.voxelId[0];
     memcpy(u.modelView, state.modelView.back().data(), sizeof(u.modelView));
     // Polymost's compatibility shader consumes gl_ModelViewProjectionMatrix,
     // which OpenGL precomposes on the CPU. Multiplying M*v and then P*result on
@@ -1319,6 +1320,11 @@ void APIENTRY vkfSamplerParameteri(GLuint, GLenum, GLint) { fail("sampler object
 FRONTEND_DISPATCH(DECLARE_SAVED)
 #undef DECLARE_SAVED
 } // namespace
+
+void nativeFrontendSetVoxelId(uint32_t id)
+{
+    state.draw.uniforms.voxelId[0] = id;
+}
 
 void nativeFrontendInstall(int width, int height)
 {

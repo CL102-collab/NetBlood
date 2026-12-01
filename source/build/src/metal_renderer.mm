@@ -28,6 +28,8 @@ constexpr NSUInteger kSubmissionBytes = 64u * 1024u * 1024u;
 constexpr unsigned kFramesInFlight = 3;
 constexpr MTLPixelFormat kColorFormat = MTLPixelFormatBGRA8Unorm;
 constexpr MTLPixelFormat kDepthFormat = MTLPixelFormatDepth32Float_Stencil8;
+constexpr MTLPixelFormat kVoxelIdFormat = MTLPixelFormatR32Uint;
+constexpr NSUInteger kVoxelIdAttachment = 1;
 
 struct StreamPage
 {
@@ -61,7 +63,7 @@ template<size_t Count> struct StateKey
     std::array<uint32_t, Count> values;
     bool operator<(StateKey const &other) const { return values < other.values; }
 };
-using PipelineKey = StateKey<5>;
+using PipelineKey = StateKey<6>;
 using DepthKey = StateKey<10>;
 using SamplerKey = StateKey<7>;
 
@@ -110,6 +112,7 @@ struct Backend
     id<MTLDepthStencilState> noDepth = nil;
     id<MTLSamplerState> nearestSampler = nil, presentSampler = nil;
     id<MTLTexture> color = nil, depth = nil, stencil = nil;
+    id<MTLTexture> voxelIds = nil;
     id<MTLCommandBuffer> command = nil;
     id<MTLRenderCommandEncoder> render = nil;
     id<MTLBlitCommandEncoder> blit = nil;
@@ -231,6 +234,11 @@ MTLRenderPassDescriptor *scenePass()
     pass.colorAttachments[0].loadAction = g.initialized ? MTLLoadActionLoad : MTLLoadActionClear;
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
     pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+    auto voxelIds = pass.colorAttachments[kVoxelIdAttachment];
+    voxelIds.texture = g.voxelIds;
+    voxelIds.loadAction = g.initialized ? MTLLoadActionLoad : MTLLoadActionClear;
+    voxelIds.storeAction = MTLStoreActionStore;
+    voxelIds.clearColor = MTLClearColorMake(0, 0, 0, 0);
     pass.depthAttachment.texture = g.depth;
     pass.depthAttachment.loadAction = g.initialized ? MTLLoadActionLoad : MTLLoadActionClear;
     pass.depthAttachment.storeAction = MTLStoreActionStore;
@@ -366,7 +374,9 @@ id<MTLRenderPipelineState> pipeline(NativeDrawState const &state)
     if (state.colorWrite[1]) mask |= MTLColorWriteMaskGreen;
     if (state.colorWrite[2]) mask |= MTLColorWriteMaskBlue;
     if (state.colorWrite[3]) mask |= MTLColorWriteMaskAlpha;
-    PipelineKey key = {{state.blend, state.blendSrc, state.blendDst, state.blendEquation, mask}};
+    // The stencil marker identifies valid voxel IDs when the AO pass samples them.
+    bool const writeVoxelId = state.depthTest && state.depthWrite && state.uniforms.voxelId[0] != 0;
+    PipelineKey key = {{state.blend, state.blendSrc, state.blendDst, state.blendEquation, mask, writeVoxelId}};
     auto found = g.pipelines.find(key);
     if (found != g.pipelines.end()) return found->second;
     MTLRenderPipelineDescriptor *descriptor = [MTLRenderPipelineDescriptor new];
@@ -374,6 +384,9 @@ id<MTLRenderPipelineState> pipeline(NativeDrawState const &state)
     descriptor.vertexFunction = g.vertex;
     descriptor.fragmentFunction = g.fragment;
     descriptor.colorAttachments[0].pixelFormat = kColorFormat;
+    auto voxelIds = descriptor.colorAttachments[kVoxelIdAttachment];
+    voxelIds.pixelFormat = kVoxelIdFormat;
+    voxelIds.writeMask = writeVoxelId ? MTLColorWriteMaskRed : MTLColorWriteMaskNone;
     descriptor.depthAttachmentPixelFormat = kDepthFormat;
     descriptor.stencilAttachmentPixelFormat = kDepthFormat;
     auto attachment = descriptor.colorAttachments[0];
@@ -543,16 +556,20 @@ bool createTargets(int width, int height)
     descriptor.storageMode = MTLStorageModePrivate;
     descriptor.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
     id<MTLTexture> color = [g.device newTextureWithDescriptor:descriptor];
+    descriptor.pixelFormat = kVoxelIdFormat;
+    id<MTLTexture> voxelIds = [g.device newTextureWithDescriptor:descriptor];
     descriptor.pixelFormat = kDepthFormat;
     descriptor.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
     id<MTLTexture> depth = [g.device newTextureWithDescriptor:descriptor];
     id<MTLTexture> stencil = [depth newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8];
-    if (!color || !depth || !stencil) return fail("Cannot allocate the scene color/depth/stencil targets");
+    if (!color || !depth || !stencil || !voxelIds) return fail("Cannot allocate the scene render targets");
     color.label = @"NetBlood logical-resolution scene color";
     depth.label = @"NetBlood world depth and room-over-room stencil";
+    voxelIds.label = @"NetBlood voxel instance IDs for ambient occlusion";
     g.color = color;
     g.depth = depth;
     g.stencil = stencil;
+    g.voxelIds = voxelIds;
     g.width = width;
     g.height = height;
     g.initialized = false;
@@ -1028,6 +1045,7 @@ bool metalAmbientOcclusion(float const projection[16], int const worldViewport[4
         [encoder setFragmentBuffer:allocation.buffer offset:allocation.offset atIndex:0];
         [encoder setFragmentTexture:g.depth atIndex:0];
         [encoder setFragmentTexture:g.stencil atIndex:1];
+        [encoder setFragmentTexture:g.voxelIds atIndex:2];
         [encoder setFragmentSamplerState:g.nearestSampler atIndex:0];
         [encoder setViewport:MTLViewport{0, 0, double(g.width), double(g.height), 0, 1}];
         [encoder setScissorRect:scissor];

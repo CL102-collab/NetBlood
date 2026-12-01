@@ -198,6 +198,8 @@ static GLuint polymost1CurrentShaderProgramID = 0;
 static GLuint polymost1BasicShaderProgramID = 0;
 static GLuint polymost1ExtendedShaderProgramID = 0;
 static bool ambientOcclusionWorld = false;
+static bool             ambientOcclusionDepthWritable    = false;
+static constexpr GLuint kAmbientOcclusionStencil         = kAmbientOcclusionWorldStencil | kAmbientOcclusionVoxelStencil;
 static bool realtimeLightingView = false;
 static bool customWorldEffectsView = false;
 static float realtimeLightingEyeToWorld[16], realtimeLightingProjection[16];
@@ -206,6 +208,29 @@ static bool ambientOcclusionFailed = false;
 static GLuint ambientOcclusionTexture = 0, ambientOcclusionFramebuffer = 0, ambientOcclusionProgram = 0;
 static int ambientOcclusionWidth = 0, ambientOcclusionHeight = 0;
 static GLint ambientOcclusionUniforms[6] = { -1, -1, -1, -1, -1, -1 };
+#ifndef EDUKE32_GLES
+static GLuint ambientOcclusionVoxelTexture = 0, ambientOcclusionVoxelProgram = 0;
+static GLint  ambientOcclusionVoxelSampler = -1, ambientOcclusionHasVoxels = -1;
+static bool   ambientOcclusionVoxelTargetFailed = false;
+static struct
+{
+    GLint id, rotation, usePalette, useColorOnly, texturePosSize, halfTexelSize, clamp, npot;
+} ambientOcclusionVoxelUniforms;
+struct AmbientOcclusionVoxel
+{
+    uint32_t id;
+    GLuint   vertexBuffer, indexBuffer;
+    GLsizei  indexCount;
+    GLfloat  projection[16], modelView[16], rotation[16];
+    GLint    viewport[4], scissor[4], frontFace;
+    bool     scissorEnabled;
+    GLint    texture, sampler, alphaFunc;
+    GLfloat  textureMatrix[16], color[4], alphaRef, usePalette, useColorOnly;
+    vec4f_t  texturePosSize, npot;
+    vec2f_t  halfTexelSize, clamp;
+};
+static std::vector<AmbientOcclusionVoxel> ambientOcclusionVoxels;
+#endif
 extern char const *ambient_occlusion;
 static GLint polymost1TexSamplerLoc = -1;
 static GLint polymost1PalSwapSamplerLoc = -1;
@@ -520,6 +545,13 @@ static void polymost_resetAmbientOcclusion()
     if (ambientOcclusionTexture) glDeleteTextures(1, &ambientOcclusionTexture);
 #ifndef EDUKE32_GLES
     if (ambientOcclusionFramebuffer) glDeleteFramebuffers(1, &ambientOcclusionFramebuffer);
+    if (ambientOcclusionVoxelTexture)
+        glDeleteTextures(1, &ambientOcclusionVoxelTexture);
+    if (ambientOcclusionVoxelProgram)
+        glDeleteProgram(ambientOcclusionVoxelProgram);
+    ambientOcclusionVoxelTexture = ambientOcclusionVoxelProgram = 0;
+    ambientOcclusionVoxelTargetFailed                           = false;
+    ambientOcclusionVoxels.clear();
 #endif
     if (ambientOcclusionProgram) glDeleteProgram(ambientOcclusionProgram);
     ambientOcclusionTexture = ambientOcclusionFramebuffer = ambientOcclusionProgram = 0;
@@ -542,25 +574,98 @@ void polymost_cancelAmbientOcclusion()
 void polymost_beginAmbientOcclusion()
 {
     polymost_cancelAmbientOcclusion();
+#ifndef EDUKE32_GLES
+    ambientOcclusionVoxels.clear();
+#endif
     bool const lighting = r_realtimelighting && videoUsesPolymost();
     // The high stencil bit is also the lighting mask. Keep recording it with
     // AO disabled, so lighting never reaches skies, portals or the HUD.
     if ((!r_ambientocclusion && !lighting) || !videoUsesPolymost() || (ambientOcclusionFailed && !lighting)) return;
     ambientOcclusionWorld = true;
-    // Mirrors have already finished. Reserve only the high stencil bit, so
-    // their low-bit clip masks remain intact until the next mirror prepass.
-    glStencilMask(128);
+    // Keep the low stencil bits used by mirror clip masks intact.
+    ambientOcclusionDepthWritable = true;
+    glStencilMask(kAmbientOcclusionStencil);
     glClearStencil(0);
     glClear(GL_STENCIL_BUFFER_BIT);
     buildgl_setEnabled(GL_STENCIL_TEST);
-    glStencilFunc(GL_ALWAYS, 128, 128);
+    glStencilFunc(GL_ALWAYS, kAmbientOcclusionWorldStencil, kAmbientOcclusionStencil);
     glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
 }
 
 void polymost_ambientOcclusionDepthWrite(bool enabled)
 {
     // A translucent particle must not make the sky/depth beneath it eligible.
-    if (ambientOcclusionWorld) glStencilMask(enabled ? 128 : 0);
+    if (ambientOcclusionWorld)
+    {
+        ambientOcclusionDepthWritable = enabled;
+        glStencilMask(enabled ? kAmbientOcclusionStencil : 0);
+    }
+}
+
+void polymost_drawVoxelElements(GLuint vertexBuffer, GLuint indexBuffer, GLsizei indexCount, uint32_t voxelId)
+{
+    bool markVoxel = ambientOcclusionWorld && ambientOcclusionDepthWritable && r_ambientocclusion && glIsEnabled(GL_DEPTH_TEST);
+    if (markVoxel)
+    {
+        GLboolean depthMask;
+        glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
+        markVoxel = depthMask != GL_FALSE;
+    }
+
+    if (markVoxel)
+    {
+        glStencilFunc(GL_ALWAYS, kAmbientOcclusionStencil, kAmbientOcclusionStencil);
+#if defined(USE_VULKAN) || defined(USE_METAL)
+        if (nativeActive())
+            nativeFrontendSetVoxelId(voxelId);
+        else
+#endif
+        {
+#ifndef EDUKE32_GLES
+            AmbientOcclusionVoxel voxel = {};
+            voxel.id                    = voxelId;
+            voxel.vertexBuffer          = vertexBuffer;
+            voxel.indexBuffer           = indexBuffer;
+            voxel.indexCount            = indexCount;
+            glGetFloatv(GL_PROJECTION_MATRIX, voxel.projection);
+            glGetFloatv(GL_MODELVIEW_MATRIX, voxel.modelView);
+            glGetIntegerv(GL_VIEWPORT, voxel.viewport);
+            glGetIntegerv(GL_FRONT_FACE, &voxel.frontFace);
+            voxel.scissorEnabled = glIsEnabled(GL_SCISSOR_TEST);
+            if (voxel.scissorEnabled)
+                glGetIntegerv(GL_SCISSOR_BOX, voxel.scissor);
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &voxel.texture);
+            if (glinfo.samplerobjects)
+                glGetIntegerv(GL_SAMPLER_BINDING, &voxel.sampler);
+            glGetFloatv(GL_TEXTURE_MATRIX, voxel.textureMatrix);
+            glGetFloatv(GL_CURRENT_COLOR, voxel.color);
+            voxel.alphaFunc = GL_ALWAYS;
+            if (glIsEnabled(GL_ALPHA_TEST))
+            {
+                glGetIntegerv(GL_ALPHA_TEST_FUNC, &voxel.alphaFunc);
+                glGetFloatv(GL_ALPHA_TEST_REF, &voxel.alphaRef);
+            }
+            voxel.usePalette     = polymost1UsePalette;
+            voxel.useColorOnly   = polymost1UseColorOnly;
+            voxel.texturePosSize = polymost1TexturePosSize;
+            voxel.halfTexelSize  = polymost1HalfTexelSize;
+            voxel.clamp          = polymost1Clamp;
+            voxel.npot           = polymost1NPOTEmulation;
+            Bmemcpy(voxel.rotation, polymost1RotMatrix, sizeof(voxel.rotation));
+            ambientOcclusionVoxels.push_back(voxel);
+#endif
+        }
+    }
+
+    glDrawElements(GL_TRIANGLES, indexCount, GL_UNSIGNED_INT, nullptr);
+    if (markVoxel)
+    {
+#if defined(USE_VULKAN) || defined(USE_METAL)
+        if (nativeActive())
+            nativeFrontendSetVoxelId(0);
+#endif
+        glStencilFunc(GL_ALWAYS, kAmbientOcclusionWorldStencil, kAmbientOcclusionStencil);
+    }
 }
 
 void polymost_setWorldEffectsView(float const projection[16], float const eyeToWorld[16], int const viewport[4])
@@ -656,12 +761,20 @@ static bool polymost_createAmbientOcclusion(int depthBits)
     if (!ambientOcclusionProgram)
     {
         char const vertexSource[] = "#version 120\nvoid main() { gl_Position = gl_Vertex; }\n";
-        std::string fragmentSource =
-            "#version 120\n"
-            "uniform sampler2D u_aoTexture;\n"
-            "uniform vec4 u_aoProjection, u_aoDepth, u_aoViewport, u_aoTarget;\n"
-            "uniform int u_aoMaskPass;\n"
-            "#define AO_DEPTH(uv) texture2D(u_aoTexture, uv).r\n";
+        std::string fragmentSource = "#version 120\n"
+                                     "uniform sampler2D u_aoTexture;\n"
+                                     "uniform sampler2D u_aoVoxelTexture;\n"
+                                     "uniform vec4 u_aoProjection, u_aoDepth, u_aoViewport, u_aoTarget;\n"
+                                     "uniform int u_aoMaskPass, u_aoHasVoxels;\n"
+                                     "#define AO_DEPTH(uv) texture2D(u_aoTexture, uv).r\n";
+        fragmentSource += "float aoVoxelId(vec2 uv) {\n"
+                          " if (u_aoHasVoxels == 0) return 0.0;\n"
+                          " const float byteBase = 256.0;\n"
+                          " vec3 bytes = floor(texture2D(u_aoVoxelTexture, uv).rgb * (byteBase - 1.0) + 0.5);\n"
+                          " return dot(bytes, vec3(1.0, byteBase, byteBase * byteBase));\n"
+                          "}\n"
+                          "#define AO_VOXEL_ID_TYPE float\n"
+                          "#define AO_VOXEL_ID(uv) aoVoxelId(uv)\n";
         fragmentSource += ambient_occlusion;
         fragmentSource +=
             "\nvoid main() {\n"
@@ -687,6 +800,8 @@ static bool polymost_createAmbientOcclusion(int depthBits)
         char const *names[] = { "u_aoProjection", "u_aoDepth", "u_aoViewport", "u_aoTarget", "u_aoTexture", "u_aoMaskPass" };
         for (int i = 0; i < 6; ++i)
             ambientOcclusionUniforms[i] = glGetUniformLocation(ambientOcclusionProgram, names[i]);
+        ambientOcclusionVoxelSampler = glGetUniformLocation(ambientOcclusionProgram, "u_aoVoxelTexture");
+        ambientOcclusionHasVoxels    = glGetUniformLocation(ambientOcclusionProgram, "u_aoHasVoxels");
     }
 
     if (!ambientOcclusionFramebuffer) glGenFramebuffers(1, &ambientOcclusionFramebuffer);
@@ -694,6 +809,11 @@ static bool polymost_createAmbientOcclusion(int depthBits)
     glBindTexture(GL_TEXTURE_2D, ambientOcclusionTexture);
     if (ambientOcclusionWidth != xdim || ambientOcclusionHeight != ydim)
     {
+        if (ambientOcclusionVoxelTexture)
+        {
+            glDeleteTextures(1, &ambientOcclusionVoxelTexture);
+            ambientOcclusionVoxelTexture = 0;
+        }
         GLenum format = depthBits == 32 ? GL_DEPTH32F_STENCIL8 : GL_DEPTH24_STENCIL8;
         GLenum type = depthBits == 32 ? GL_FLOAT_32_UNSIGNED_INT_24_8_REV : GL_UNSIGNED_INT_24_8;
         glTexImage2D(GL_TEXTURE_2D, 0, format, xdim, ydim, 0, GL_DEPTH_STENCIL, type, nullptr);
@@ -712,6 +832,160 @@ static bool polymost_createAmbientOcclusion(int depthBits)
     glDrawBuffer(GL_NONE);
     glReadBuffer(GL_NONE);
     return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+}
+
+static bool polymost_createAmbientOcclusionVoxelTarget()
+{
+    if (!ambientOcclusionVoxelProgram)
+    {
+        // Keep the scene shader's alpha calculation for masked voxel texels.
+        std::string fragmentSource = polymost1Frag;
+        auto const  versionEnd     = fragmentSource.find('\n', fragmentSource.find("#version"));
+        fragmentSource.insert(versionEnd + 1, "#define POLYMOST_VOXEL_IDS\n");
+        GLuint const vertex   = polymost2_compileShader(GL_VERTEX_SHADER, polymost1Vert);
+        GLuint const fragment = polymost2_compileShader(GL_FRAGMENT_SHADER, fragmentSource.c_str());
+        GLuint       program  = 0;
+        GLint        linked   = GL_FALSE;
+        if (vertex && fragment)
+        {
+            program = glCreateProgram();
+            glAttachShader(program, vertex);
+            glAttachShader(program, fragment);
+            glLinkProgram(program);
+            glGetProgramiv(program, GL_LINK_STATUS, &linked);
+        }
+        glDeleteShader(vertex);
+        glDeleteShader(fragment);
+        if (!linked)
+        {
+            glDeleteProgram(program);
+            return false;
+        }
+        ambientOcclusionVoxelProgram  = program;
+        ambientOcclusionVoxelUniforms = {
+            glGetUniformLocation(program, "u_voxelColor"),   glGetUniformLocation(program, "u_rotMatrix"),      glGetUniformLocation(program, "u_usePalette"),
+            glGetUniformLocation(program, "u_useColorOnly"), glGetUniformLocation(program, "u_texturePosSize"), glGetUniformLocation(program, "u_halfTexelSize"),
+            glGetUniformLocation(program, "u_clamp"),        glGetUniformLocation(program, "u_npotEmulation"),
+        };
+    }
+
+    if (!ambientOcclusionVoxelTexture)
+    {
+        glGenTextures(1, &ambientOcclusionVoxelTexture);
+        glBindTexture(GL_TEXTURE_2D, ambientOcclusionVoxelTexture);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, xdim, ydim, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ambientOcclusionVoxelTexture, 0);
+    glDrawBuffer(GL_COLOR_ATTACHMENT0);
+    if (glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+        return true;
+    glDrawBuffer(GL_NONE);
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+    return false;
+}
+
+static void polymost_drawAmbientOcclusionVoxelIds()
+{
+    // The scene stencil already selects visible voxel pixels. Resolve the
+    // closest voxel there using a fresh depth buffer so replay does not depend
+    // on identical depth rounding between the scene and offscreen passes.
+    glUseProgram(ambientOcclusionVoxelProgram);
+    glPushAttrib(GL_COLOR_BUFFER_BIT);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDisable(GL_DITHER);
+    glDisable(GL_COLOR_LOGIC_OP);
+    glClearColor(0.f, 0.f, 0.f, 0.f);
+    glDepthMask(GL_TRUE);
+    glClearDepth(1.);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+    glDepthRange(0., 1.);
+    glEnable(GL_STENCIL_TEST);
+    glStencilMask(0);
+    glStencilFunc(GL_EQUAL, kAmbientOcclusionStencil, kAmbientOcclusionStencil);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_BACK);
+    glEnable(GL_ALPHA_TEST);
+
+    GLint savedVertexBuffer, savedIndexBuffer;
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &savedVertexBuffer);
+    glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &savedIndexBuffer);
+    glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glDisableClientState(GL_COLOR_ARRAY);
+    glClientActiveTexture(GL_TEXTURE0);
+    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    glMatrixMode(GL_TEXTURE);
+    glPushMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+
+    constexpr uint32_t byteMask          = UINT8_MAX;
+    constexpr float    normalizeByte     = 1.f / byteMask;
+    constexpr uint32_t byteBits          = 8;
+    constexpr GLsizei  voxelVertexStride = 5 * sizeof(GLfloat);
+    auto const        &uniforms          = ambientOcclusionVoxelUniforms;
+    for (auto const &voxel : ambientOcclusionVoxels)
+    {
+        glViewport(voxel.viewport[0], voxel.viewport[1], voxel.viewport[2], voxel.viewport[3]);
+        if (voxel.scissorEnabled)
+        {
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(voxel.scissor[0], voxel.scissor[1], voxel.scissor[2], voxel.scissor[3]);
+        }
+        else
+            glDisable(GL_SCISSOR_TEST);
+        glFrontFace(voxel.frontFace);
+        glAlphaFunc(voxel.alphaFunc, voxel.alphaRef);
+        glColor4fv(voxel.color);
+        glBindTexture(GL_TEXTURE_2D, voxel.texture);
+        if (glinfo.samplerobjects)
+            glBindSampler(0, voxel.sampler);
+        glMatrixMode(GL_TEXTURE);
+        glLoadMatrixf(voxel.textureMatrix);
+        glMatrixMode(GL_PROJECTION);
+        glLoadMatrixf(voxel.projection);
+        glMatrixMode(GL_MODELVIEW);
+        glLoadMatrixf(voxel.modelView);
+        glUniformMatrix4fv(uniforms.rotation, 1, GL_FALSE, voxel.rotation);
+        glUniform1f(uniforms.usePalette, voxel.usePalette);
+        glUniform1f(uniforms.useColorOnly, voxel.useColorOnly);
+        glUniform4fv(uniforms.texturePosSize, 1, &voxel.texturePosSize.x);
+        glUniform2fv(uniforms.halfTexelSize, 1, &voxel.halfTexelSize.x);
+        glUniform2fv(uniforms.clamp, 1, &voxel.clamp.x);
+        glUniform4fv(uniforms.npot, 1, &voxel.npot.x);
+        glUniform3f(uniforms.id, (voxel.id & byteMask) * normalizeByte, ((voxel.id >> byteBits) & byteMask) * normalizeByte,
+                    ((voxel.id >> (2 * byteBits)) & byteMask) * normalizeByte);
+        glBindBuffer(GL_ARRAY_BUFFER, voxel.vertexBuffer);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, voxel.indexBuffer);
+        glVertexPointer(3, GL_FLOAT, voxelVertexStride, nullptr);
+        glTexCoordPointer(2, GL_FLOAT, voxelVertexStride, reinterpret_cast<void const *>(3 * sizeof(GLfloat)));
+        glDrawElements(GL_TRIANGLES, voxel.indexCount, GL_UNSIGNED_INT, nullptr);
+    }
+
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_TEXTURE);
+    glPopMatrix();
+    glPopClientAttrib();
+    glBindBuffer(GL_ARRAY_BUFFER, savedVertexBuffer);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, savedIndexBuffer);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_ALPHA_TEST);
+    glPopAttrib();
+    if (glinfo.samplerobjects)
+        glBindSampler(0, 0);
 }
 
 static void polymost_ambientOcclusionTriangle()
@@ -779,7 +1053,7 @@ void polymost_applyAmbientOcclusion()
     }
     glPushAttrib(GL_ALL_ATTRIB_BITS);
     glActiveTexture(GL_TEXTURE0);
-    GLint previousSampler = 0;
+    GLint previousSampler = 0, previousVoxelSampler = 0;
     if (glinfo.samplerobjects)
     {
         glGetIntegerv(GL_SAMPLER_BINDING, &previousSampler);
@@ -788,19 +1062,32 @@ void polymost_applyAmbientOcclusion()
     bool const ready = polymost_createAmbientOcclusion(depthBits);
     if (ready)
     {
+        bool hasVoxels = !ambientOcclusionVoxels.empty() && !ambientOcclusionVoxelTargetFailed;
+        if (hasVoxels && !polymost_createAmbientOcclusionVoxelTarget())
+        {
+            ambientOcclusionVoxelTargetFailed = true;
+            hasVoxels                         = false;
+            LOG_F(WARNING, "Voxel ambient occlusion IDs are unavailable: OpenGL could not create the voxel ID target.");
+        }
         glDisable(GL_SCISSOR_TEST);
         glBindFramebuffer(GL_READ_FRAMEBUFFER, previousDrawFramebuffer);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, ambientOcclusionFramebuffer);
-        glBlitFramebuffer(0, 0, xdim, ydim, 0, 0, xdim, ydim,
-                          GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
-        glViewport(0, 0, xdim, ydim);
-        glUseProgram(ambientOcclusionProgram);
+        GLbitfield const sceneCopy = hasVoxels ? GL_STENCIL_BUFFER_BIT : GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
+        glBlitFramebuffer(0, 0, xdim, ydim, 0, 0, xdim, ydim, sceneCopy, GL_NEAREST);
         glDisable(GL_ALPHA_TEST);
         glDisable(GL_BLEND);
         glDisable(GL_CULL_FACE);
         glDisable(GL_FOG);
         glDisable(GL_POLYGON_OFFSET_FILL);
         glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        if (hasVoxels)
+        {
+            polymost_drawAmbientOcclusionVoxelIds();
+            glDrawBuffer(GL_NONE);
+            glBlitFramebuffer(0, 0, xdim, ydim, 0, 0, xdim, ydim, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+        }
+        glViewport(0, 0, xdim, ydim);
+        glUseProgram(ambientOcclusionProgram);
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
         // Sanitize only our private depth copy: sky and portal planes must not
         // occlude neighboring world pixels or receive contact shading.
@@ -811,13 +1098,24 @@ void polymost_applyAmbientOcclusion()
         glDepthRange(0., 1.);
         glEnable(GL_STENCIL_TEST);
         glStencilMask(0);
-        glStencilFunc(GL_EQUAL, 0, 128);
+        glStencilFunc(GL_EQUAL, 0, kAmbientOcclusionWorldStencil);
         glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
         glUniform1i(ambientOcclusionUniforms[5], 1);
         polymost_ambientOcclusionTriangle();
 
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previousDrawFramebuffer);
         glBindTexture(GL_TEXTURE_2D, ambientOcclusionTexture);
+        if (hasVoxels)
+        {
+            glActiveTexture(GL_TEXTURE1);
+            if (glinfo.samplerobjects)
+            {
+                glGetIntegerv(GL_SAMPLER_BINDING, &previousVoxelSampler);
+                glBindSampler(1, 0);
+            }
+            glBindTexture(GL_TEXTURE_2D, ambientOcclusionVoxelTexture);
+            glActiveTexture(GL_TEXTURE0);
+        }
         glDisable(GL_STENCIL_TEST);
         glDisable(GL_DEPTH_TEST);
         glDepthMask(GL_FALSE);
@@ -833,15 +1131,20 @@ void polymost_applyAmbientOcclusion()
         glUniform4f(ambientOcclusionUniforms[2], float(viewport[0]), float(viewport[1]), float(viewport[2]), float(viewport[3]));
         glUniform4f(ambientOcclusionUniforms[3], 1.f / xdim, 1.f / ydim, strength, 0.f);
         glUniform1i(ambientOcclusionUniforms[4], 0);
+        glUniform1i(ambientOcclusionVoxelSampler, hasVoxels ? 1 : 0);
+        glUniform1i(ambientOcclusionHasVoxels, hasVoxels);
         glUniform1i(ambientOcclusionUniforms[5], 0);
         polymost_ambientOcclusionTriangle();
+        if (hasVoxels && glinfo.samplerobjects)
+            glBindSampler(1, previousVoxelSampler);
     }
     if (glBindFramebuffer)
     {
         glBindFramebuffer(GL_READ_FRAMEBUFFER, previousReadFramebuffer);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previousDrawFramebuffer);
     }
-    if (glinfo.samplerobjects) glBindSampler(0, previousSampler);
+    if (glinfo.samplerobjects)
+        glBindSampler(0, previousSampler);
     glUseProgram(previousProgram);
     glPopAttrib();
     if (!ready)
@@ -3810,7 +4113,7 @@ static void polymost_drawpoly(vec2f_t const* const dpxy, int32_t const n, int32_
     {
         bool const validWorldDepth = !skyzbufferhack && !drawingskybox && waloff[globalpicnum] &&
             !(globalpicnum >= r_rortexture && globalpicnum < r_rortexture + r_rortexturerange);
-        glStencilFunc(GL_ALWAYS, validWorldDepth ? 128 : 0, 128);
+        glStencilFunc(GL_ALWAYS, validWorldDepth ? kAmbientOcclusionWorldStencil : 0, kAmbientOcclusionStencil);
     }
 
     if (!waloff[globalpicnum])
@@ -4256,7 +4559,8 @@ static void polymost_drawpoly(vec2f_t const* const dpxy, int32_t const n, int32_
     if (!waloff[globalpicnum])
         glColorMask(true, true, true, true);
 
-    if (ambientOcclusionWorld) glStencilFunc(GL_ALWAYS, 128, 128);
+    if (ambientOcclusionWorld)
+        glStencilFunc(GL_ALWAYS, kAmbientOcclusionWorldStencil, kAmbientOcclusionStencil);
 }
 
 

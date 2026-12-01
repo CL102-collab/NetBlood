@@ -64,7 +64,7 @@ struct PipelineKey
 {
     uint32_t topology, depthFunc, blendSrc, blendDst, blendEquation, cullFace, frontFace, polygonMode;
     uint32_t stencilFunc, stencilFail, stencilDepthFail, stencilPass;
-    uint32_t depthTest, depthWrite, blend, cull, stencilTest, depthBias, depthClamp, colorMask;
+    uint32_t depthTest, depthWrite, blend, cull, stencilTest, depthBias, depthClamp, colorMask, voxelIdWrite;
     bool operator<(PipelineKey const &rhs) const { return std::memcmp(this, &rhs, sizeof(*this)) < 0; }
 };
 
@@ -145,6 +145,11 @@ struct RecordingWorker
 struct RetiredImage { Image image; uint64_t serial; };
 struct RetiredBuffer { Buffer buffer; uint64_t serial; };
 
+constexpr VkFormat          kVoxelIdFormat        = VK_FORMAT_R32_UINT;
+constexpr VkImageUsageFlags kVoxelIdUsage         = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+constexpr uint32_t          kVoxelIdAttachment    = 2;
+constexpr uint32_t          kVoxelIdColorLocation = 1;
+
 struct AmbientOcclusion
 {
     VkDescriptorSetLayout descriptorLayout = VK_NULL_HANDLE;
@@ -155,7 +160,9 @@ struct AmbientOcclusion
     VkShaderModule vertexShader = VK_NULL_HANDLE, fragmentShader = VK_NULL_HANDLE;
     VkImageView depthView = VK_NULL_HANDLE, stencilView = VK_NULL_HANDLE;
     VkSampler sampler = VK_NULL_HANDLE;
+    Image                 voxelIds;
     bool supported = false, warned = false;
+    bool                  voxelIdsSupported = false, voxelIdsWritten = false, voxelIdsWarned = false;
 };
 
 // Keep the order identical to ambient_occlusion_vk.frag's std140 block and
@@ -729,7 +736,7 @@ VkPrimitiveTopology topology(uint32_t value)
     }
 }
 
-VkPipeline pipeline(VulkanDrawState const &state)
+VkPipeline pipeline(VulkanDrawState const &state, bool voxelIdWrite)
 {
     PipelineKey key = {};
     key.topology = state.topology;
@@ -751,6 +758,7 @@ VkPipeline pipeline(VulkanDrawState const &state)
     key.stencilTest = state.stencilTest;
     key.depthBias = state.depthBias;
     key.depthClamp = state.depthClamp;
+    key.voxelIdWrite     = voxelIdWrite;
     for (unsigned i = 0; i < 4; ++i) if (state.colorWrite[i]) key.colorMask |= 1u << i;
     auto existing = g.pipelines.find(key);
     if (existing != g.pipelines.end()) return existing->second;
@@ -827,7 +835,8 @@ VkPipeline pipeline(VulkanDrawState const &state)
     depth.front.depthFailOp = stencilOperation(state.stencilDepthFail);
     depth.front.compareOp = comparison(state.stencilFunc);
     depth.back = depth.front;
-    VkPipelineColorBlendAttachmentState attachment = {};
+    VkPipelineColorBlendAttachmentState attachments[2] = {};
+    auto                               &attachment     = attachments[0];
     attachment.blendEnable = state.blend;
     attachment.srcColorBlendFactor = blendFactor(state.blendSrc);
     attachment.dstColorBlendFactor = blendFactor(state.blendDst);
@@ -836,10 +845,17 @@ VkPipeline pipeline(VulkanDrawState const &state)
     attachment.dstAlphaBlendFactor = attachment.dstColorBlendFactor;
     attachment.alphaBlendOp = attachment.colorBlendOp;
     attachment.colorWriteMask = key.colorMask;
+    // The stencil marker identifies ID texels belonging to the current depth
+    // surface. Only a voxel depth write needs to update the integer target.
+    auto &idAttachment = attachments[kVoxelIdColorLocation];
+    if (!g.ao.voxelIdsSupported)
+        idAttachment = attachment;
+    else if (voxelIdWrite)
+        idAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT;
     VkPipelineColorBlendStateCreateInfo blending = {};
     blending.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-    blending.attachmentCount = 1;
-    blending.pAttachments = &attachment;
+    blending.attachmentCount                     = 2;
+    blending.pAttachments                        = attachments;
     VkDynamicState dynamics[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BIAS,
         VK_DYNAMIC_STATE_LINE_WIDTH, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
         VK_DYNAMIC_STATE_STENCIL_REFERENCE };
@@ -1228,7 +1244,7 @@ bool flushDrawPackets()
 
 bool createRenderPass()
 {
-    VkAttachmentDescription attachments[2] = {};
+    VkAttachmentDescription attachments[3] = {};
     attachments[0].format = VK_FORMAT_R8G8B8A8_UNORM;
     attachments[0].samples = VK_SAMPLE_COUNT_1_BIT;
     attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
@@ -1241,12 +1257,16 @@ bool createRenderPass()
     attachments[1].loadOp = attachments[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
     attachments[1].storeOp = attachments[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
     attachments[1].initialLayout = attachments[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-    VkAttachmentReference color = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+    attachments[kVoxelIdAttachment]                           = attachments[0];
+    attachments[kVoxelIdAttachment].format                    = kVoxelIdFormat;
+    // Keep shader output locations stable when this device cannot retain IDs.
+    uint32_t const        voxelIdAttachment = g.ao.voxelIdsSupported ? kVoxelIdAttachment : VK_ATTACHMENT_UNUSED;
+    VkAttachmentReference colors[]          = { { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL }, { voxelIdAttachment, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL } };
     VkAttachmentReference depth = { 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
     VkSubpassDescription subpass = {};
     subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    subpass.colorAttachmentCount = 1;
-    subpass.pColorAttachments = &color;
+    subpass.colorAttachmentCount            = 2;
+    subpass.pColorAttachments               = colors;
     subpass.pDepthStencilAttachment = &depth;
     VkSubpassDependency dependencies[2] = {};
     dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
@@ -1266,7 +1286,7 @@ bool createRenderPass()
     dependencies[1].dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
     VkRenderPassCreateInfo info = {};
     info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-    info.attachmentCount = 2;
+    info.attachmentCount          = g.ao.voxelIdsSupported ? 3 : 2;
     info.pAttachments = attachments;
     info.subpassCount = 1;
     info.pSubpasses = &subpass;
@@ -1278,8 +1298,8 @@ bool createRenderPass()
 bool createAmbientOcclusionResources()
 {
     if (!g.ao.supported) return true;
-    VkDescriptorSetLayoutBinding bindings[3] = {};
-    for (uint32_t i = 0; i < 3; ++i)
+    VkDescriptorSetLayoutBinding bindings[4] = {};
+    for (uint32_t i = 0; i < 4; ++i)
     {
         bindings[i].binding = i;
         bindings[i].descriptorType = i ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -1288,7 +1308,7 @@ bool createAmbientOcclusionResources()
     }
     VkDescriptorSetLayoutCreateInfo descriptor = {};
     descriptor.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    descriptor.bindingCount = 3;
+    descriptor.bindingCount                    = 4;
     descriptor.pBindings = bindings;
     if (!check(vkCreateDescriptorSetLayout(g.device, &descriptor, nullptr, &g.ao.descriptorLayout), "create AO descriptor layout")) return false;
     VkPipelineLayoutCreateInfo layout = {};
@@ -1668,6 +1688,8 @@ void destroyTargets()
     g.framebuffer = VK_NULL_HANDLE;
     destroyImage(g.color);
     destroyImage(g.depth);
+    destroyImage(g.ao.voxelIds);
+    g.ao.voxelIdsWritten = false;
     if (g.swapchain) vkDestroySwapchainKHR(g.device, g.swapchain, nullptr);
     g.swapchain = VK_NULL_HANDLE;
     g.swapImages.clear();
@@ -1768,11 +1790,13 @@ bool createTargets(int width, int height)
                      VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                          (g.ao.supported ? VK_IMAGE_USAGE_SAMPLED_BIT : 0),
                      VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) return false;
-    VkImageView attachments[] = { g.color.view, g.depth.view };
+    if (g.ao.voxelIdsSupported && !createImage(g.ao.voxelIds, extent.width, extent.height, 1, kVoxelIdFormat, kVoxelIdUsage, VK_IMAGE_ASPECT_COLOR_BIT))
+        return false;
+    VkImageView             attachments[] = { g.color.view, g.depth.view, g.ao.voxelIds.view };
     VkFramebufferCreateInfo framebuffer = {};
     framebuffer.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
     framebuffer.renderPass = g.renderPass;
-    framebuffer.attachmentCount = 2;
+    framebuffer.attachmentCount           = g.ao.voxelIdsSupported ? 3 : 2;
     framebuffer.pAttachments = attachments;
     framebuffer.width = extent.width;
     framebuffer.height = extent.height;
@@ -1806,6 +1830,17 @@ bool createTargets(int width, int height)
     imageBarrier(g.color.handle, VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                  VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+    if (g.ao.voxelIdsSupported)
+    {
+        VkImage const ids = g.ao.voxelIds.handle;
+        imageBarrier(ids, VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                     VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkClearColorValue const empty = {};
+        vkCmdClearColorImage(currentSlot().command, ids, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &empty, 1, &colorRange);
+        imageBarrier(ids, VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+                     VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+    }
     VkImageAspectFlags aspects = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
     imageBarrier(g.depth.handle, aspects, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                  0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
@@ -1938,6 +1973,7 @@ bool initialize(SDL_Window *window, int width, int height, int vsync)
     enabled.fillModeNonSolid = g.features.fillModeNonSolid;
     enabled.wideLines = g.features.wideLines;
     enabled.depthClamp = g.features.depthClamp;
+    enabled.independentBlend                   = g.features.independentBlend;
     float priority = 1.f;
     VkDeviceQueueCreateInfo queue = {};
     queue.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
@@ -1992,6 +2028,13 @@ bool initialize(SDL_Window *window, int width, int height, int vsync)
             vkGetPhysicalDeviceImageFormatProperties(g.physical, g.depthFormat, VK_IMAGE_TYPE_2D,
                 VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
                 VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, 0, &imageProperties) == VK_SUCCESS;
+
+        vkGetPhysicalDeviceFormatProperties(g.physical, kVoxelIdFormat, &properties);
+        VkFormatFeatureFlags const idFeatures = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+        g.ao.voxelIdsSupported
+        = g.ao.supported && enabled.independentBlend && (properties.optimalTilingFeatures & idFeatures) == idFeatures
+          && vkGetPhysicalDeviceImageFormatProperties(g.physical, kVoxelIdFormat, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, kVoxelIdUsage, 0, &imageProperties)
+             == VK_SUCCESS;
     }
     VkDescriptorSetLayoutBinding bindings[6] = {};
     bindings[0].binding = 0;
@@ -2253,6 +2296,8 @@ bool vulkanAmbientOcclusion(float const projection[16], int const worldViewport[
     for (unsigned i = 0; i < 4; ++i) uniforms.viewport[i] = float(worldViewport[i]);
     uniforms.target[0] = 1.f / g.extent.width; uniforms.target[1] = 1.f / g.extent.height;
     uniforms.target[2] = strength;
+    bool const sampleVoxelIds                                     = g.ao.voxelIdsWritten;
+    uniforms.target[3]                                            = sampleVoxelIds ? 1.f : 0.f;
     std::memcpy(static_cast<uint8_t *>(currentSlot().stream.mapped) + offset, &uniforms, sizeof(uniforms));
 
     // Use the current fence-owned descriptor page. A postprocess descriptor may
@@ -2265,12 +2310,14 @@ bool vulkanAmbientOcclusion(float const projection[16], int const worldViewport[
     if (!allocateWorkerDescriptor(allocator, set)) return check(allocator.error, allocator.operation);
     ++currentSlot().descriptorCount;
     VkDescriptorBufferInfo uniform = { currentSlot().stream.handle, offset, sizeof(uniforms) };
-    VkDescriptorImageInfo images[2] = {
+    VkDescriptorImageInfo  images[3] = {
         { g.ao.sampler, g.ao.depthView, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL },
         { g.ao.sampler, g.ao.stencilView, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL },
+        { g.ao.sampler, sampleVoxelIds ? g.ao.voxelIds.view : g.ao.stencilView,
+          sampleVoxelIds ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL },
     };
-    VkWriteDescriptorSet writes[3] = {};
-    for (uint32_t i = 0; i < 3; ++i)
+    VkWriteDescriptorSet writes[4] = {};
+    for (uint32_t i = 0; i < 4; ++i)
     {
         writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[i].dstSet = set;
@@ -2280,13 +2327,17 @@ bool vulkanAmbientOcclusion(float const projection[16], int const worldViewport[
         if (i) writes[i].pImageInfo = &images[i - 1];
         else writes[i].pBufferInfo = &uniform;
     }
-    vkUpdateDescriptorSets(g.device, 3, writes, 0, nullptr);
+    vkUpdateDescriptorSets(g.device, 4, writes, 0, nullptr);
     VkImageAspectFlags const aspects = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
     imageBarrier(g.depth.handle, aspects, 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                  VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
                  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    if (sampleVoxelIds)
+        imageBarrier(g.ao.voxelIds.handle, VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                     VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     VkRenderPassBeginInfo begin = {};
     begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     begin.renderPass = g.ao.renderPass;
@@ -2307,6 +2358,10 @@ bool vulkanAmbientOcclusion(float const projection[16], int const worldViewport[
                  VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
+    if (sampleVoxelIds)
+        imageBarrier(g.ao.voxelIds.handle, VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                     VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
     return true;
 }
 
@@ -2538,10 +2593,19 @@ void vulkanDraw(VulkanVertex const *vertices, unsigned count, VulkanDrawState co
     VkDeviceSize uniformRelative = (vertexBytes + alignment - 1) & ~(alignment - 1);
     VkDeviceSize offset;
     if (!reserveStream(uniformRelative + sizeof(VulkanUniforms), alignment, offset)) return;
+    bool const markedVoxelDepth = state.depthWrite && state.depthTest && state.stencilTest && state.stencilPass == GL_REPLACE && state.uniforms.voxelId[0]
+                                  && (state.stencilReference & state.stencilWriteMask & kAmbientOcclusionVoxelStencil);
+    bool const writeVoxelId = markedVoxelDepth && g.ao.voxelIdsSupported;
+    if (markedVoxelDepth && !g.ao.voxelIdsSupported && g.ao.supported && !g.ao.voxelIdsWarned)
+    {
+        std::fprintf(stderr, "Vulkan: voxel ambient-occlusion IDs require independent blending and a sampled integer attachment\n");
+        g.ao.voxelIdsWarned = true;
+    }
     DrawPacket packet = {};
     packet.state = state;
-    packet.pipeline = pipeline(state);
+    packet.pipeline   = pipeline(state, writeVoxelId);
     if (!packet.pipeline) return;
+    g.ao.voxelIdsWritten |= writeVoxelId;
     for (unsigned i = 0; i < 5; ++i)
     {
         auto texture = g.textures.find(state.samplers[i].texture);
@@ -2582,6 +2646,11 @@ void vulkanClear(uint32_t mask, float const color[4], float depth, uint32_t sten
     if (!state.depthWrite) mask &= ~GL_DEPTH_BUFFER_BIT;
     if (!(state.stencilWriteMask & 255u)) mask &= ~GL_STENCIL_BUFFER_BIT;
     if (!mask) return;
+    bool const clearVoxelIds = g.ao.voxelIdsWritten && (mask & GL_DEPTH_BUFFER_BIT);
+    bool const clearVoxelStencil
+    = (mask & GL_STENCIL_BUFFER_BIT) && (state.stencilWriteMask & kAmbientOcclusionVoxelStencil) && !(stencil & kAmbientOcclusionVoxelStencil);
+    if ((clearVoxelIds || clearVoxelStencil) && rect.extent.width == g.extent.width && rect.extent.height == g.extent.height)
+        g.ao.voxelIdsWritten = false;
     // vkCmdClearAttachments has no per-channel/per-bit mask. A native fullscreen
     // draw preserves the exact OpenGL masks for the uncommon masked clear case.
     if (((mask & GL_COLOR_BUFFER_BIT) && !allColor) || ((mask & GL_STENCIL_BUFFER_BIT) && (state.stencilWriteMask & 255u) != 255u))
@@ -2626,10 +2695,12 @@ void vulkanClear(uint32_t mask, float const color[4], float depth, uint32_t sten
             std::copy(color, color + 4, vertices[i].color);
         }
         vulkanDraw(vertices, 3, clear);
-        return;
+        if (!clearVoxelIds)
+            return;
+        mask = 0;  // The draw applied the original masks, so only reset the IDs below.
     }
     if (!flushDrawPackets() || !beginRenderPass()) return;
-    VkClearAttachment attachments[2] = {};
+    VkClearAttachment attachments[3] = {};
     uint32_t count = 0;
     if (mask & GL_COLOR_BUFFER_BIT)
     {
@@ -2644,6 +2715,11 @@ void vulkanClear(uint32_t mask, float const color[4], float depth, uint32_t sten
                                         ((mask & GL_STENCIL_BUFFER_BIT) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
         attachments[count].clearValue.depthStencil = { std::max(0.f, std::min(1.f, depth)), stencil };
         ++count;
+    }
+    if (clearVoxelIds)
+    {
+        attachments[count].aspectMask        = VK_IMAGE_ASPECT_COLOR_BIT;
+        attachments[count++].colorAttachment = kVoxelIdColorLocation;
     }
     VkClearRect clearRect = { rect, 0, 1 };
     vkCmdClearAttachments(currentSlot().command, count, attachments, 1, &clearRect);

@@ -53,6 +53,9 @@ const vec4 c_vec4_one = vec4(c_one);
 const float c_wrapThreshold = 0.9;
 
 uniform vec4 u_colorCorrection;
+#ifdef POLYMOST_VOXEL_IDS
+uniform vec3 u_voxelColor;
+#endif
 const vec2 c_vec2_zero_one = vec2(c_zero, c_one);
 const vec4 c_vec4_luma_709 = vec4(0.2126, 0.7152, 0.0722, 0.0);
 
@@ -116,6 +119,9 @@ void main()
 
     color.a *= v_color.a;
 
+#ifdef POLYMOST_VOXEL_IDS
+    gl_FragColor = vec4(u_voxelColor, color.a);
+#else
     color.rgb = pow(color.rgb, vec3(u_brightness));
 
     vec4 v_cc = vec4(u_colorCorrection.x - c_one, 0.5 * -(u_colorCorrection.y-c_one), -(u_colorCorrection.z-c_one), 1.0);
@@ -126,4 +132,5 @@ void main()
                           (c_vec4_luma_709.zzzw * v_cc.z) + u_colorCorrection.wwzw,
                           c_vec2_zero_one.xxxy)
                    * color;
+#endif
 }

@@ -60,6 +60,9 @@ float ambientOcclusion(vec2 pixel)
     vec2 radiusPixels = 0.5 * u_aoViewport.zw * u_aoProjection.xy * radius / position.z;
     // Limit work to a local neighborhood even when the camera touches a wall.
     radiusPixels *= min(1.0, 64.0 / max(radiusPixels.x, radiusPixels.y));
+#ifdef AO_VOXEL_ID
+    AO_VOXEL_ID_TYPE centerId = AO_VOXEL_ID(pixel * u_aoTarget.xy);
+#endif
     float occlusion = 0.0;
     for (int direction = 0; direction < 8; ++direction)
     {
@@ -71,6 +74,10 @@ float ambientOcclusion(vec2 pixel)
             vec2 samplePixel = floor(pixel + ray * scale) + 0.5;
             float sampleDepth = aoReadDepth(samplePixel);
             if (sampleDepth >= 0.999999 || sampleDepth <= 0.0) continue;
+#ifdef AO_VOXEL_ID
+            // Same-instance depths still define the receiver's surface normal.
+            if (centerId != AO_VOXEL_ID_TYPE(0) && AO_VOXEL_ID(samplePixel * u_aoTarget.xy) == centerId) continue;
+#endif
             vec3 delta = aoPosition(samplePixel, sampleDepth) - position;
             float distanceToSample = length(delta);
             if (distanceToSample <= radius * 0.001 || distanceToSample >= radius) continue;

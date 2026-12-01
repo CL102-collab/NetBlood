@@ -925,8 +925,8 @@ void run(SDL_Window *window, unsigned workerCount)
 // The constant-colored geometry removes texture/shade variation from AO checks.
 // A flat front-facing wall must remain unoccluded. Two planes meeting in a
 // 90-degree concave corner must darken only near their common vertical edge.
-void ambientFrame(int width, int height, bool corner, bool apply, float strength = 1.f,
-                  bool eligible = true, bool hud = false, bool inset = false, bool isolated = false)
+void ambientFrame(int32_t width, int32_t height, bool corner, bool apply, float strength = 1.f, bool eligible = true, bool hud = false, bool inset = false,
+                  bool isolated = false, uint32_t leftVoxelId = 0, uint32_t rightVoxelId = 0)
 {
     VulkanDrawState state = defaults(width, height);
     float const background[] = { 0.12f, 0.23f, 0.34f, 1.f };
@@ -934,8 +934,7 @@ void ambientFrame(int width, int height, bool corner, bool apply, float strength
                 background, 1.f, 0, state);
     state.depthTest = true;
     state.stencilTest = true;
-    state.stencilReference = eligible ? 128 : 0;
-    state.stencilWriteMask = 128;
+    state.stencilWriteMask = kAmbientOcclusionWorldStencil | kAmbientOcclusionVoxelStencil;
     state.stencilPass = GL_REPLACE;
     if (isolated)
     {
@@ -958,8 +957,13 @@ void ambientFrame(int width, int height, bool corner, bool apply, float strength
     state.uniforms.projection[10] = isolated ? 1.f : 17.f / 15.f;
     state.uniforms.projection[11] = 1.f;
     state.uniforms.projection[14] = isolated ? -2.f : -32.f / 15.f;
-    auto wall = [&state](float left, float leftZ, float right, float rightZ)
+
+    auto wall = [&state, eligible](float left, float leftZ, float right, float rightZ, uint32_t voxelId)
     {
+        state.stencilReference = eligible ? kAmbientOcclusionWorldStencil : 0;
+        if (eligible && voxelId)
+            state.stencilReference |= kAmbientOcclusionVoxelStencil;
+        state.uniforms.voxelId[0]   = voxelId;
         float const positions[4][3] = {
             {left, -4.f, leftZ}, {right, -4.f, rightZ},
             {right, 4.f, rightZ}, {left, 4.f, leftZ}
@@ -980,10 +984,11 @@ void ambientFrame(int width, int height, bool corner, bool apply, float strength
     };
     if (corner)
     {
-        wall(-2.f, 2.f, 0.f, 4.f);
-        wall(0.f, 4.f, 2.f, 2.f);
+        wall(-2.f, 2.f, 0.f, 4.f, leftVoxelId);
+        wall(0.f, 4.f, 2.f, 2.f, rightVoxelId);
     }
-    else wall(-4.f, 4.f, 4.f, 4.f);
+    else
+        wall(-4.f, 4.f, 4.f, 4.f, leftVoxelId);
     if (apply)
         require(vulkanAmbientOcclusion(state.uniforms.projection, state.viewport, 2.f, strength, 0.06f),
                 "apply native GPU ambient occlusion");
@@ -1082,6 +1087,30 @@ void ambientSceneChecks(int width, int height)
         ambientWriteImage("corner-on", width, height, cornerOn);
     }
 
+    // Both IDs have the same low byte, which catches a truncated ID comparison.
+    constexpr uint32_t firstVoxelId = 0x100, secondVoxelId = 0x200, worldId = 0;
+
+    auto const voxelCorner = [&](uint32_t leftId, uint32_t rightId)
+    {
+        ambientFrame(width, height, true, true, 1.f, true, false, false, false, leftId, rightId);
+        return ambientImage(width, height);
+    };
+    require(voxelCorner(firstVoxelId, firstVoxelId) == cornerOff, "faces of the same voxel instance do not occlude each other");
+
+    constexpr size_t  probeOffsetDivisor = 32, rgbaChannels = 4;
+    constexpr uint8_t minimumDarkening = 2;
+
+    size_t const center    = (static_cast<size_t>(height / 2) * width + width / 2) * rgbaChannels;
+    size_t const offset    = (width / probeOffsetDivisor) * rgbaChannels;
+    size_t const leftProbe = center - offset, rightProbe = center + offset;
+
+    auto const darkensBothFaces = [&](std::vector<uint8_t> const &image)
+    {
+        return image[leftProbe] + minimumDarkening <= cornerOff[leftProbe] && image[rightProbe] + minimumDarkening <= cornerOff[rightProbe];
+    };
+    require(darkensBothFaces(voxelCorner(firstVoxelId, secondVoxelId)), "distinct voxel instances occlude each other");
+    require(darkensBothFaces(voxelCorner(firstVoxelId, worldId)), "voxels and world geometry occlude each other");
+
     ambientFrame(width, height, true, true, 0.f);
     require(ambientImage(width, height) == cornerOff, "zero-strength AO is an exact bypass after prior use");
     ambientFrame(width, height, true, false);
@@ -1123,7 +1152,7 @@ void ambientSceneChecks(int width, int height)
             if (!outside && insetOn[offset] + 2 < insetOff[offset]) ++insetChanges;
         }
     require(insetChanges > 0, "offset viewport still receives corner occlusion");
-    std::puts("PASS: AO flat wall, bypass/restore, mask exclusion, post-pass HUD and viewport boundaries");
+    std::puts("PASS: AO flat wall, voxel instances, bypass/restore, mask exclusion, post-pass HUD and viewport boundaries");
 }
 
 void ambientOcclusion(SDL_Window *window)

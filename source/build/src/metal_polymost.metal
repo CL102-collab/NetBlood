@@ -24,6 +24,7 @@ struct MetalUniforms
     float4 correction;
     float4 misc;
     float4 fixedState;
+    uint4 voxelId;
 };
 
 struct MetalVertex
@@ -80,7 +81,7 @@ vertex MetalVertexOutput metalSceneVertex(MetalVertex input [[stage_in]],
                              clipPosition.w);
     // Metal requires znear <= zfar. For a reversed OpenGL depth range the
     // backend swaps the viewport limits and passes x=1 in this Metal-only
-    // buffer, preserving the shared 560-byte NativeUniforms layout.
+    // buffer, preserving the shared NativeUniforms layout.
     if (viewportState.x != 0.0f)
         output.position.z = output.position.w - output.position.z;
     output.pointSize = 1.0f;
@@ -214,18 +215,24 @@ static bool alphaTest(float alpha, constant MetalUniforms &u)
     }
 }
 
-fragment float4 metalSceneFragment(MetalVaryings input [[stage_in]],
-                                   constant MetalUniforms &u [[buffer(1)]],
-                                   texture2d<float> image [[texture(0)]],
-                                   texture2d<float> palswap [[texture(1)]],
-                                   texture2d<float> palette [[texture(2)]],
-                                   texture2d<float> detail [[texture(3)]],
-                                   texture2d<float> glow [[texture(4)]],
-                                   sampler imageSampler [[sampler(0)]],
-                                   sampler palswapSampler [[sampler(1)]],
-                                   sampler paletteSampler [[sampler(2)]],
-                                   sampler detailSampler [[sampler(3)]],
-                                   sampler glowSampler [[sampler(4)]])
+struct MetalSceneColor
+{
+    float4 color [[color(0)]];
+    uint4 voxelId [[color(1)]];
+};
+
+fragment MetalSceneColor metalSceneFragment(MetalVaryings input [[stage_in]],
+                                            constant MetalUniforms &u [[buffer(1)]],
+                                            texture2d<float> image [[texture(0)]],
+                                            texture2d<float> palswap [[texture(1)]],
+                                            texture2d<float> palette [[texture(2)]],
+                                            texture2d<float> detail [[texture(3)]],
+                                            texture2d<float> glow [[texture(4)]],
+                                            sampler imageSampler [[sampler(0)]],
+                                            sampler palswapSampler [[sampler(1)]],
+                                            sampler paletteSampler [[sampler(2)]],
+                                            sampler detailSampler [[sampler(3)]],
+                                            sampler glowSampler [[sampler(4)]])
 {
     float4 color;
     switch (int(u.misc.w))
@@ -267,13 +274,16 @@ fragment float4 metalSceneFragment(MetalVaryings input [[stage_in]],
     }
     if (u.misc.z != 0.0f && !alphaTest(color.a, u))
         discard_fragment();
-    return color;
+    return MetalSceneColor{color, u.voxelId};
 }
 
 // The AO arithmetic mirrors ambient_occlusion.glsl. Its coordinate system is
 // bottom-left OpenGL pixels; texture reads and fragment positions convert at
-// the boundary. Stencil 0x80 excludes sky, portal masks, HUD, and other pixels
-// that Polymost does not mark as opaque world geometry.
+// the boundary. Polymost marks valid world depth and voxel IDs with the same
+// stencil bits defined in native_renderer.h.
+constant uint kAmbientOcclusionWorldStencil = 0x80u;
+constant uint kAmbientOcclusionVoxelStencil = 0x40u;
+
 struct MetalAOUniforms
 {
     float4 projection;
@@ -300,14 +310,24 @@ static bool aoInside(float2 pixel, constant MetalAOUniforms &u)
 
 static float aoReadDepth(float2 pixel, constant MetalAOUniforms &u,
                           depth2d<float> depth, texture2d<uint, access::read> stencil,
-                          sampler depthSampler)
+                          sampler depthSampler, thread uint &flags)
 {
+    flags = 0u;
     if (!aoInside(pixel, u)) return 1.0f;
     float2 coordinate = pixel * u.target.xy;
     coordinate.y = 1.0f - coordinate.y;
     uint2 texel = min(uint2(coordinate * float2(stencil.get_width(), stencil.get_height())),
                       uint2(stencil.get_width() - 1, stencil.get_height() - 1));
-    return (stencil.read(texel).r & 128u) != 0u ? depth.sample(depthSampler, coordinate) : 1.0f;
+    flags = stencil.read(texel).r;
+    return (flags & kAmbientOcclusionWorldStencil) != 0u ? depth.sample(depthSampler, coordinate) : 1.0f;
+}
+
+static float aoReadDepth(float2 pixel, constant MetalAOUniforms &u,
+                          depth2d<float> depth, texture2d<uint, access::read> stencil,
+                          sampler depthSampler)
+{
+    uint flags;
+    return aoReadDepth(pixel, u, depth, stencil, depthSampler, flags);
 }
 
 static float3 aoPosition(float2 pixel, float depth, constant MetalAOUniforms &u)
@@ -331,11 +351,19 @@ static float3 aoDerivative(float2 pixel, float2 stepPixel, float3 position,
     return abs(before.z) < abs(after.z) ? before : after;
 }
 
+static uint aoReadVoxelId(float2 pixel, texture2d<uint, access::read> voxelIds)
+{
+    // AO pixels lie at texel centers in bottom-left coordinates.
+    return voxelIds.read(uint2(pixel.x, float(voxelIds.get_height()) - pixel.y)).r;
+}
+
 static float ambientOcclusion(float2 pixel, constant MetalAOUniforms &u,
                                depth2d<float> depthImage, texture2d<uint, access::read> stencil,
+                               texture2d<uint, access::read> voxelIds,
                                sampler depthSampler)
 {
-    float depth = aoReadDepth(pixel, u, depthImage, stencil, depthSampler);
+    uint flags;
+    float depth = aoReadDepth(pixel, u, depthImage, stencil, depthSampler, flags);
     if (depth >= 0.999999f || depth <= 0.0f) return 1.0f;
     float3 position = aoPosition(pixel, depth, u);
     float3 dx = aoDerivative(pixel, float2(1.0f, 0.0f), position, u, depthImage, stencil, depthSampler);
@@ -351,6 +379,7 @@ static float ambientOcclusion(float2 pixel, constant MetalAOUniforms &u,
     float radius = u.depth.z;
     float2 radiusPixels = 0.5f * u.viewport.zw * u.projection.xy * radius / position.z;
     radiusPixels *= min(1.0f, 64.0f / max(radiusPixels.x, radiusPixels.y));
+    uint const voxelId = (flags & kAmbientOcclusionVoxelStencil) != 0u ? aoReadVoxelId(pixel, voxelIds) : 0u;
     float occlusion = 0.0f;
     for (int direction = 0; direction < 8; ++direction)
     {
@@ -360,8 +389,11 @@ static float ambientOcclusion(float2 pixel, constant MetalAOUniforms &u,
         {
             float scale = ring == 0 ? 0.35f : 0.80f;
             float2 samplePixel = floor(pixel + ray * scale) + 0.5f;
-            float sampleDepth = aoReadDepth(samplePixel, u, depthImage, stencil, depthSampler);
+            uint sampleFlags;
+            float sampleDepth = aoReadDepth(samplePixel, u, depthImage, stencil, depthSampler, sampleFlags);
             if (sampleDepth >= 0.999999f || sampleDepth <= 0.0f) continue;
+            if (voxelId != 0u && (sampleFlags & kAmbientOcclusionVoxelStencil) != 0u && aoReadVoxelId(samplePixel, voxelIds) == voxelId)
+                continue;
             float3 delta = aoPosition(samplePixel, sampleDepth, u) - position;
             float distanceToSample = length(delta);
             if (distanceToSample <= radius * 0.001f || distanceToSample >= radius) continue;
@@ -377,10 +409,11 @@ fragment float4 metalAOFragment(MetalAOVaryings input [[stage_in]],
                                 constant MetalAOUniforms &u [[buffer(0)]],
                                 depth2d<float> depth [[texture(0)]],
                                 texture2d<uint, access::read> stencil [[texture(1)]],
+                                texture2d<uint, access::read> voxelIds [[texture(2)]],
                                 sampler depthSampler [[sampler(0)]])
 {
     float factor = ambientOcclusion(float2(input.position.x, 1.0f / u.target.y - input.position.y),
-                                     u, depth, stencil, depthSampler);
+                                     u, depth, stencil, voxelIds, depthSampler);
     return float4(float3(factor), 1.0f);
 }
 

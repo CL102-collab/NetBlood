@@ -31,6 +31,7 @@ layout(set = 0, binding = 0, std140) uniform VulkanUniforms
     vec4 correction;
     vec4 misc;
     vec4 fixedState;
+    uvec4 voxelId;
 } u;
 
 layout(location = 0) out vec4 v_color;

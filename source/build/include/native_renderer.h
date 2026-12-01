@@ -7,6 +7,9 @@
 
 struct SDL_Window;
 
+constexpr uint32_t kAmbientOcclusionWorldStencil = 0x80;
+constexpr uint32_t kAmbientOcclusionVoxelStencil = 0x40;
+
 struct NativeVertex
 {
     float position[4];
@@ -32,6 +35,8 @@ struct NativeUniforms
     float correction[4];
     float misc[4]; // brightness (Duke64: combiner), shade interpolation, alpha test, program mode
     float fixed[4]; // texture enabled, fog enabled, alpha comparison, fog mode
+    // AO instance ID in the first component, zero for non-voxels.
+    uint32_t voxelId[4];
 };
 
 struct NativeSamplerState
@@ -59,7 +64,7 @@ struct NativeDrawState
 };
 
 static_assert(sizeof(NativeVertex) == 80, "Native vertex shader ABI");
-static_assert(sizeof(NativeUniforms) == 560, "Native uniform shader ABI");
+static_assert(sizeof(NativeUniforms) == 576, "Native uniform shader ABI");
 
 #if defined(USE_VULKAN) || defined(USE_METAL)
 bool nativeCreate(int renderer, SDL_Window *window, int width, int height, int vsync);
@@ -96,6 +101,7 @@ bool nativeDepthClampSupported();
 void nativeFrontendInstall(int width, int height);
 void nativeFrontendUninstall();
 void nativeFrontendResize(int width, int height);
+void nativeFrontendSetVoxelId(uint32_t id);
 #else
 static inline bool nativeActive() { return false; }
 static inline int nativeRendererMode() { return REND_CLASSIC; }

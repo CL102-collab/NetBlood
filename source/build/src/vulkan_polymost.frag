@@ -20,6 +20,7 @@ layout(set = 0, binding = 0, std140) uniform VulkanUniforms
     vec4 correction;
     vec4 misc;
     vec4 fixedState;
+    uvec4 voxelId;
 } u;
 
 layout(set = 0, binding = 1) uniform sampler2D s_texture;
@@ -35,6 +36,7 @@ layout(location = 3) in vec4 v_texcoord0;
 layout(location = 4) in vec4 v_texcoord3;
 layout(location = 5) in vec4 v_texcoord4;
 layout(location = 0) out vec4 fragColor;
+layout(location = 1) out uint fragVoxelId;
 
 const float c_basepalScale = 255.0 / 256.0;
 const float c_basepalOffset = 0.5 / 256.0;
@@ -191,4 +193,5 @@ void main()
     if (u.misc.z != 0.0 && !alphaTest(color.a))
         discard;
     fragColor = color;
+    fragVoxelId = u.voxelId.x;
 }
