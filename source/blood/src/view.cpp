@@ -4178,7 +4178,11 @@ void viewDrawScreen(bool worldOnly)
         lastUpdate = totalclock;
     if (!worldOnly && !gPaused && (!CGameMenuMgr::m_bActive || gGameOptions.nGameType != kGameTypeSinglePlayer))
     {
-        gInterpolate = ((totalclock-gNetFifoClock)+kTicsPerFrame).toScale16()/kTicsPerFrame;
+        // The listen host's world and view history advance on the server tick.
+        if (netIsServer())
+            gInterpolate = netServerInterpolationFraction();
+        else
+            gInterpolate = ((totalclock - gNetFifoClock) + kTicsPerFrame).toScale16() / kTicsPerFrame;
     }
     if (gInterpolate < 0 || gInterpolate > 65536)
     {

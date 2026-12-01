@@ -154,6 +154,7 @@ void netOnPlayerDeath(int player);
 void netOnPlayerSpawned(int player);
 bool netClientHasSnapshot();
 bool netServerBeginTick();
+fix16_t netServerInterpolationFraction();
 void netServerEndTick();
 void netOnLevelStarted();
 void netOnLevelChanging();

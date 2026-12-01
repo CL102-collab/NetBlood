@@ -213,6 +213,7 @@ netcinematic::HoldToSkip      cinematicSkip;
 uint32_t                     session = 0, mapGeneration = 0, sendSequence = 0, serverTick = 0, snapshotId = 0, commandSequence = 0;
 uint32_t                     clientSlotGeneration = 0, clientReceived[netwire::TypeCount] = {}, clientSnapshot = 0, clientMapCRC = 0, lastSnapshotTime = 0;
 uint32_t                     nextTickTime = 0, lastSnapshotTick = 0, playbackStart = 0;
+uint32_t                             lastTickTime = 0, lastTickInterval = 0;
 bool                         initialized = false, clientLoaded = false, clientSnapshotReady = false, servicing = false, demoPlayback = false, serverInTick = false;
 size_t                       pendingClientBytes = 0;
 unsigned                     snapshotBudget     = 0;
@@ -3621,7 +3622,8 @@ void netOnLevelStarted()
         serverTick = snapshotId = lastSnapshotTick = 0;
         snapshotBudget                             = 30;
         snapshotCache.clear();
-        nextTickTime = timerGetTicks();
+        nextTickTime     = timerGetTicks();
+        lastTickInterval = 0;
         if (gGameOptions.nGameType == kGameTypeCoop)
         {
             cinematicQueue.swap(pendingOutros);
@@ -3682,7 +3684,9 @@ bool netServerBeginTick()
     // Fixed 30Hz deadlines, bounded catch-up after a suspended process.
     if (now - nextTickTime > 1000)
         nextTickTime = now;
+    uint32_t const tickTime = nextTickTime;
     nextTickTime += 33 + (serverTick % 3 == 2);
+    uint32_t const tickInterval = nextTickTime - tickTime;
     enforceServerProfiles();
     for (int p = 0; p < 8; p++)
     {
@@ -3758,10 +3762,19 @@ bool netServerBeginTick()
     // An empty dedicated server can keep ticking, but its first admitted
     // player still receives the queued intro before gameplay begins.
     if (serverCinematic.active && serverCinematic.participants) return false;
+    lastTickTime     = tickTime;
+    lastTickInterval = tickInterval;
     netLagCompensationCapture(serverTick);
     serverInTick = true;
     if (!netIntermissionActive()) balanceTeams();
     return true;
+}
+fix16_t netServerInterpolationFraction()
+{
+    uint32_t const elapsed = timerGetTicks() - lastTickTime;
+    if (elapsed >= lastTickInterval)
+        return fix16_one;
+    return fix16_t(elapsed * fix16_one / lastTickInterval);
 }
 void netServerEndTick()
 {
