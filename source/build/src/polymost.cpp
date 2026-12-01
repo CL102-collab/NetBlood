@@ -1023,7 +1023,7 @@ void polymost_applyAmbientOcclusion()
     // Broader, stronger contact shadows remain visible against Blood's dark
     // textures. Both backends use these same parameters and the shader's
     // darkening cap, so flat surfaces retain their original lighting.
-    float const radius = nearClip * 6.f, strength = 6.f, bias = 0.06f;
+    float const radius = nearClip * 3.f, strength = 6.f, bias = 0.6f;
 #if defined(USE_VULKAN) || defined(USE_METAL)
     if (videoIsNativeRenderer(videoGetRenderMode()))
     {
