@@ -13,22 +13,37 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[2]
 GAMES = ("netblood", "rednukem")
 DEFAULT_REPOSITORY = "CommonLoon102/NetBlood"
+SNAPSHOT_VERSION = "0.0.0"
+VERSION_COMPONENT = r"(?:0|[1-9][0-9]*)"
+APPIMAGE_VERSION = rf"{VERSION_COMPONENT}\.{VERSION_COMPONENT}\.{VERSION_COMPONENT}"
+APPIMAGE_ARCHITECTURES = ("x86_64", "i686", "i686-nosse2", "armhf", "arm64")
 PACKAGE_SUFFIXES = (
     "windows-x86_64.zip",
     "windows-i686.zip",
     "windows-xp-i686-nosse2.zip",
     "windows-arm64.zip",
-    "debian12-amd64.deb",
-    "debian12-i386.deb",
-    "debian12-i386-nosse2.deb",
-    "debian12-armhf.deb",
-    "debian12-arm64.deb",
-    "linux-x86_64.AppImage",
     "macos-universal.zip",
     "freebsd-amd64.tar.xz",
     "netbsd-i386-nosse2.tar.xz",
 )
-PACKAGES = tuple(f"{game}-{suffix}" for game in GAMES for suffix in PACKAGE_SUFFIXES)
+
+
+def checked_version(version):
+    if not re.fullmatch(APPIMAGE_VERSION, version):
+        raise argparse.ArgumentTypeError(f"Expected an AppImage version in x.y.z form, got {version!r}")
+    return version
+
+
+def appimage_name(game, version, arch):
+    return f"{game}-{version}-{arch}.AppImage"
+
+
+def release_packages(version):
+    packages = []
+    for game in GAMES:
+        packages.extend(f"{game}-{suffix}" for suffix in PACKAGE_SUFFIXES)
+        packages.extend(appimage_name(game, version, arch) for arch in APPIMAGE_ARCHITECTURES)
+    return packages
 
 
 def git(*args):
@@ -83,14 +98,16 @@ def stage(destination, game="netblood"):
     print(f"Staged {len(resources)} resources in {destination}")
 
 
-def verify_release(directory):
+def verify_release(directory, version):
+    packages = release_packages(version)
+    expected = set(packages)
     actual = {p.name for p in directory.iterdir() if p.is_file()
               and (p.suffix in (".zip", ".deb", ".AppImage") or p.name.endswith(".tar.xz"))}
-    if actual != set(PACKAGES):
-        raise ValueError(f"Incomplete package matrix: missing={sorted(set(PACKAGES) - actual)}, "
-                         f"unexpected={sorted(actual - set(PACKAGES))}")
+    if actual != expected:
+        raise ValueError(f"Incomplete package matrix: missing={sorted(expected - actual)}, "
+                         f"unexpected={sorted(actual - expected)}")
     checksums = []
-    for name in PACKAGES:
+    for name in packages:
         path = directory / name
         if path.stat().st_size < 1024:
             raise ValueError(f"Empty or implausibly small package: {name}")
@@ -98,7 +115,7 @@ def verify_release(directory):
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         checksums.append(f"{digest}  {name}\n")
     (directory / "SHA256SUMS").write_text("".join(checksums))
-    print(f"All {len(PACKAGES)} packages present; wrote SHA256SUMS")
+    print(f"All {len(packages)} packages present; wrote SHA256SUMS")
 
 
 def main():
@@ -109,11 +126,23 @@ def main():
     stage_parser.add_argument("--game", choices=GAMES, default="netblood")
     verify_parser = commands.add_parser("verify-release")
     verify_parser.add_argument("--directory", type=Path, required=True)
+    verify_parser.add_argument("--version", type=checked_version, default=SNAPSHOT_VERSION)
+    version_parser = commands.add_parser("appimage-version")
+    version_parser.add_argument("--version", type=checked_version,
+                                default=os.environ.get("APPIMAGE_VERSION") or SNAPSHOT_VERSION)
+    name_parser = commands.add_parser("appimage-name")
+    name_parser.add_argument("--game", choices=GAMES, required=True)
+    name_parser.add_argument("--arch", choices=APPIMAGE_ARCHITECTURES, required=True)
+    name_parser.add_argument("--version", type=checked_version, default=SNAPSHOT_VERSION)
     args = parser.parse_args()
     if args.command == "stage":
         stage(args.destination, args.game)
+    elif args.command == "verify-release":
+        verify_release(args.directory, args.version)
+    elif args.command == "appimage-version":
+        print(args.version)
     else:
-        verify_release(args.directory)
+        print(appimage_name(args.game, args.version, args.arch))
 
 
 if __name__ == "__main__":

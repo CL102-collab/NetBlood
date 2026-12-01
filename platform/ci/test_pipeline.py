@@ -16,12 +16,23 @@ import yaml
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 GAMES = {"netblood", "rednukem"}
+LINUX_TARGETS = {
+    ("x86_64", "linux/amd64", "standard"), ("i686", "linux/386", "standard"),
+    ("i686-nosse2", "linux/386", "nosse2"), ("armhf", "linux/arm/v7", "standard"),
+    ("arm64", "linux/arm64", "standard"),
+}
 TARGETS = {
     "windows-x86_64", "windows-i686", "windows-xp-i686-nosse2", "windows-arm64",
-    "debian12-amd64", "debian12-i386", "debian12-i386-nosse2", "debian12-armhf",
-    "debian12-arm64", "linux-x86_64-appimage", "macos-universal", "freebsd-amd64",
-    "netbsd-i386-nosse2",
+    *(f"linux-{arch}-appimage" for arch, _, _ in LINUX_TARGETS),
+    "macos-universal", "freebsd-amd64", "netbsd-i386-nosse2",
 }
+CHECKOUT_REVISION = "${{ github.sha }}"
+PREPARED_VERSION = "${{ needs.prepare.outputs.version }}"
+READ_PERMISSIONS = {"contents": "read"}
+APPIMAGE_VERSION_COMMAND = 'APPIMAGE_VERSION="$(python3 platform/ci/package.py appimage-version)"'
+VALIDATE_VERSION_COMMAND = 'python3 platform/ci/package.py appimage-version --version "$RELEASE_VERSION"'
+VERIFY_PACKAGES_COMMAND = 'python3 platform/ci/package.py verify-release --directory dist --version "$APPIMAGE_VERSION"'
+CREATE_DRAFT_COMMAND = 'gh api --method POST "$repository/releases"'
 
 
 def load_runner():
@@ -32,11 +43,17 @@ def load_runner():
 
 
 def check_workflows(build, publish):
-    assert set(build["on"]) == {"pull_request", "release", "workflow_dispatch"}, "unexpected build trigger"
-    assert build["on"]["release"] == {"types": ["published"]}, "release trigger must be publication only"
-    assert set(publish["on"]) == {"workflow_call"}, "publication must be called by the gated build"
-    assert build["permissions"] == {"contents": "read"}, "build has unnecessary token permissions"
-    assert publish["permissions"] == {"contents": "read"}, "publication has workflow-wide write permission"
+    assert set(build["on"]) == {"pull_request", "workflow_dispatch", "workflow_call"}, "unexpected build trigger"
+    assert not build["on"]["workflow_dispatch"].get("inputs"), "manual Build must use the snapshot version"
+    assert set(publish["on"]) == {"workflow_dispatch"}, "release must require manual dispatch"
+    assert publish["name"] == "Release", "incorrect name for the manual release workflow"
+    for spec in (build["on"]["workflow_call"], publish["on"]["workflow_dispatch"]):
+        assert set(spec["inputs"]) == {"version"}, "unexpected workflow inputs"
+        version = spec["inputs"]["version"]
+        assert version["type"] == "string" and version["required"] is True, "version must be a required string"
+        assert "default" not in version, "version must be supplied explicitly"
+    assert build["permissions"] == READ_PERMISSIONS, "build has unnecessary token permissions"
+    assert publish["permissions"] == READ_PERMISSIONS, "publication has workflow-wide write permission"
     jobs = build["jobs"]
 
     def ancestors(name, visiting=()):
@@ -63,8 +80,14 @@ def check_workflows(build, publish):
         assert not job.get("continue-on-error"), f"allowed package failure: {name}"
         assert "always(" not in str(job.get("if", "")), f"package job bypasses failure: {name}"
         matrix = job.get("strategy", {}).get("matrix", {})
-        targets = [target["name"] if isinstance(target, dict) else target
-                   for target in matrix.get("target", [])]
+        targets = matrix.get("target", [])
+        if name == "linux":
+            assert len(targets) == len(LINUX_TARGETS), "wrong number of Linux AppImage targets"
+            assert {(target["arch"], target["platform"], target["baseline"]) for target in targets} == LINUX_TARGETS, (
+                "incorrect Linux AppImage matrix")
+            assert packages == ["package-${{ matrix.game }}-linux-${{ matrix.target.arch }}-appimage"], (
+                "wrong Linux artifact names")
+            targets = [f"linux-{target['arch']}-appimage" for target in targets]
         for package in packages:
             if "${{ matrix.target" in package:
                 assert set(matrix["game"]) == GAMES, f"missing game in package matrix: {name}"
@@ -84,48 +107,73 @@ def check_workflows(build, publish):
     assert "--suite demos" in commands and "--suite unit" in commands, "missing initial validation gates"
     assert commands.index("--suite demos") < commands.index("--suite unit"), "demo gate must run first"
 
-    caller = jobs["publish-release"]
-    required_condition = "github.event_name == 'release' && github.event.action == 'published'"
-    assert caller["if"] == required_condition, "publication permits non-release builds"
-    assert caller["uses"] == "./.github/workflows/publish.yml", "wrong publication workflow"
-    assert caller["needs"] == "packages-complete", "publication bypasses the complete-package gate"
     assert {"windows", "linux", "macos", "freebsd", "netbsd"} <= ancestors("packages-complete"), "incomplete package gate"
     assert not jobs["packages-complete"].get("continue-on-error"), "complete-package gate permits failure"
     assert not jobs["packages-complete"].get("if"), "complete-package gate bypasses package failures"
-    gate_commands = "\n".join(step.get("run", "") for step in jobs["packages-complete"]["steps"])
-    assert "package.py verify-release --directory dist" in gate_commands, "complete-package verification is missing"
+    gate_steps = [step for step in jobs["packages-complete"]["steps"]
+                  if VERIFY_PACKAGES_COMMAND in step.get("run", "")]
+    assert len(gate_steps) == 1, "versioned complete-package verification is missing"
     for step in jobs["packages-complete"]["steps"]:
         assert not step.get("continue-on-error"), "complete-package verification permits failure"
     for name, job in jobs.items():
-        if name != "publish-release":
-            assert job.get("permissions", {"contents": "read"}) == {"contents": "read"}, "non-release job has extra permissions"
+        assert job.get("permissions", READ_PERMISSIONS) == READ_PERMISSIONS, f"build job has extra permissions: {name}"
+
+    linux_build = next(step for step in jobs["linux"]["steps"] if "docker buildx build" in step.get("run", ""))
+    for step in (linux_build, gate_steps[0]):
+        assert step["env"]["APPIMAGE_VERSION"] == "${{ inputs.version }}", "build uses the wrong AppImage version"
+        assert APPIMAGE_VERSION_COMMAND in step["run"], "AppImage version is not resolved by the package tool"
+    assert '--build-arg "APPIMAGE_VERSION=$APPIMAGE_VERSION"' in linux_build["run"], "build omits AppImage version"
+    assert "PACKAGE_KIND" not in linux_build["run"], "wrong Linux build format"
+
+    release_jobs = publish["jobs"]
+    assert set(release_jobs) == {"prepare", "build", "release"}, "unexpected release jobs"
+    for name, job in release_jobs.items():
+        assert not job.get("if") and not job.get("continue-on-error"), f"release job can bypass its gate: {name}"
+        for step in job.get("steps", []):
+            assert not step.get("if") and not step.get("continue-on-error"), f"release step can bypass its gate: {name}"
+
+    prepare = release_jobs["prepare"]
+    assert prepare.get("permissions", READ_PERMISSIONS) == READ_PERMISSIONS, "version preparation has extra permissions"
+    checkout = next(step for step in prepare["steps"] if step.get("uses", "").startswith("actions/checkout@"))
+    assert checkout["with"]["ref"] == CHECKOUT_REVISION, "version preparation checks out wrong commit"
+    validate = next(step for step in prepare["steps"] if step.get("id") == "version")
+    assert validate["env"]["RELEASE_VERSION"] == "${{ inputs.version }}", "validation uses the wrong version"
+    assert VALIDATE_VERSION_COMMAND in validate["run"], "release version is not validated by the package tool"
+    assert prepare["outputs"]["version"] == "${{ steps.version.outputs.version }}", "wrong prepared version output"
+
+    caller = release_jobs["build"]
+    assert caller["uses"] == "./.github/workflows/build.yml", "release must reuse the complete Build workflow"
+    assert caller["needs"] == "prepare", "release builds before validating the version"
+    assert caller["with"]["version"] == PREPARED_VERSION, "release builds with the wrong version"
+    assert caller["permissions"] == READ_PERMISSIONS, "release build has extra permissions"
+
     release_permissions = {"actions": "read", "contents": "write"}
-    assert caller["permissions"] == release_permissions, "wrong publication token permissions"
-    assert set(publish["jobs"]) == {"release"}, "unexpected publication jobs"
-    release = publish["jobs"]["release"]
-    assert release["permissions"] == release_permissions, "wrong reusable publication token permissions"
-    assert release["if"] == required_condition, "reusable publication permits non-release builds"
-    assert not release.get("continue-on-error"), "publication permits failure"
+    release = release_jobs["release"]
+    assert release["permissions"] == release_permissions, "wrong publication token permissions"
+    assert set(release["needs"]) == {"prepare", "build"}, "publication bypasses the complete-package gate"
     steps = release["steps"]
-    for step in steps:
-        assert not step.get("continue-on-error"), "publication step permits failure"
-        assert not step.get("if"), "publication step can bypass verification"
     checkout = next(step for step in steps if step.get("uses", "").startswith("actions/checkout@"))
-    assert checkout["with"]["ref"] == "${{ github.sha }}", "release checks out wrong commit"
+    assert checkout["with"]["ref"] == CHECKOUT_REVISION, "release checks out wrong commit"
     download = next(step for step in steps if step.get("uses", "").startswith("actions/download-artifact@"))
     assert download["with"]["run-id"] == "${{ github.run_id }}", "release downloads wrong workflow run"
     assert download["with"]["pattern"] == "package-*", "release includes test data"
-    verification = next(step for step in steps if "package.py verify-release" in step.get("run", ""))
-    tag_check = next(step for step in steps if "release_revision=" in step.get("run", ""))
-    assert tag_check["env"]["SOURCE_REVISION"] == "${{ github.sha }}", "release verifies wrong commit"
-    assert tag_check["env"]["RELEASE_ID"] == "${{ github.event.release.id }}", "release verifies wrong release"
-    assert tag_check["env"]["RELEASE_TAG"] == "${{ github.event.release.tag_name }}", "release verifies wrong tag"
-    upload = next(step for step in steps if "gh release upload" in step.get("run", ""))
-    assert upload["env"]["RELEASE_TAG"] == "${{ github.event.release.tag_name }}", "release uploads to wrong tag"
-    assert steps.index(verification) < steps.index(tag_check) < steps.index(upload), "publication bypasses verification"
+    verification = next(step for step in steps if VERIFY_PACKAGES_COMMAND in step.get("run", ""))
+    assert verification["env"]["APPIMAGE_VERSION"] == PREPARED_VERSION, "release verifies the wrong version"
+    create = next(step for step in steps if CREATE_DRAFT_COMMAND in step.get("run", ""))
+    assert create["env"]["APPIMAGE_VERSION"] == PREPARED_VERSION, "release creates the wrong version"
+    assert create["env"]["SOURCE_REVISION"] == CHECKOUT_REVISION, "release tags the wrong commit"
+    assert create["env"]["GH_TOKEN"] == "${{ secrets.RELEASE_TOKEN || github.token }}", "wrong publication token fallback"
+    assert steps.index(download) < steps.index(verification) < steps.index(create), "publication bypasses verification"
+    assert 'RELEASE_TAG="v$APPIMAGE_VERSION"' in create["run"], "release uses the wrong tag"
+    assert '"ref=refs/tags/$RELEASE_TAG"' in create["run"], "release does not create its tag"
+    assert "draft=true" in create["run"] and "draft=false" in create["run"], "release must upload assets as a draft"
+    assert all(f"dist/{suffix}" in create["run"] for suffix in ("*.zip", "*.AppImage", "*.tar.xz", "SHA256SUMS")), (
+        "release omits packages or checksums")
+    assert "dist/*.deb" not in create["run"], "wrong Linux upload formats"
     commands = "\n".join(line for step in steps for line in step.get("run", "").splitlines()
                          if not line.lstrip().startswith("#"))
-    assert "gh release create" not in commands, "publication creates a release"
+    assert commands.count(CREATE_DRAFT_COMMAND) == 1, "publication must create exactly one release"
+    assert "gh release create" not in commands, "publication must publish the identified draft"
     assert "--clobber" not in commands, "publication overwrites existing assets"
 
 
@@ -145,10 +193,12 @@ class PipelineTests(unittest.TestCase):
             check_workflows(broken, self.publish)
 
     def test_missing_target_is_rejected(self):
-        broken = copy.deepcopy(self.build)
-        broken["jobs"]["windows"]["strategy"]["matrix"]["target"].pop()
-        with self.assertRaises(AssertionError):
-            check_workflows(broken, self.publish)
+        for job in ("windows", "linux"):
+            with self.subTest(job=job):
+                broken = copy.deepcopy(self.build)
+                broken["jobs"][job]["strategy"]["matrix"]["target"].pop()
+                with self.assertRaises(AssertionError):
+                    check_workflows(broken, self.publish)
 
     def test_missing_game_is_rejected(self):
         broken = copy.deepcopy(self.build)
@@ -184,24 +234,21 @@ class PipelineTests(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     check_workflows(broken, self.publish)
 
-    def test_other_release_activity_is_rejected(self):
+    def test_release_event_does_not_trigger_build(self):
         broken = copy.deepcopy(self.build)
-        broken["on"]["release"]["types"].append("created")
+        broken["on"]["release"] = {"types": ["published"]}
         with self.assertRaises(AssertionError):
             check_workflows(broken, self.publish)
 
-    def test_ungated_or_non_release_publication_is_rejected(self):
-        mutations = (("if", "always()"), ("needs", "tests"))
-        for key, value in mutations:
-            with self.subTest(key=key):
-                broken = copy.deepcopy(self.build)
-                broken["jobs"]["publish-release"][key] = value
+    def test_ungated_publication_is_rejected(self):
+        mutations = (("release", "if", "always()"), ("release", "needs", ["prepare"]),
+                     ("build", "needs", []))
+        for job, key, value in mutations:
+            with self.subTest(job=job, key=key):
+                broken = copy.deepcopy(self.publish)
+                broken["jobs"][job][key] = value
                 with self.assertRaises(AssertionError):
-                    check_workflows(broken, self.publish)
-        broken = copy.deepcopy(self.publish)
-        broken["jobs"]["release"]["if"] = "always()"
-        with self.assertRaises(AssertionError):
-            check_workflows(self.build, broken)
+                    check_workflows(self.build, broken)
 
     def test_independent_publication_trigger_is_rejected(self):
         broken = copy.deepcopy(self.publish)
@@ -217,8 +264,9 @@ class PipelineTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             check_workflows(self.build, broken)
 
-    def test_release_creation_or_overwrite_is_rejected(self):
-        for command in ('gh release create "$RELEASE_TAG"', 'gh release upload --clobber "$RELEASE_TAG"'):
+    def test_extra_release_creation_or_overwrite_is_rejected(self):
+        for command in (CREATE_DRAFT_COMMAND, 'gh release create "$RELEASE_TAG"',
+                        'gh release upload --clobber "$RELEASE_TAG"'):
             with self.subTest(command=command):
                 broken = copy.deepcopy(self.publish)
                 broken["jobs"]["release"]["steps"][-1]["run"] += "\n" + command + "\n"
@@ -231,54 +279,136 @@ class PipelineTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             check_workflows(broken, self.publish)
 
-    def test_published_release_identity_and_tag_gate(self):
-        # Run the actual shell gate offline, replacing only GitHub/Git access.
-        # No network calls, repository refs, releases, or uploaded assets change.
+    def test_release_version_preparation(self):
+        step = next(step for step in self.publish["jobs"]["prepare"]["steps"] if step.get("id") == "version")
+        with tempfile.TemporaryDirectory(prefix="netblood-release-version-") as directory:
+            output = Path(directory) / "output"
+            cases = (("1.2.3", True), ("0.0.0", True), ("v1.2.3", False), ("01.2.3", False),
+                     ("1.2", False), ("1.2.3-rc.1", False), ("1.2.3\nextra=value", False), ("", False))
+            for version, accepted in cases:
+                with self.subTest(version=version):
+                    output.write_text("")
+                    env = dict(os.environ, GITHUB_OUTPUT=str(output), RELEASE_VERSION=version)
+                    result = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], cwd=ROOT, env=env,
+                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=10)
+                    self.assertEqual(result.returncode == 0, accepted, result.stdout)
+                    self.assertEqual(output.read_text(), f"version={version}\n" if accepted else "")
+
+    def test_release_draft_assets_and_tag_gate(self):
+        # Exercise the actual publication step against mock Git and GitHub commands.
         step = next(step for step in self.publish["jobs"]["release"]["steps"]
-                    if "release_revision=" in step.get("run", ""))
-        release = {"id": 42, "tag_name": "v1.0", "draft": False, "published_at": "2026-10-14T00:00:00Z"}
+                    if CREATE_DRAFT_COMMAND in step.get("run", ""))
+        revision = "a" * 40
+        assets = ["netblood-windows-x86_64.zip", "netblood-1.0.0-x86_64.AppImage",
+                  "rednukem-freebsd-amd64.tar.xz", "SHA256SUMS"]
+        release = {"id": 42, "tag_name": "v1.0.0", "draft": True,
+                   "assets": [{"name": name, "state": "uploaded"} for name in assets]}
+        published = {"id": 42, "tag_name": "v1.0.0", "draft": False, "immutable": True,
+                     "html_url": "https://github.test/test/NetBlood/releases/tag/v1.0.0"}
         cases = (
-            ("published", {}, "a" * 40, False, True),
-            ("moved-tag", {}, "b" * 40, False, False),
-            ("draft", {"draft": True}, "a" * 40, False, False),
-            ("unpublished", {"published_at": None}, "a" * 40, False, False),
-            ("renamed-tag", {"tag_name": "v2.0"}, "a" * 40, False, False),
-            ("replaced-release", {"id": 43}, "a" * 40, False, False),
-            ("deleted-release", {}, "a" * 40, True, False),
+            ("complete", {}, {}, "publish", True),
+            ("wrong-checkout", {"CHECKOUT_REVISION": "b" * 40}, {}, None, False),
+            ("existing-tag", {"FAIL_ACTION": "create-tag"}, {}, "create-tag", False),
+            ("upload-failed", {"FAIL_ACTION": "upload:SHA256SUMS"}, {}, "upload:SHA256SUMS", False),
+            ("moved-tag", {"TAG_REVISION": "b" * 40}, {}, "verify-tag", False),
+            ("already-published", {}, {"draft": False}, "verify-draft", False),
+            ("renamed-tag", {}, {"tag_name": "v2.0.0"}, "verify-draft", False),
+            ("missing-asset", {}, {"assets": release["assets"][:-1]}, "verify-draft", False),
+            ("wrong-asset", {}, {"assets": [*release["assets"][:-1], {"name": "stray.zip", "state": "uploaded"}]},
+             "verify-draft", False),
+            ("deleted-draft", {"FAIL_ACTION": "verify-draft"}, {}, "verify-draft", False),
+            ("mutable-release", {"PUBLISHED_JSON": json.dumps(dict(published, immutable=False))}, {}, "publish", False),
+            ("immutable-string", {"PUBLISHED_JSON": json.dumps(dict(published, immutable="true"))}, {}, "publish", False),
+            ("unknown-immutability", {"PUBLISHED_JSON": json.dumps({k: v for k, v in published.items() if k != "immutable"})},
+             {}, "publish", False),
+            ("still-draft", {"PUBLISHED_JSON": json.dumps(dict(published, draft=True))}, {}, "publish", False),
+            ("missing-release-url", {"PUBLISHED_JSON": json.dumps(dict(published, html_url=""))}, {}, "publish", False),
         )
         with tempfile.TemporaryDirectory(prefix="netblood-release-gate-") as directory:
             directory = Path(directory)
+            dist = directory / "dist"
+            dist.mkdir()
+            for name in assets:
+                (dist / name).write_bytes(b"mock package")
+            log = directory / "api.log"
             stub = """#!/usr/bin/env python3
+import json
 import os
 from pathlib import Path
 import sys
-if Path(sys.argv[0]).name == "gh":
-    assert sys.argv[1:] == ["api", "repos/test/NetBlood/releases/42"]
-    if os.environ["MISSING_RELEASE"] == "1":
+
+def record(action):
+    with Path(os.environ["API_LOG"]).open("a") as log:
+        print(action, file=log)
+    if action == os.environ.get("FAIL_ACTION"):
         raise SystemExit(1)
+
+if Path(sys.argv[0]).name == "git":
+    assert sys.argv[1:] == ["rev-parse", "HEAD"]
+    print(os.environ["CHECKOUT_REVISION"])
+    raise SystemExit(0)
+
+args = sys.argv[1:]
+assert args.pop(0) == "api"
+assert os.environ.get("GH_TOKEN") == "publication-token"
+method = "GET"
+if args[0] == "--method":
+    _, method = args[:2]
+    del args[:2]
+endpoint = args.pop(0)
+repository = "repos/" + os.environ["GITHUB_REPOSITORY"]
+tag = "v" + os.environ["APPIMAGE_VERSION"]
+draft = repository + "/releases/42"
+upload_url = "https://uploads.github.test/" + draft + "/assets"
+fields = dict(args[index + 1].split("=", 1) for index, value in enumerate(args) if value in ("-f", "-F"))
+
+if (method, endpoint) == ("POST", repository + "/git/refs"):
+    assert fields == {"ref": "refs/tags/" + tag, "sha": os.environ["SOURCE_REVISION"]}
+    record("create-tag")
+elif (method, endpoint) == ("POST", repository + "/releases"):
+    assert fields == {"tag_name": tag, "name": tag, "draft": "true", "generate_release_notes": "true"}
+    record("create-draft")
+    print(json.dumps({"id": 42, "upload_url": upload_url + "{?name,label}"}))
+elif (method, endpoint) == ("POST", upload_url):
+    asset = Path(args[args.index("--input") + 1])
+    assert asset.is_file() and fields == {"name": asset.name}
+    assert "Content-Length: " + str(asset.stat().st_size) in args
+    record("upload:" + asset.name)
+elif (method, endpoint) == ("GET", draft):
+    record("verify-draft")
     print(os.environ["RELEASE_JSON"])
+elif (method, endpoint) == ("GET", repository + "/git/ref/tags/" + tag):
+    assert args == ["--jq", '.object | select(.type == "commit") | .sha']
+    record("verify-tag")
+    print(os.environ["TAG_REVISION"])
+elif (method, endpoint) == ("PATCH", draft):
+    assert fields == {"draft": "false"}
+    record("publish")
+    print(os.environ["PUBLISHED_JSON"])
 else:
-    command = sys.argv[1:]
-    assert command in (["check-ref-format", "refs/tags/v1.0"],
-                       ["fetch", "--force", "origin", "refs/tags/v1.0:refs/tags/v1.0"],
-                       ["rev-parse", "refs/tags/v1.0^{commit}"])
-    if command[0] == "rev-parse":
-        print(os.environ["TAG_REVISION"])
+    raise AssertionError((method, endpoint, args))
 """
             for name in ("gh", "git"):
                 executable = directory / name
                 executable.write_text(stub)
                 executable.chmod(0o755)
-            for name, changes, revision, missing, expected in cases:
+            common_env = dict(os.environ, PATH=str(directory) + os.pathsep + os.environ["PATH"],
+                              API_LOG=str(log), GITHUB_REPOSITORY="test/NetBlood", APPIMAGE_VERSION="1.0.0",
+                              SOURCE_REVISION=revision, CHECKOUT_REVISION=revision, TAG_REVISION=revision,
+                              GH_TOKEN="publication-token", PUBLISHED_JSON=json.dumps(published), FAIL_ACTION="")
+            actions = ["create-tag", "create-draft", *(f"upload:{asset}" for asset in assets),
+                       "verify-draft", "verify-tag", "publish"]
+            for name, overrides, changes, last_action, expected in cases:
                 with self.subTest(case=name):
-                    env = dict(os.environ, PATH=str(directory) + os.pathsep + os.environ["PATH"],
-                               RUNNER_TEMP=str(directory), GITHUB_REPOSITORY="test/NetBlood",
-                               RELEASE_ID="42", RELEASE_TAG="v1.0", SOURCE_REVISION="a" * 40,
-                               RELEASE_JSON=json.dumps(dict(release, **changes)), TAG_REVISION=revision,
-                               MISSING_RELEASE="1" if missing else "0")
-                    result = subprocess.run(["bash", "-c", step["run"]], env=env, text=True,
+                    log.write_text("")
+                    env = dict(common_env, RELEASE_JSON=json.dumps(dict(release, **changes)))
+                    env.update(overrides)
+                    result = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], cwd=directory,
+                                            env=env, text=True,
                                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
                     self.assertEqual(result.returncode == 0, expected, result.stdout)
+                    expected_actions = actions[:actions.index(last_action) + 1] if last_action else []
+                    self.assertEqual(log.read_text().splitlines(), expected_actions, result.stdout)
 
     def test_strict_demo_gate(self):
         # This fake executable only supplies process output. No Blood assets or

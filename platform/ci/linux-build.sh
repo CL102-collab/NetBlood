@@ -2,48 +2,30 @@
 # Called inside linux.Dockerfile, once for each target architecture.
 set -euo pipefail
 
-kind=${1:?Usage: linux-build.sh deb|appimage standard|nosse2 OUTPUT [JOBS] [GAME]}
-baseline=${2:?CPU baseline required}
-output=${3:?Output directory required}
-jobs=${4:-2}
-game=${5:-netblood}
+baseline=${1:?Usage: linux-build.sh standard|nosse2 OUTPUT [JOBS] [GAME]}
+output=${2:?Output directory required}
+jobs=${3:-2}
+game=${4:-netblood}
 repository=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$repository"
 architecture=$(dpkg --print-architecture)
 
-case "$kind" in deb|appimage) ;; *) echo "Unknown package kind: $kind" >&2; exit 2 ;; esac
 case "$baseline" in standard|nosse2) ;; *) echo "Unknown CPU baseline: $baseline" >&2; exit 2 ;; esac
 case "$game" in
-    netblood)
-        executable=nblood
-        resource=nblood.pk3
-        desktop=linux.desktop
-        description='NetBlood source port of Blood'
-        original_game=Blood
-        ;;
-    rednukem)
-        executable=rednukem
-        resource=dn64widescreen.pk3
-        desktop=rednukem.desktop
-        description='Rednukem source port of Duke Nukem 3D'
-        original_game='Duke Nukem 3D'
-        ;;
+    netblood) executable=nblood ;;
+    rednukem) executable=rednukem ;;
     *) echo "Unknown package game: $game" >&2; exit 2 ;;
 esac
 case "$architecture" in
-    amd64) build_arch=x86_64; cpu_flags='-march=x86-64 -mtune=generic' ;;
-    i386) build_arch=i386; cpu_flags='-march=pentium4 -mtune=generic -msse2 -mfpmath=sse' ;;
-    armhf) build_arch=armv7l; cpu_flags='-march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard' ;;
-    arm64) build_arch=arm64; cpu_flags='-march=armv8-a' ;;
+    amd64) build_arch=x86_64; image_arch=x86_64; cpu_flags='-march=x86-64 -mtune=generic' ;;
+    i386) build_arch=i386; image_arch=i686; cpu_flags='-march=pentium4 -mtune=generic -msse2 -mfpmath=sse' ;;
+    armhf) build_arch=armv7l; image_arch=armhf; cpu_flags='-march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard' ;;
+    arm64) build_arch=arm64; image_arch=arm64; cpu_flags='-march=armv8-a' ;;
     *) echo "Unsupported Debian architecture: $architecture" >&2; exit 2 ;;
 esac
-if [[ "$kind" == appimage && ( "$architecture" != amd64 || "$baseline" != standard ) ]]; then
-    echo 'The AppImage target requires standard amd64.' >&2
-    exit 2
-fi
 vulkan=1
 allocator=1
-suffix=
+sse2=1
 if [[ "$baseline" == nosse2 ]]; then
     [[ "$architecture" == i386 ]] || { echo 'nosse2 requires Debian i386.' >&2; exit 2; }
     # Debian 12's i386 runtime baseline is i686; unlike Debian 13, it does not
@@ -52,9 +34,11 @@ if [[ "$baseline" == nosse2 ]]; then
     cpu_flags='-march=i686 -mtune=generic -mno-sse -mno-sse2 -mfpmath=387'
     vulkan=0
     allocator=0
-    suffix=-nosse2
+    sse2=0
+    image_arch=i686-nosse2
 fi
 
+: "${APPIMAGE_VERSION:?Set APPIMAGE_VERSION to the package version}"
 : "${NETBLOOD_REVISION:?Set NETBLOOD_REVISION to the source commit}"
 : "${SOURCE_DATE_EPOCH:?Set SOURCE_DATE_EPOCH to the source commit timestamp}"
 [[ "$NETBLOOD_REVISION" =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid source revision.' >&2; exit 2; }
@@ -69,7 +53,7 @@ lto_workers=$jobs
 # as an explicit single worker, preserving BUILD_JOBS=1 on small CI runners.
 [[ "$jobs" != 1 ]] || lto_workers=01
 make -j"$jobs" "$executable" PLATFORM=LINUX ARCH="$build_arch" NOASM=1 NETCODE=1 \
-    USE_SSE2="$([[ "$baseline" == nosse2 ]] && echo 0 || echo 1)" \
+    USE_SSE2="$sse2" \
     OPTOPT="$cpu_flags" USE_VULKAN="$vulkan" USE_MIMALLOC="$allocator" \
     HAVE_GTK2=1 LTO="$lto_workers" VC_REV=ci VC_HASH="${NETBLOOD_REVISION:0:9}"
 file "$executable"
@@ -104,61 +88,4 @@ PY
     fi
 fi
 
-if [[ "$kind" == appimage ]]; then
-    platform/ci/appimage-build.sh "$repository/$executable" "$output" "$game"
-    exit
-fi
-
-package_root="$work/package"
-install -Dm755 "$executable" "$package_root/usr/games/$executable"
-python3 platform/ci/package.py stage --game "$game" --destination "$package_root/usr/share/games/$executable"
-install -Dm644 package/common/gpl-2.0.txt "$package_root/usr/share/doc/$game/copyright"
-install -Dm644 "platform/ci/$desktop" "$package_root/usr/share/applications/$game.desktop"
-python3 platform/ci/linux-icon.py "$package_root/usr/share/icons/hicolor/48x48/apps/$game.png" "$game"
-
-# Generate versioned runtime dependencies from the linked executable. GTK and
-# OpenGL are loaded dynamically, so their dependencies are declared explicitly.
-mkdir -p "$work/debian" "$package_root/DEBIAN"
-cat > "$work/debian/control" <<EOF
-Source: $game
-Section: games
-Priority: optional
-Maintainer: NetBlood contributors <339625596+dukenukem-king@users.noreply.github.com>
-
-Package: $game
-Architecture: any
-Description: $description
-EOF
-dependencies=$(cd "$work" && dpkg-shlibdeps -O -e"$package_root/usr/games/$executable")
-[[ "$dependencies" == shlibs:Depends=* ]] || { echo 'Cannot determine runtime dependencies.' >&2; exit 1; }
-dependencies=${dependencies#shlibs:Depends=}
-if [[ "$vulkan" == 1 && "$dependencies" != *libvulkan1* ]]; then
-    # Vulkan is loaded through SDL on demand; it need not appear in DT_NEEDED.
-    dependencies+=', libvulkan1'
-fi
-version="0+git$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y%m%d).${NETBLOOD_REVISION:0:9}"
-[[ "$baseline" != nosse2 ]] || version+='+nosse2'
-installed_size=$(du -sk "$package_root/usr" | cut -f1)
-cat > "$package_root/DEBIAN/control" <<EOF
-Package: $game
-Version: $version
-Architecture: $architecture
-Section: games
-Priority: optional
-Maintainer: NetBlood contributors <339625596+dukenukem-king@users.noreply.github.com>
-Homepage: https://github.com/dukenukem-king/NetBlood
-Depends: $dependencies, libgtk2.0-0, libgl1
-Recommends: xdg-utils
-Installed-Size: $installed_size
-Description: $description
- Includes the engine, multiplayer support and redistributable engine assets.
- Original $original_game game data must be supplied separately.
- CPU baseline: $baseline. Vulkan support: $vulkan.
-EOF
-artifact="$output/$game-debian12-${architecture}${suffix}.deb"
-dpkg-deb --root-owner-group --build "$package_root" "$artifact"
-dpkg-deb --info "$artifact"
-dpkg-deb --contents "$artifact" > "$work/package-files.txt"
-grep -Fq " ./usr/games/$executable" "$work/package-files.txt"
-grep -Fq " ./usr/share/games/$executable/$resource" "$work/package-files.txt"
-(cd "$output" && sha256sum "$(basename "$artifact")" > "$(basename "$artifact").sha256")
+platform/ci/appimage-build.sh "$repository/$executable" "$output" "$game" "$image_arch" "$APPIMAGE_VERSION"

@@ -1,13 +1,22 @@
 # Validation and packages
 
-The GitHub Actions **Build** workflow runs automatically for pull requests and
-published releases (including prereleases). Ordinary branch/tag pushes and merge
-queues do not start it. Updating a branch with an open PR still runs its PR checks.
-An explicit manual dispatch is available for testing and packaging without a
-release. All Windows binaries are cross-compiled on Ubuntu; no job uses a Windows
-runner or Windows container.
+The GitHub Actions **Build** workflow runs automatically for pull requests.
+Updating a branch with an open PR runs its PR checks. Run **Build** manually
+to test and package a branch without publishing, or run **Release** to test,
+package, tag, and publish it. All Windows binaries are cross-compiled on Ubuntu.
 The obsolete Windows-hosted AppVeyor configuration has been removed; GitHub
 Actions is the maintained validation and packaging pipeline.
+
+## Workflow dependencies
+
+GitHub Actions uses `.github/workflows/actions.lock` to lock third-party
+actions and their nested action dependencies. Build verifies the lockfile
+before fetching game fixtures or compiling. Dependabot updates the lockfile
+when it bumps an action in a locked workflow.
+
+After adding or changing a workflow action, run `gh actions-lock --no-narrow`
+from the repository root and review the generated changes together. Use
+`gh actions-lock --verify` to check the lockfile without writing changes.
 
 ## Mandatory test gate
 
@@ -106,7 +115,7 @@ for the other scenarios that can be run locally.
 
 ## Package matrix
 
-Every successful build produces 26 packages, one `netblood-` and one
+Every successful build produces 24 packages, one `netblood-` and one
 `rednukem-` package for each target below. Each package records its source
 revision. Players supply their own Blood or Duke Nukem 3D game data.
 
@@ -116,12 +125,11 @@ revision. Players supply their own Blood or Duke Nukem 3D game data.
 | `windows-i686.zip` | Windows 32-bit | Ubuntu, MinGW GCC |
 | `windows-xp-i686-nosse2.zip` | Windows XP 32-bit, Pentium III, no SSE2 | Ubuntu, MinGW GCC/MSVCRT |
 | `windows-arm64.zip` | Windows 11 ARM64 | Ubuntu, pinned LLVM-MinGW/UCRT |
-| `debian12-amd64.deb` | Debian 12 amd64, x86-64 baseline | Debian 12 container |
-| `debian12-i386.deb` | Debian 12 i386, SSE2 | Debian 12 container |
-| `debian12-i386-nosse2.deb` | Debian 12 i386, i686/x87, no SSE2 | Debian 12 container |
-| `debian12-armhf.deb` | Debian 12 armv7, VFPv3-D16 hard float | Debian 12 container/QEMU |
-| `debian12-arm64.deb` | Debian 12 arm64, ARMv8-A | Debian 12 container/QEMU |
-| `linux-x86_64.AppImage` | Linux x86-64, glibc 2.36 or later | Debian 12 container |
+| `x.y.z-x86_64.AppImage` | Linux x86-64 | Debian 12 container |
+| `x.y.z-i686.AppImage` | Linux 32-bit x86, SSE2 | Debian 12 container |
+| `x.y.z-i686-nosse2.AppImage` | Linux 32-bit x86, Pentium III, no SSE2 | Debian 12 container |
+| `x.y.z-armhf.AppImage` | Linux ARMv7, VFPv3-D16 hard float | Debian 12 container/QEMU |
+| `x.y.z-arm64.AppImage` | Linux ARM64, ARMv8-A | Debian 12 container/QEMU |
 | `macos-universal.zip` | macOS 11+, Intel and Apple Silicon | macOS 14 |
 | `freebsd-amd64.tar.xz` | FreeBSD 14.5+, amd64 | FreeBSD VM on Ubuntu |
 | `netbsd-i386-nosse2.tar.xz` | NetBSD 10.1, i386/Pentium III, no SSE2 | NetBSD amd64 VM, i386 cross compiler |
@@ -143,11 +151,12 @@ RDSEED entropy helpers, after verifying their CPUID feature checks and condition
 selection. The package records those checks before stripping audit symbols.
 The Windows 11 ARM64 package contains native ARM64 code, not an x86 emulator.
 
-Debian packages declare their runtime dependencies. Debian **12** is intentional:
-Debian 13's i386 CPU baseline requires SSE2. The no-SSE2 package also checks its
-startup under QEMU's Pentium III CPU model. AppImage bundles its application
-libraries; graphics drivers and the Vulkan runtime come from the host. Its URI
-and Discord handlers refer to the persistent AppImage file, not a temporary mount.
+Linux AppImages bundle the application libraries and use the host's glibc 2.36
+or later, graphics drivers, and Vulkan runtime. Builds use Debian 12 to retain
+the i686 CPU baseline. The no-SSE2 AppImage uses a pinned i686 runtime and
+checks the runtime and bundled game under QEMU's Pentium III CPU model.
+URI and Discord handlers use the persistent AppImage path. Make the downloaded
+file executable before launching it.
 
 The macOS executable and bundled libraries are checked for both architectures.
 `USE_METAL=1` is the default for macOS SDL2 builds; `USE_METAL=0` disables it.
@@ -189,19 +198,20 @@ python3 platform/ci/windows-build.py --target windows-xp-i686-nosse2 \
 
 Pass `--game rednukem` to build the Rednukem package for the selected target.
 
-Debian/AppImage (install Docker Buildx and QEMU/binfmt for foreign architectures):
+Linux AppImage builds use Docker Buildx with QEMU/binfmt for foreign architectures.
 
 ```sh
-docker buildx build --platform linux/arm/v7 --file platform/ci/linux.Dockerfile \
-  --build-arg PACKAGE_KIND=deb --build-arg CPU_BASELINE=standard \
+docker buildx build --platform linux/arm64 --file platform/ci/linux.Dockerfile \
+  --build-arg PACKAGE_GAME=rednukem --build-arg APPIMAGE_VERSION=1.0.0 \
   --build-arg NETBLOOD_REVISION --build-arg SOURCE_DATE_EPOCH \
   --build-arg BUILD_JOBS=2 --target artifact --output type=local,dest=dist .
 ```
 
-Use `linux/386` and `CPU_BASELINE=nosse2` for old x86; use `linux/amd64` and
-`PACKAGE_KIND=appimage` for AppImage. Set `PACKAGE_GAME=rednukem` as a build
-argument to package Rednukem. A managed environment's extra HTTPS CA can
-be passed with `--secret id=proxy_ca,src=/path/to/combined-ca-bundle.pem`.
+This example builds `rednukem-1.0.0-arm64.AppImage`. Use `linux/386` and
+`CPU_BASELINE=nosse2` for the older x86 CPU target. `PACKAGE_GAME` defaults
+to `netblood`. Set `APPIMAGE_VERSION` to the desired `x.y.z` version.
+An extra HTTPS CA can be passed with
+`--secret id=proxy_ca,src=/path/to/combined-ca-bundle.pem`.
 
 Run `bash platform/ci/macos.sh` on macOS with Xcode, CMake, GNU Make, pkg-config,
 and Python. Run `bsd-freebsd.sh` or `bsd-netbsd.sh` inside the corresponding VM
@@ -210,24 +220,30 @@ script produces both packages on its corresponding host.
 
 ## Publication
 
-Publish a release in GitHub to start validation and packaging for its tag. The
-release exists before CI finishes; its download assets appear only after every
-test and package gate succeeds. Draft releases do not trigger builds. CI never
-creates releases or tags automatically. Release events created using another
-workflow's `GITHUB_TOKEN` do not trigger Actions; publish through the GitHub UI,
-a personal token, or a GitHub App token instead.
+Enable **Settings → General → Releases → Enable release immutability** in the
+GitHub repository. GitHub locks the assets and tags of future releases when
+they are published. The workflow attaches all assets to the draft and
+requires GitHub to report that the published release is immutable.
 
-PR and manual runs provide downloadable Actions artifacts and cannot publish.
-Only a successful **published-release** run calls the reusable Publish workflow,
-after the complete-package gate. Write permission is limited to that release job.
-It checks out the exact tested commit and downloads artifacts from the caller's
-exact workflow run ID; it never selects an unrelated successful build.
+In GitHub, open **Actions → Release → Run workflow**, select the source branch,
+and enter a new version such as `1.0.0`. The required input is exactly three
+numeric components in `x.y.z` format. GitHub requires the workflow file to be
+present on the default branch before it accepts manual dispatches.
 
-Both workflows verify that all 26 expected packages exist. Publication also
-checks that the original release remains published and that its tag still points
-to the tested commit. A failed/cancelled validation or package job prevents asset
-upload. `SHA256SUMS` covers the complete set. Uploads never replace existing assets;
-a rerun encountering the same filenames fails instead of silently overwriting.
+The workflow builds and tests the commit selected at dispatch. When all 24
+packages have passed verification, it creates the tag `v1.0.0` at that commit,
+uploads the packages and `SHA256SUMS` to a draft, and publishes the draft after
+checking the asset set and tag. An existing tag stops publication. A failure
+after tag creation leaves the tag and any draft available for inspection.
+
+AppImage filenames use the supplied version, for example
+`netblood-1.0.0-x86_64.AppImage`. Standalone **Build** runs for PRs or manual
+dispatch use version `0.0.0` and provide downloadable Actions artifacts.
+
+The final release step uses GitHub's built-in token by default. If GitHub
+requires authorization to modify workflow files for the selected commit,
+configure the optional `RELEASE_TOKEN` secret with a token authorized to
+write repository contents and workflows. Only the final release step uses it.
 
 The build recipes and smoke checks run in CI on their named targets. Local syntax
 checks or a successful Linux build do not establish that macOS, BSD, ARM, or XP

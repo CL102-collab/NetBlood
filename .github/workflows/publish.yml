@@ -1,20 +1,54 @@
 ---
-name: Publish
+name: Release
 
 'on':
-  workflow_call: {}
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version in x.y.z format, for example 1.0.0
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: publish-${{ github.event.release.id }}
+  group: release-${{ inputs.version }}
   cancel-in-progress: false
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
+  prepare:
+    name: Validate release version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Require an x.y.z version
+        id: version
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          version="$(python3 platform/ci/package.py appimage-version --version "$RELEASE_VERSION")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+
   release:
-    # The caller must finish all test/package gates. PR/manual calls cannot publish.
-    if: github.event_name == 'release' && github.event.action == 'published'
+    name: Tag and publish the verified release
+    needs: [prepare, build]
     permissions:
       actions: read
       contents: write
@@ -23,7 +57,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -32,39 +65,56 @@ jobs:
           merge-multiple: true
           path: dist
       - name: Verify packages from this exact successful run
-        run: python3 platform/ci/package.py verify-release --directory dist
-      - name: Verify the published release still targets the tested commit
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPIMAGE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: python3 platform/ci/package.py verify-release --directory dist --version "$APPIMAGE_VERSION"
+      - name: Create the tag and publish the immutable release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          APPIMAGE_VERSION: ${{ needs.prepare.outputs.version }}
           SOURCE_REVISION: ${{ github.sha }}
-          RELEASE_ID: ${{ github.event.release.id }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
-          set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" > "$RUNNER_TEMP/release.json"
-          python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          release = json.loads((Path(os.environ["RUNNER_TEMP"]) / "release.json").read_text())
-          if (release.get("id") != int(os.environ["RELEASE_ID"])
-                  or release.get("tag_name") != os.environ["RELEASE_TAG"]
-                  or release.get("draft") is not False or not release.get("published_at")):
-              raise SystemExit("The original release is no longer published with its expected tag.")
-          PY
-          git check-ref-format "refs/tags/$RELEASE_TAG"
-          git fetch --force origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
-          release_revision="$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
-          if [ "$release_revision" != "$SOURCE_REVISION" ]; then
-            echo "Release tag no longer points to the tested commit; refusing to upload." >&2
+          if [[ "$(git rev-parse HEAD)" != "$SOURCE_REVISION" ]]; then
+            echo 'The release checkout does not match the tested commit.' >&2
             exit 1
           fi
-      - name: Attach the complete package set to the existing release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          set -euo pipefail
-          # Without --clobber, GitHub rejects any existing asset of the same name.
-          gh release upload "$RELEASE_TAG" \
-            dist/*.zip dist/*.deb dist/*.AppImage dist/*.tar.xz dist/SHA256SUMS
+
+          RELEASE_TAG="v$APPIMAGE_VERSION"
+          repository="repos/$GITHUB_REPOSITORY"
+          # Create the reference atomically. An existing tag fails the request.
+          gh api --method POST "$repository/git/refs" \
+            -f "ref=refs/tags/$RELEASE_TAG" -f "sha=$SOURCE_REVISION" --silent
+
+          draft="$(gh api --method POST "$repository/releases" \
+            -f "tag_name=$RELEASE_TAG" -f "name=$RELEASE_TAG" \
+            -F draft=true -F generate_release_notes=true)"
+          release_id="$(jq -er '.id | numbers | select(. > 0)' <<< "$draft")"
+          upload_url="$(jq -er '.upload_url | split("{")[0]' <<< "$draft")"
+          echo "Created draft release $release_id for $RELEASE_TAG"
+
+          assets=(dist/*.zip dist/*.AppImage dist/*.tar.xz dist/SHA256SUMS)
+          for asset in "${assets[@]}"; do
+            gh api --method POST "$upload_url" --input "$asset" \
+              -H 'Content-Type: application/octet-stream' -H "Content-Length: $(stat -c %s "$asset")" \
+              -f "name=${asset##*/}" --silent
+          done
+
+          expected="$(printf '%s\n' "${assets[@]##*/}" | LC_ALL=C sort)"
+          uploaded="$(gh api "$repository/releases/$release_id" | jq -er --arg tag "$RELEASE_TAG" \
+            'select(.draft and .tag_name == $tag) | .assets[] | select(.state == "uploaded") | .name' | LC_ALL=C sort)"
+          if [[ "$uploaded" != "$expected" ]]; then
+            echo 'The draft release does not have the complete asset set.' >&2
+            exit 1
+          fi
+          tag_revision="$(gh api "$repository/git/ref/tags/$RELEASE_TAG" \
+            --jq '.object | select(.type == "commit") | .sha')"
+          if [[ "$tag_revision" != "$SOURCE_REVISION" ]]; then
+            echo 'The release tag does not point to the tested commit.' >&2
+            exit 1
+          fi
+
+          published="$(gh api --method PATCH "$repository/releases/$release_id" -F draft=false)"
+          if ! jq -er 'select(.draft == false and .immutable == true) | .html_url | strings | select(length > 0)' <<< "$published"; then
+            echo "GitHub did not confirm immutable publication for release $release_id." >&2
+            exit 1
+          fi

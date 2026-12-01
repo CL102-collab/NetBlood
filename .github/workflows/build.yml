@@ -3,15 +3,19 @@ name: Build
 
 'on':
   pull_request: {}
-  release:
-    types: [published]
   workflow_dispatch: {}
+  workflow_call:
+    inputs:
+      version:
+        description: AppImage version in x.y.z format
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: build-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.version || 'snapshot' }}
   cancel-in-progress: true
 
 defaults:
@@ -25,7 +29,9 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: ./.github/actions/validation-environment
+      - name: Verify workflow dependency lockfile
+        uses: github/gh-actions-lock@5fa07d19c267d19e29f4341f10fdf7f516375038 # verify/v0.5.1
+      - uses: $/.github/actions/validation-environment
       - name: Build the validation executables with GCC 13 and LTO
         run: make -j2 nblood rednukem CC=gcc-13 CXX=g++-13 LTO=2 USE_VULKAN=1 HAVE_GTK2=1
       - name: Require 144 synced demos and zero skipped demos
@@ -105,7 +111,7 @@ jobs:
           - rednukem-discord-presence
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: ./.github/actions/validation-environment
+      - uses: $/.github/actions/validation-environment
         with:
           game: ${{ startsWith(matrix.suite, 'rednukem-') && 'rednukem' || 'netblood' }}
       - name: Install Windows test cross-compiler and Wine
@@ -181,7 +187,7 @@ jobs:
           if-no-files-found: error
 
   linux:
-    name: Package ${{ matrix.game }} for ${{ matrix.target.name }}
+    name: Package ${{ matrix.game }} AppImage for ${{ matrix.target.arch }}
     needs: tests
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -190,29 +196,20 @@ jobs:
       matrix:
         game: [netblood, rednukem]
         target:
-          - name: debian12-amd64
+          - arch: x86_64
             platform: linux/amd64
-            kind: deb
             baseline: standard
-          - name: debian12-i386
+          - arch: i686
             platform: linux/386
-            kind: deb
             baseline: standard
-          - name: debian12-i386-nosse2
+          - arch: i686-nosse2
             platform: linux/386
-            kind: deb
             baseline: nosse2
-          - name: debian12-armhf
+          - arch: armhf
             platform: linux/arm/v7
-            kind: deb
             baseline: standard
-          - name: debian12-arm64
+          - arch: arm64
             platform: linux/arm64
-            kind: deb
-            baseline: standard
-          - name: linux-x86_64-appimage
-            platform: linux/amd64
-            kind: appimage
             baseline: standard
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -220,27 +217,26 @@ jobs:
         with:
           platforms: arm,arm64,386
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-      - name: Build inside Debian 12
+      - name: Build AppImage inside Debian 12
         env:
           BUILD_PLATFORM: ${{ matrix.target.platform }}
           PACKAGE_GAME: ${{ matrix.game }}
-          PACKAGE_KIND: ${{ matrix.target.kind }}
           CPU_BASELINE: ${{ matrix.target.baseline }}
+          APPIMAGE_VERSION: ${{ inputs.version }}
         run: |
+          APPIMAGE_VERSION="$(python3 platform/ci/package.py appimage-version)"
           docker buildx build --platform "$BUILD_PLATFORM" \
             --file platform/ci/linux.Dockerfile \
             --build-arg "PACKAGE_GAME=$PACKAGE_GAME" \
-            --build-arg "PACKAGE_KIND=$PACKAGE_KIND" --build-arg "CPU_BASELINE=$CPU_BASELINE" \
+            --build-arg "APPIMAGE_VERSION=$APPIMAGE_VERSION" --build-arg "CPU_BASELINE=$CPU_BASELINE" \
             --build-arg "NETBLOOD_REVISION=$(git rev-parse HEAD)" \
             --build-arg "NETBLOOD_SOURCE_URL=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --build-arg "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" \
             --build-arg BUILD_JOBS=2 --target artifact --output type=local,dest=dist .
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: package-${{ matrix.game }}-${{ matrix.target.name }}
-          path: |
-            dist/${{ matrix.game }}-*.deb
-            dist/${{ matrix.game }}-*.AppImage
+          name: package-${{ matrix.game }}-linux-${{ matrix.target.arch }}-appimage
+          path: dist/${{ matrix.game }}-*-${{ matrix.target.arch }}.AppImage
           if-no-files-found: error
 
   macos:
@@ -346,18 +342,13 @@ jobs:
           merge-multiple: true
           path: dist
       - name: Verify the complete matrix and calculate checksums
-        run: python3 platform/ci/package.py verify-release --directory dist
+        env:
+          APPIMAGE_VERSION: ${{ inputs.version }}
+        run: |
+          APPIMAGE_VERSION="$(python3 platform/ci/package.py appimage-version)"
+          python3 platform/ci/package.py verify-release --directory dist --version "$APPIMAGE_VERSION"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-checksums
           path: dist/SHA256SUMS
           if-no-files-found: error
-
-  publish-release:
-    name: Attach tested packages to the published release
-    needs: packages-complete
-    if: github.event_name == 'release' && github.event.action == 'published'
-    permissions:
-      actions: read
-      contents: write
-    uses: ./.github/workflows/publish.yml
