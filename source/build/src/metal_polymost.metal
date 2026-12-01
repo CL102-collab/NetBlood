@@ -279,10 +279,12 @@ fragment MetalSceneColor metalSceneFragment(MetalVaryings input [[stage_in]],
 
 // The AO arithmetic mirrors ambient_occlusion.glsl. Its coordinate system is
 // bottom-left OpenGL pixels; texture reads and fragment positions convert at
-// the boundary. Polymost marks valid world depth and voxel IDs with the same
+// the boundary. Polymost marks world depth, voxel IDs and light emitters with the
 // stencil bits defined in native_renderer.h.
 constant uint kAmbientOcclusionWorldStencil = 0x80u;
 constant uint kAmbientOcclusionVoxelStencil = 0x40u;
+constant uint kAmbientOcclusionEmitterStencil = 0x20u;
+constant uint kAmbientOcclusionDepthStencilMask = kAmbientOcclusionWorldStencil | kAmbientOcclusionEmitterStencil;
 
 struct MetalAOUniforms
 {
@@ -310,7 +312,7 @@ static bool aoInside(float2 pixel, constant MetalAOUniforms &u)
 
 static float aoReadDepth(float2 pixel, constant MetalAOUniforms &u,
                           depth2d<float> depth, texture2d<uint, access::read> stencil,
-                          sampler depthSampler, thread uint &flags)
+                          sampler depthSampler, uint stencilMask, thread uint &flags)
 {
     flags = 0u;
     if (!aoInside(pixel, u)) return 1.0f;
@@ -319,15 +321,15 @@ static float aoReadDepth(float2 pixel, constant MetalAOUniforms &u,
     uint2 texel = min(uint2(coordinate * float2(stencil.get_width(), stencil.get_height())),
                       uint2(stencil.get_width() - 1, stencil.get_height() - 1));
     flags = stencil.read(texel).r;
-    return (flags & kAmbientOcclusionWorldStencil) != 0u ? depth.sample(depthSampler, coordinate) : 1.0f;
+    return (flags & stencilMask) == kAmbientOcclusionWorldStencil ? depth.sample(depthSampler, coordinate) : 1.0f;
 }
 
 static float aoReadDepth(float2 pixel, constant MetalAOUniforms &u,
                           depth2d<float> depth, texture2d<uint, access::read> stencil,
-                          sampler depthSampler)
+                          sampler depthSampler, uint stencilMask)
 {
     uint flags;
-    return aoReadDepth(pixel, u, depth, stencil, depthSampler, flags);
+    return aoReadDepth(pixel, u, depth, stencil, depthSampler, stencilMask, flags);
 }
 
 static float3 aoPosition(float2 pixel, float depth, constant MetalAOUniforms &u)
@@ -339,10 +341,10 @@ static float3 aoPosition(float2 pixel, float depth, constant MetalAOUniforms &u)
 
 static float3 aoDerivative(float2 pixel, float2 stepPixel, float3 position,
                             constant MetalAOUniforms &u, depth2d<float> depth,
-                            texture2d<uint, access::read> stencil, sampler depthSampler)
+                            texture2d<uint, access::read> stencil, sampler depthSampler, uint stencilMask)
 {
-    float beforeDepth = aoReadDepth(pixel - stepPixel, u, depth, stencil, depthSampler);
-    float afterDepth = aoReadDepth(pixel + stepPixel, u, depth, stencil, depthSampler);
+    float beforeDepth = aoReadDepth(pixel - stepPixel, u, depth, stencil, depthSampler, stencilMask);
+    float afterDepth = aoReadDepth(pixel + stepPixel, u, depth, stencil, depthSampler, stencilMask);
     if (beforeDepth >= 0.999999f && afterDepth >= 0.999999f) return float3(0.0f);
     if (beforeDepth >= 0.999999f) return aoPosition(pixel + stepPixel, afterDepth, u) - position;
     if (afterDepth >= 0.999999f) return position - aoPosition(pixel - stepPixel, beforeDepth, u);
@@ -363,11 +365,13 @@ static float ambientOcclusion(float2 pixel, constant MetalAOUniforms &u,
                                sampler depthSampler)
 {
     uint flags;
-    float depth = aoReadDepth(pixel, u, depthImage, stencil, depthSampler, flags);
+    float depth = aoReadDepth(pixel, u, depthImage, stencil, depthSampler, kAmbientOcclusionDepthStencilMask, flags);
     if (depth >= 0.999999f || depth <= 0.0f) return 1.0f;
     float3 position = aoPosition(pixel, depth, u);
-    float3 dx = aoDerivative(pixel, float2(1.0f, 0.0f), position, u, depthImage, stencil, depthSampler);
-    float3 dy = aoDerivative(pixel, float2(0.0f, 1.0f), position, u, depthImage, stencil, depthSampler);
+    float3 dx = aoDerivative(pixel, float2(1.0f, 0.0f), position, u, depthImage, stencil, depthSampler,
+                             kAmbientOcclusionDepthStencilMask);
+    float3 dy = aoDerivative(pixel, float2(0.0f, 1.0f), position, u, depthImage, stencil, depthSampler,
+                             kAmbientOcclusionDepthStencilMask);
     float dxLength = length(dx), dyLength = length(dy);
     if (dxLength < 1.0e-20f || dyLength < 1.0e-20f) return 1.0f;
     float3 normal = cross(dx / dxLength, dy / dyLength);
@@ -390,7 +394,8 @@ static float ambientOcclusion(float2 pixel, constant MetalAOUniforms &u,
             float scale = ring == 0 ? 0.35f : 0.80f;
             float2 samplePixel = floor(pixel + ray * scale) + 0.5f;
             uint sampleFlags;
-            float sampleDepth = aoReadDepth(samplePixel, u, depthImage, stencil, depthSampler, sampleFlags);
+            float sampleDepth = aoReadDepth(samplePixel, u, depthImage, stencil, depthSampler,
+                                            kAmbientOcclusionDepthStencilMask, sampleFlags);
             if (sampleDepth >= 0.999999f || sampleDepth <= 0.0f) continue;
             if (voxelId != 0u && (sampleFlags & kAmbientOcclusionVoxelStencil) != 0u && aoReadVoxelId(samplePixel, voxelIds) == voxelId)
                 continue;
@@ -479,15 +484,15 @@ static float3 realtimeLighting(float2 pixel, constant MetalLightingUniforms &u,
                                 depth2d<float> depthImage, texture2d<uint, access::read> stencil,
                                 depth2d<float> shadow, sampler depthSampler)
 {
-    float depth = aoReadDepth(pixel, u.ao, depthImage, stencil, depthSampler);
+    float depth = aoReadDepth(pixel, u.ao, depthImage, stencil, depthSampler, kAmbientOcclusionWorldStencil);
     if (depth >= 0.999999f || depth <= 0.0f) return float3(0.0f);
     float3 eye = aoPosition(pixel, depth, u.ao);
     float3 position = (u.eyeToWorld * float4(eye, 1.0f)).xyz;
     float3x3 directionToWorld = float3x3(u.eyeToWorld[0].xyz, u.eyeToWorld[1].xyz, u.eyeToWorld[2].xyz);
     float3 dx = directionToWorld * aoDerivative(pixel, float2(1.0f, 0.0f), eye,
-                                                u.ao, depthImage, stencil, depthSampler);
+                                                u.ao, depthImage, stencil, depthSampler, kAmbientOcclusionWorldStencil);
     float3 dy = directionToWorld * aoDerivative(pixel, float2(0.0f, 1.0f), eye,
-                                                u.ao, depthImage, stencil, depthSampler);
+                                                u.ao, depthImage, stencil, depthSampler, kAmbientOcclusionWorldStencil);
     if (length(dx) < 1.0e-20f || length(dy) < 1.0e-20f) return float3(0.0f);
     float3 normal = cross(normalize(dx), normalize(dy));
     if (length(normal) < 0.00001f) return float3(0.0f);

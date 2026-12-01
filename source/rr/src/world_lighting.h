@@ -6,6 +6,6 @@
 #include "realtime_lighting.h"
 #include "vec.h"
 
-unsigned G_CollectRealtimeLights(RealtimeLight *lights, vec3_t const &viewPos, int32_t smoothRatio);
+unsigned G_CollectRealtimeLights(RealtimeLight *lights, vec3_t const &viewPos, int32_t smoothRatio, uint8_t *lightSources = nullptr);
 void G_RecordWeaponLight(int playerNum, int lightColor);
 #endif

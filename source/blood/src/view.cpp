@@ -3100,7 +3100,7 @@ LOCATION gPrevSpriteLoc[kMaxSprites];
 static LOCATION gViewSpritePredictLoc;
 
 #ifdef USE_OPENGL
-static unsigned viewCollectRealtimeLights(RealtimeLight *lights, int32_t cX, int32_t cY, int32_t cZ)
+static unsigned viewCollectRealtimeLights(RealtimeLight *lights, int32_t cX, int32_t cY, int32_t cZ, uint8_t *lightSources = nullptr)
 {
     float scores[kMaxRealtimeLights] = {};
     unsigned count = 0;
@@ -3213,6 +3213,9 @@ static unsigned viewCollectRealtimeLights(RealtimeLight *lights, int32_t cX, int
         // their active state, rather than their marker art, controls emission.
         if (!sourceOnly && ((source.cstat & CSTAT_SPRITE_INVISIBLE) || !source.xrepeat || !source.yrepeat))
             continue;
+        // The light budget does not change whether a sprite is emissive.
+        if (lightSources)
+            bitmap_set(lightSources, nSprite);
 
         // Tracked spritetype fields notify spritechanged[] on assignment and
         // must only be modified inside the global sprite array. This local
@@ -4510,6 +4513,16 @@ RORHACK:
             ror_status[i] = ROR_TestGotPic(i);
         fix16_t deliriumPitchI = gViewInterpolate ? interpolate(fix16_from_int(deliriumPitchO), fix16_from_int(deliriumPitch), gInterpolate) : fix16_from_int(deliriumPitch);
         DrawMirrors(cX, cY, cZ, cA, q16horiz + fix16_from_int(defaultHoriz) + deliriumPitchI, gInterpolate, bLink && !VanillaMode() ? gViewIndex : -1); // only hide self sprite while traversing between sector
+#ifdef USE_OPENGL
+        RealtimeLight  lights[kMaxRealtimeLights];
+        uint8_t        lightSources[bitmap_size(kMaxSprites)];
+        bool const     realtimeLighting = r_realtimelighting && videoUsesPolymost();
+        uint8_t *const aoLightSources   = realtimeLighting && r_ambientocclusion ? lightSources : nullptr;
+        if (aoLightSources)
+            Bmemset(lightSources, 0, sizeof(lightSources));
+        // Collect before changing the view player's visibility for drawing.
+        uint32_t const lightCount = realtimeLighting ? viewCollectRealtimeLights(lights, cX, cY, cZ, aoLightSources) : 0;
+#endif
         int bakCstat = gView->pSprite->cstat;
         if (gViewPos == VIEWPOS_0) // don't render self while in first person view
         {
@@ -4525,7 +4538,7 @@ RORHACK:
 #endif
         yax_preparedrawrooms();
 #ifdef USE_OPENGL
-        polymost_beginAmbientOcclusion();
+        polymost_beginAmbientOcclusion(aoLightSources);
 #endif
         renderDrawRoomsQ16(cX, cY, cZ, cA, q16horiz + fix16_from_int(defaultHoriz) + deliriumPitchI, nSectnum);
         UpdateGotSectorSectorFX();
@@ -4551,12 +4564,7 @@ RORHACK:
         gView->pSprite->cstat = bakCstat;
 
 #ifdef USE_OPENGL
-        if (r_realtimelighting && videoUsesPolymost())
-        {
-            RealtimeLight lights[kMaxRealtimeLights];
-            unsigned const lightCount = viewCollectRealtimeLights(lights, cX, cY, cZ);
-            polymost_applyRealtimeLighting(lights, lightCount);
-        }
+        polymost_applyRealtimeLighting(lights, lightCount);
         // Finish contact shading before blur, weapons, crosshair and HUD.
         polymost_applyAmbientOcclusion();
 #endif

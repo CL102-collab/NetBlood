@@ -199,7 +199,10 @@ static GLuint polymost1BasicShaderProgramID = 0;
 static GLuint polymost1ExtendedShaderProgramID = 0;
 static bool ambientOcclusionWorld = false;
 static bool             ambientOcclusionDepthWritable    = false;
-static constexpr GLuint kAmbientOcclusionStencil         = kAmbientOcclusionWorldStencil | kAmbientOcclusionVoxelStencil;
+static uint8_t const   *ambientOcclusionLightSources     = nullptr;
+static GLuint           ambientOcclusionSpriteStencil    = 0;
+static constexpr GLuint kAmbientOcclusionVoxelMask       = kAmbientOcclusionWorldStencil | kAmbientOcclusionVoxelStencil;
+static constexpr GLuint kAmbientOcclusionStencil         = kAmbientOcclusionVoxelMask | kAmbientOcclusionEmitterStencil;
 static bool realtimeLightingView = false;
 static bool customWorldEffectsView = false;
 static float realtimeLightingEyeToWorld[16], realtimeLightingProjection[16];
@@ -557,12 +560,14 @@ static void polymost_resetAmbientOcclusion()
     ambientOcclusionTexture = ambientOcclusionFramebuffer = ambientOcclusionProgram = 0;
     ambientOcclusionWidth = ambientOcclusionHeight = 0;
     ambientOcclusionWorld = ambientOcclusionFailed = customWorldEffectsView = false;
+    ambientOcclusionLightSources                                            = nullptr;
 }
 
 void polymost_cancelAmbientOcclusion()
 {
     realtimeLightingView = false;
     customWorldEffectsView = false;
+    ambientOcclusionLightSources = nullptr;
     if (!ambientOcclusionWorld) return;
     ambientOcclusionWorld = false;
     buildgl_setDisabled(GL_STENCIL_TEST);
@@ -571,7 +576,7 @@ void polymost_cancelAmbientOcclusion()
     glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
 }
 
-void polymost_beginAmbientOcclusion()
+void polymost_beginAmbientOcclusion(uint8_t const *lightSources)
 {
     polymost_cancelAmbientOcclusion();
 #ifndef EDUKE32_GLES
@@ -582,6 +587,7 @@ void polymost_beginAmbientOcclusion()
     // AO disabled, so lighting never reaches skies, portals or the HUD.
     if ((!r_ambientocclusion && !lighting) || !videoUsesPolymost() || (ambientOcclusionFailed && !lighting)) return;
     ambientOcclusionWorld = true;
+    ambientOcclusionLightSources = r_ambientocclusion && lighting ? lightSources : nullptr;
     // Keep the low stencil bits used by mirror clip masks intact.
     ambientOcclusionDepthWritable = true;
     glStencilMask(kAmbientOcclusionStencil);
@@ -604,7 +610,7 @@ void polymost_ambientOcclusionDepthWrite(bool enabled)
 
 void polymost_drawVoxelElements(GLuint vertexBuffer, GLuint indexBuffer, GLsizei indexCount, uint32_t voxelId)
 {
-    bool markVoxel = ambientOcclusionWorld && ambientOcclusionDepthWritable && r_ambientocclusion && glIsEnabled(GL_DEPTH_TEST);
+    bool markVoxel = ambientOcclusionWorld && ambientOcclusionDepthWritable && r_ambientocclusion && !ambientOcclusionSpriteStencil && glIsEnabled(GL_DEPTH_TEST);
     if (markVoxel)
     {
         GLboolean depthMask;
@@ -614,7 +620,7 @@ void polymost_drawVoxelElements(GLuint vertexBuffer, GLuint indexBuffer, GLsizei
 
     if (markVoxel)
     {
-        glStencilFunc(GL_ALWAYS, kAmbientOcclusionStencil, kAmbientOcclusionStencil);
+        glStencilFunc(GL_ALWAYS, kAmbientOcclusionVoxelMask, kAmbientOcclusionStencil);
 #if defined(USE_VULKAN) || defined(USE_METAL)
         if (nativeActive())
             nativeFrontendSetVoxelId(voxelId);
@@ -908,7 +914,7 @@ static void polymost_drawAmbientOcclusionVoxelIds()
     glDepthRange(0., 1.);
     glEnable(GL_STENCIL_TEST);
     glStencilMask(0);
-    glStencilFunc(GL_EQUAL, kAmbientOcclusionStencil, kAmbientOcclusionStencil);
+    glStencilFunc(GL_EQUAL, kAmbientOcclusionVoxelMask, kAmbientOcclusionStencil);
     glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
     glEnable(GL_CULL_FACE);
     glCullFace(GL_BACK);
@@ -1089,8 +1095,7 @@ void polymost_applyAmbientOcclusion()
         glViewport(0, 0, xdim, ydim);
         glUseProgram(ambientOcclusionProgram);
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-        // Sanitize only our private depth copy: sky and portal planes must not
-        // occlude neighboring world pixels or receive contact shading.
+        // Keep skies, portals and emitters out of the private AO depth copy.
         glBindTexture(GL_TEXTURE_2D, 0);
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_ALWAYS);
@@ -1098,7 +1103,7 @@ void polymost_applyAmbientOcclusion()
         glDepthRange(0., 1.);
         glEnable(GL_STENCIL_TEST);
         glStencilMask(0);
-        glStencilFunc(GL_EQUAL, 0, kAmbientOcclusionWorldStencil);
+        glStencilFunc(GL_NOTEQUAL, kAmbientOcclusionWorldStencil, kAmbientOcclusionWorldStencil | kAmbientOcclusionEmitterStencil);
         glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
         glUniform1i(ambientOcclusionUniforms[5], 1);
         polymost_ambientOcclusionTriangle();
@@ -4113,7 +4118,7 @@ static void polymost_drawpoly(vec2f_t const* const dpxy, int32_t const n, int32_
     {
         bool const validWorldDepth = !skyzbufferhack && !drawingskybox && waloff[globalpicnum] &&
             !(globalpicnum >= r_rortexture && globalpicnum < r_rortexture + r_rortexturerange);
-        glStencilFunc(GL_ALWAYS, validWorldDepth ? kAmbientOcclusionWorldStencil : 0, kAmbientOcclusionStencil);
+        glStencilFunc(GL_ALWAYS, validWorldDepth ? kAmbientOcclusionWorldStencil | ambientOcclusionSpriteStencil : 0, kAmbientOcclusionStencil);
     }
 
     if (!waloff[globalpicnum])
@@ -4560,7 +4565,7 @@ static void polymost_drawpoly(vec2f_t const* const dpxy, int32_t const n, int32_
         glColorMask(true, true, true, true);
 
     if (ambientOcclusionWorld)
-        glStencilFunc(GL_ALWAYS, kAmbientOcclusionWorldStencil, kAmbientOcclusionStencil);
+        glStencilFunc(GL_ALWAYS, kAmbientOcclusionWorldStencil | ambientOcclusionSpriteStencil, kAmbientOcclusionStencil);
 }
 
 
@@ -8408,13 +8413,8 @@ float r_spritedepth = TSPR_BASE_DEPTH;
 float r_spritedepthmul = (1.f/8.f);
 
 #ifdef POLYMOST2
-void polymost2_drawsprite(int32_t snum)
+static void polymost2_drawsprite(tspriteptr_t tspr)
 {
-    auto const tspr = tspriteptr[snum];
-
-    if (EDUKE32_PREDICT_FALSE(bad_tspr(tspr)))
-        return;
-
     usectorptr_t sec;
 
     int32_t spritenum = tspr->owner;
@@ -8983,20 +8983,47 @@ void polymost_checkornamentedsprite(tspriteptr_t tspr, int16_t *wallnum, wallspr
     }
 }
 
+class AmbientOcclusionEmitter
+{
+    bool const active;
+
+  public:
+    explicit AmbientOcclusionEmitter(int32_t owner)
+    : active(ambientOcclusionLightSources && uint32_t(owner) < MAXSPRITES && bitmap_test(ambientOcclusionLightSources, owner))
+    {
+        if (active)
+        {
+            // Keep the sprite's depth eligible for realtime lighting.
+            ambientOcclusionSpriteStencil = kAmbientOcclusionEmitterStencil;
+            glStencilFunc(GL_ALWAYS, kAmbientOcclusionWorldStencil | ambientOcclusionSpriteStencil, kAmbientOcclusionStencil);
+        }
+    }
+
+    ~AmbientOcclusionEmitter()
+    {
+        if (active)
+        {
+            ambientOcclusionSpriteStencil = 0;
+            glStencilFunc(GL_ALWAYS, kAmbientOcclusionWorldStencil, kAmbientOcclusionStencil);
+        }
+    }
+};
+
 void polymost_drawsprite(int32_t snum)
 {
-#ifdef POLYMOST2
-    if (r_enablepolymost2)
-    {
-        polymost2_drawsprite(snum);
-        return;
-    }
-#endif // POLYMOST2
-
     auto const tspr = tspriteptr[snum];
 
     if (EDUKE32_PREDICT_FALSE(bad_tspr(tspr)))
         return;
+
+    AmbientOcclusionEmitter const emitter(tspr->owner);
+#ifdef POLYMOST2
+    if (r_enablepolymost2)
+    {
+        polymost2_drawsprite(tspr);
+        return;
+    }
+#endif  // POLYMOST2
 
     usectorptr_t sec;
 

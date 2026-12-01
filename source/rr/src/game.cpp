@@ -948,7 +948,7 @@ void G_RecordWeaponLight(int playerNum, int lightColor)
     g_weaponLights[playerNum] = { g_worldLightingClock, lightColor, g_player[playerNum].ps->i };
 }
 
-unsigned G_CollectRealtimeLights(RealtimeLight *lights, vec3_t const &viewPos, int32_t smoothRatio)
+unsigned G_CollectRealtimeLights(RealtimeLight *lights, vec3_t const &viewPos, int32_t smoothRatio, uint8_t *lightSources)
 {
     float scores[kMaxRealtimeLights] = {};
     unsigned count = 0;
@@ -1092,6 +1092,9 @@ unsigned G_CollectRealtimeLights(RealtimeLight *lights, vec3_t const &viewPos, i
         if (radius <= 0.f || !color
             || (!marker && !muzzleFlash && ((source.cstat & 32768) || !source.xrepeat || !source.yrepeat)))
             continue;
+        // The light budget does not change whether a sprite is emissive.
+        if (lightSources)
+            bitmap_set(lightSources, spriteNum);
 
         // Use an untracked copy: writing tracked sprite fields in a local copy
         // would incorrectly notify the engine's sprite change bookkeeping.
@@ -1161,6 +1164,7 @@ unsigned G_CollectRealtimeLights(RealtimeLight *lights, vec3_t const &viewPos, i
 class G_WorldEffects
 {
     RealtimeLight lights[kMaxRealtimeLights];
+    uint8_t       lightSources[bitmap_size(MAXSPRITES)];
     unsigned lightCount = 0;
     bool enabled;
 
@@ -1170,8 +1174,12 @@ public:
     void begin(vec3_t const &viewPos, int smoothRatio)
     {
         if (!enabled) return;
-        lightCount = r_realtimelighting && videoUsesPolymost() ? G_CollectRealtimeLights(lights, viewPos, smoothRatio) : 0;
-        polymost_beginAmbientOcclusion();
+        bool const     realtimeLighting = r_realtimelighting && videoUsesPolymost();
+        uint8_t *const aoLightSources   = realtimeLighting && r_ambientocclusion ? lightSources : nullptr;
+        if (aoLightSources)
+            Bmemset(lightSources, 0, sizeof(lightSources));
+        lightCount = realtimeLighting ? G_CollectRealtimeLights(lights, viewPos, smoothRatio, aoLightSources) : 0;
+        polymost_beginAmbientOcclusion(aoLightSources);
     }
 
     void finish()

@@ -176,7 +176,7 @@ def run_game(command, runtime, env, log_path, timeout, renderer, native_backend=
     return log, errors
 
 
-def prepare_runtime(args, output, binary, library, renderer, lighting):
+def prepare_runtime(args, output, binary, library, renderer, lighting, *, steps=4):
     runtime = output / renderer
     runtime.mkdir()
     (runtime / 'lighting.cfg').write_text(
@@ -184,8 +184,9 @@ def prepare_runtime(args, output, binary, library, renderer, lighting):
         f'Renderer = {dict(opengl=3, switch=3, vulkan=5, metal=6)[renderer]}\n'
         'ScreenMode = 0\nScreenBPP = 32\nScreenWidth = 800\nScreenHeight = 600\n')
     map_name = args.map or 'VFLIGHT'
+    keys = ('I', 'O', 'P', 'L', 'U', 'K')
     bindings = '\n'.join(f'bind {key} norepeat "exec step-{index}.cfg"'
-                         for index, key in enumerate(('I', 'O', 'P', 'L')))
+                         for index, key in enumerate(keys[:steps]))
     (runtime / 'autoexec.cfg').write_text(
         'r_maxfps 60\nr_showfps 0\nhud_showmaptitle 0\nr_texcompr 0\nr_texcache 0\n'
         f'r_ambientocclusion {int(args.ambient_occlusion)}\nr_realtimelighting {lighting}\n' + bindings + '\n')
@@ -197,7 +198,7 @@ def prepare_runtime(args, output, binary, library, renderer, lighting):
     env = os.environ.copy()
     env.update(SDL_VIDEODRIVER='cocoa' if sys.platform == 'darwin' else 'x11', SDL_AUDIODRIVER='dummy',
                RENDER_TEST_INITIAL_MS=str(args.initial_delay_ms), RENDER_TEST_INTERVAL_MS='1500',
-               RENDER_TEST_PRESSES='4', MESA_DEBUG='context')
+               RENDER_TEST_PRESSES=str(steps), MESA_DEBUG='context')
     if sys.platform == 'darwin':
         env['DYLD_INSERT_LIBRARIES'] = str(library) + (':' + env['DYLD_INSERT_LIBRARIES'] if env.get('DYLD_INSERT_LIBRARIES') else '')
     else:
@@ -211,26 +212,36 @@ def prepare_runtime(args, output, binary, library, renderer, lighting):
 
 
 def toggle_case(args, output, binary, library, renderer):
-    runtime, command, env = prepare_runtime(args, output, binary, library, renderer, 0)
     map_name = args.map or 'VFLIGHT'
-    scripts = (f'map "{map_name}"\npause\necho LIGHTING_FROZEN\n',
+    check_emitter_ao = args.ambient_occlusion and not args.map
+    scripts = [f'map "{map_name}"\npause\necho LIGHTING_FROZEN\n',
                'screenshot\nr_realtimelighting 1\necho LIGHTING_OFF_CAPTURED\n',
                'screenshot\nr_realtimelighting 0\necho LIGHTING_ON_CAPTURED\n',
-               'screenshot\necho LIGHTING_RESTORED_CAPTURED\nquit\n')
+               'screenshot\necho LIGHTING_RESTORED_CAPTURED\n']
+    if check_emitter_ao:
+        scripts[-1] += 'r_ambientocclusion 0\n'
+        scripts.extend(('screenshot\nr_realtimelighting 1\necho BOTH_EFFECTS_OFF_CAPTURED\n',
+                        'screenshot\nr_realtimelighting 0\nr_ambientocclusion 1\necho LIGHTING_ONLY_CAPTURED\n'))
+    scripts[-1] += 'quit\n'
+    runtime, command, env = prepare_runtime(args, output, binary, library, renderer, 0, steps=len(scripts))
     for index, script in enumerate(scripts):
         (runtime / f'step-{index}.cfg').write_text(script)
     print(f'Checking {renderer} lighting: off / on / off', flush=True)
     log, errors = run_game(command, runtime, env, runtime / 'console.log', args.timeout, renderer)
-    for marker in ('Paused at simulation frame 0.', 'LIGHTING_FROZEN', 'LIGHTING_OFF_CAPTURED',
-                   'LIGHTING_ON_CAPTURED', 'LIGHTING_RESTORED_CAPTURED'):
+    markers = ('Paused at simulation frame 0.', 'LIGHTING_FROZEN', 'LIGHTING_OFF_CAPTURED',
+               'LIGHTING_ON_CAPTURED', 'LIGHTING_RESTORED_CAPTURED')
+    if check_emitter_ao:
+        markers += ('BOTH_EFFECTS_OFF_CAPTURED', 'LIGHTING_ONLY_CAPTURED')
+    for marker in markers:
         if marker not in log:
             errors.append('missing marker: ' + marker)
     if not args.map and 'Definitions file "lighting.def" loaded' not in log:
         errors.append('fixture definitions were not loaded')
     paths = sorted((runtime / 'screenshots').glob('*.png'))
     result = {'renderer': renderer, 'errors': errors}
-    if len(paths) != 3:
-        errors.append(f'expected 3 screenshots, found {len(paths)}')
+    expected_captures = len(scripts) - 1
+    if len(paths) != expected_captures:
+        errors.append(f'expected {expected_captures} screenshots, found {len(paths)}')
     else:
         images = [render_checks.inspect_image(path, (800, 600)) for path in paths]
         result['off_on'] = difference(images[0], images[1])
@@ -246,6 +257,22 @@ def toggle_case(args, output, binary, library, renderer):
             errors.append('disabling lighting did not restore the original image exactly')
         if any(panel['bbox'] is not None for panel in result['status_panels']):
             errors.append('lighting changed the opaque status panels')
+        if check_emitter_ao:
+            ao_only, both_effects, _, no_effects, lighting_only = images
+            # At the fixture's fixed viewpoint these floor patches isolate the
+            # torch's contact shading and the pillar's contact shading.
+            torch_floor = (252, 490, 317, 513)
+            pillar_floor = (347, 462, 450, 480)
+            minimum_contact_darkening = 0.5
+            result['torch_ao_unlit'] = difference(no_effects.crop(torch_floor), ao_only.crop(torch_floor))
+            result['torch_ao_lit'] = difference(lighting_only.crop(torch_floor), both_effects.crop(torch_floor))
+            result['pillar_ao_lit'] = difference(lighting_only.crop(pillar_floor), both_effects.crop(pillar_floor))
+            if result['torch_ao_unlit']['mean_rgb'] < minimum_contact_darkening:
+                errors.append('AO did not darken the floor below the torch with lighting disabled')
+            if result['torch_ao_lit']['bbox'] is not None:
+                errors.append('the active torch still casts AO onto the floor')
+            if result['pillar_ao_lit']['mean_rgb'] < minimum_contact_darkening:
+                errors.append('AO did not darken the floor beside the opaque pillar with lighting enabled')
     saved_cvars = runtime / 'lighting_cvars.cfg'
     if not saved_cvars.exists() or not re.search(r'^r_realtimelighting\s+"?0"?\s*$', saved_cvars.read_text(), re.M):
         errors.append('lighting-off preference was not saved')
@@ -260,7 +287,7 @@ def toggle_case(args, output, binary, library, renderer):
         errors.append('lighting-off preference did not survive restart')
     result['passed'] = not errors
     (runtime / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
-    return result, paths
+    return result, paths[:3] if len(paths) == expected_captures else []
 
 
 def switch_case(args, output, binary, library, captures):

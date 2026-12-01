@@ -9,6 +9,7 @@ struct SDL_Window;
 
 constexpr uint32_t kAmbientOcclusionWorldStencil = 0x80;
 constexpr uint32_t kAmbientOcclusionVoxelStencil = 0x40;
+constexpr uint32_t kAmbientOcclusionEmitterStencil = 0x20;
 
 struct NativeVertex
 {

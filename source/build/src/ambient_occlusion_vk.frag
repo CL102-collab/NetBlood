@@ -16,6 +16,7 @@ layout(location = 0) out vec4 fragColor;
 
 const uint kWorldStencilBit = 0x80u;
 const uint kVoxelStencilBit = 0x40u;
+const uint kEmitterStencilBit = 0x20u;
 
 vec2 aoTextureCoordinate(vec2 uv)
 {
@@ -27,7 +28,7 @@ vec2 aoTextureCoordinate(vec2 uv)
 float aoSampleDepth(vec2 uv)
 {
     vec2 coordinate = aoTextureCoordinate(uv);
-    return (texture(s_stencil, coordinate).r & kWorldStencilBit) != 0u
+    return (texture(s_stencil, coordinate).r & (kWorldStencilBit | kEmitterStencilBit)) == kWorldStencilBit
         ? texture(s_depth, coordinate).r : 1.0;
 }
 
