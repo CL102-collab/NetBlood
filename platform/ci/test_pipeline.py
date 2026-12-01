@@ -15,6 +15,7 @@ import yaml
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
+GAMES = {"netblood", "rednukem"}
 TARGETS = {
     "windows-x86_64", "windows-i686", "windows-xp-i686-nosse2", "windows-arm64",
     "debian12-amd64", "debian12-i386", "debian12-i386-nosse2", "debian12-armhf",
@@ -62,9 +63,12 @@ def check_workflows(build, publish):
         assert not job.get("continue-on-error"), f"allowed package failure: {name}"
         assert "always(" not in str(job.get("if", "")), f"package job bypasses failure: {name}"
         matrix = job.get("strategy", {}).get("matrix", {})
-        targets = matrix.get("target", []) or [item["target"] for item in matrix.get("include", [])]
+        targets = [target["name"] if isinstance(target, dict) else target
+                   for target in matrix.get("target", [])]
         for package in packages:
-            if "${{ matrix.target }}" in package:
+            if "${{ matrix.target" in package:
+                assert set(matrix["game"]) == GAMES, f"missing game in package matrix: {name}"
+                assert "${{ matrix.game }}" in package, f"game artifact names collide: {name}"
                 artifacts.update(targets)
             else:
                 artifacts.add(package.removeprefix("package-"))
@@ -143,6 +147,12 @@ class PipelineTests(unittest.TestCase):
     def test_missing_target_is_rejected(self):
         broken = copy.deepcopy(self.build)
         broken["jobs"]["windows"]["strategy"]["matrix"]["target"].pop()
+        with self.assertRaises(AssertionError):
+            check_workflows(broken, self.publish)
+
+    def test_missing_game_is_rejected(self):
+        broken = copy.deepcopy(self.build)
+        broken["jobs"]["linux"]["strategy"]["matrix"]["game"].remove("rednukem")
         with self.assertRaises(AssertionError):
             check_workflows(broken, self.publish)
 

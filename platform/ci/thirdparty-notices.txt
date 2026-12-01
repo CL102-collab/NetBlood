@@ -1,16 +1,28 @@
-Third-party notices for NetBlood
-================================
+Third-party notices for NetBlood and Rednukem
+=============================================
 
 This file preserves license and attribution notices for code and data embedded
-in NetBlood. Components vary by platform and build configuration. Notices with
-standalone files are also provided in this directory; external library and
-compiler runtime notices are supplied by the platform package scripts.
+in these source ports. Components vary by game, platform, and build
+configuration. License files are provided in this directory. The platform
+package scripts supply notices for external libraries and compiler runtimes.
 
 Local origin paths refer to the application source revision in build-info.json.
 Upstream notices below supplement references in the embedded source where the
 referenced license file was not present. Source comment formatting is retained.
 Line endings are normalized to LF and trailing whitespace is removed.
 No game data is included.
+
+
+==============================================================================
+Interplay MVE decoder (Rednukem)
+Origin: source/rr/src/playmve.cpp
+==============================================================================
+
+InterplayDecoder, copyright (C) 2020 sirlemonhead. Based on FFmpeg's
+interplayvideo.c, dpcm.c and ipmovie.c. Interplay MVE Video Decoder, copyright
+(C) 2003 The FFmpeg project. Distributed under the GNU Lesser General Public
+License, version 2.1 or later. See lgpl-2.1.txt for the license text and the
+source file for the original notices.
 
 
 ==============================================================================

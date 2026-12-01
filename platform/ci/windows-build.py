@@ -22,6 +22,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = json.loads(Path(__file__).with_name("windows-sources.json").read_text())
 TARGETS = ("windows-x86_64", "windows-i686", "windows-xp-i686-nosse2", "windows-arm64")
+GAMES = {"netblood": ("blood_game", "nblood"), "rednukem": ("rr_game", "rednukem")}
 
 
 def run(args, **kwargs):
@@ -59,6 +60,7 @@ def source(name, work):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=TARGETS, required=True)
+    parser.add_argument("--game", choices=GAMES, default="netblood")
     parser.add_argument("--output", type=Path, default=Path("dist"))
     parser.add_argument("--work-dir", type=Path, default=Path(".ci-windows"))
     parser.add_argument("--jobs", type=int, default=2)
@@ -173,9 +175,12 @@ def main():
     if args.dependencies_only:
         return
 
-    executable = target_work / "nblood.exe"
+    game_variable, executable_stem = GAMES[args.game]
+    game_work = target_work if args.game == "netblood" else target_work / args.game
+    game_work.mkdir(parents=True, exist_ok=True)
+    executable = game_work / f"{executable_stem}.exe"
     make_options = ["PLATFORM=WINDOWS", f"CROSS={triple}-", f"CC={cc}", f"CXX={cxx}",
-                    f"obj={target_work / 'obj'}", f"blood_game={target_work / 'nblood'}",
+                    f"obj={game_work / 'obj'}", f"{game_variable}={game_work / executable_stem}",
                     f"DEPENDENCY_PREFIX={prefix}", f"SDLCONFIG={prefix / 'bin/sdl2-config'}",
                     # This SDL SDK is static-only: its --libs already names the
                     # archive. Avoid Common.mak's Linux -Bdynamic SDL wrapper.
@@ -190,11 +195,13 @@ def main():
     else:
         make_options += [f"VULKAN_CFLAGS=-I{prefix / 'include'}", "VULKAN_LIBS="]
     run(["make", f"-j{args.jobs}", executable, *make_options], cwd=ROOT, env=env)
-    stage = target_work / "stage"
+    stage = game_work / "stage"
     if stage.exists():
         shutil.rmtree(stage)
-    run([sys.executable, ROOT / "platform/ci/package.py", "stage", "--destination", stage], env=env)
-    shutil.copy2(executable, stage / "nblood.exe")
+    run([sys.executable, ROOT / "platform/ci/package.py", "stage", "--game", args.game,
+         "--destination", stage], env=env)
+    staged_executable = stage / executable.name
+    shutil.copy2(executable, staged_executable)
     licenses = stage / "licenses" / "windows-dependencies"
     licenses.mkdir(parents=True)
     for name, src in source_dirs.items():
@@ -236,16 +243,17 @@ def main():
         "network": "IPv4" if xp else "IPv4 and IPv6",
     }, indent=2) + "\n")
     run([sys.executable, Path(__file__).with_name("windows-verify.py"), "--directory", stage,
-         "--target", args.target, "--objdump", triple + "-objdump"], env=env)
+         "--target", args.target, "--objdump", triple + "-objdump", "--executable", executable.name], env=env)
     if xp:
-        run([triple + "-strip", stage / "nblood.exe"], env=env)
+        run([triple + "-strip", staged_executable], env=env)
         report_path = stage / "windows-verification.json"
         report = json.loads(report_path.read_text())
-        report["nblood.exe"]["cpu_audit"]["symbols_stripped_after_audit"] = True
-        report["nblood.exe"]["cpu_audit"]["packaged_sha256"] = hashlib.sha256((stage / "nblood.exe").read_bytes()).hexdigest()
+        audit = report[executable.name]["cpu_audit"]
+        audit["symbols_stripped_after_audit"] = True
+        audit["packaged_sha256"] = hashlib.sha256(staged_executable.read_bytes()).hexdigest()
         report_path.write_text(json.dumps(report, indent=2) + "\n")
     output.mkdir(parents=True, exist_ok=True)
-    archive = output / ("netblood-" + args.target + ".zip")
+    archive = output / f"{args.game}-{args.target}.zip"
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as package:
         for file in sorted(stage.rglob("*")):
             if file.is_file():

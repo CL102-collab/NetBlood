@@ -13,19 +13,22 @@ RUN --mount=type=secret,id=proxy_ca,mode=0444 \
     libasound2-dev libflac-dev libgtk2.0-dev libsdl2-dev libvpx-dev \
     libvulkan-dev libgl1 && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/99build-ca
 WORKDIR /src
-COPY Common.mak GNUmakefile README.md AUTHORS.md nblood.pk3 ./
+COPY Common.mak GNUmakefile README.md AUTHORS.md nblood.pk3 dn64widescreen.pk3 ./
+COPY docs/rednukem-networking.md docs/
 COPY source/ source/
 COPY package/ package/
 COPY platform/ platform/
 ARG PACKAGE_KIND=deb
+ARG PACKAGE_GAME=netblood
 ARG CPU_BASELINE=standard
 ARG BUILD_JOBS=2
 ARG NETBLOOD_REVISION
+ARG NETBLOOD_SOURCE_URL
 ARG SOURCE_DATE_EPOCH
-ENV NETBLOOD_REVISION=${NETBLOOD_REVISION} SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}
+ENV NETBLOOD_REVISION=${NETBLOOD_REVISION} NETBLOOD_SOURCE_URL=${NETBLOOD_SOURCE_URL} SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}
 RUN --mount=type=secret,id=proxy_ca,mode=0444 \
     if [ -s /run/secrets/proxy_ca ]; then export CURL_CA_BUNDLE=/run/secrets/proxy_ca; fi; \
-    platform/ci/linux-build.sh "${PACKAGE_KIND}" "${CPU_BASELINE}" /out "${BUILD_JOBS}"
+    platform/ci/linux-build.sh "${PACKAGE_KIND}" "${CPU_BASELINE}" /out "${BUILD_JOBS}" "${PACKAGE_GAME}"
 
 FROM scratch AS artifact
 COPY --from=build /out/ /

@@ -1,5 +1,10 @@
 # Rednukem multiplayer integration checks
 
+GitHub Actions runs `run.py` and `presence.py` against its Linux Rednukem
+build with the pinned Duke Nukem 3D 1.3D shareware GRP. Both checks must pass
+before packaging. The [CI guide](../../platform/ci/README.md#duke-nukem-3d-fixtures)
+shows how to fetch the same fixture and run the same checks locally.
+
 `run.py` launches the real Rednukem executable in isolated directories. It runs
 a dedicated server without a display and with invalid SDL video/audio drivers;
 the shared SDL audit library terminates the process if it creates a window or

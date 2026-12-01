@@ -20,8 +20,12 @@ NETWORK = (
     "team-balance", "team-shuffle", "team-chat", "coop-lives", "map-vote",
     "intermission", "uri-join", "discord-presence", "stun-live",
 )
+REDNUKEM_SUITES = {
+    "rednukem-network": "run.py",
+    "rednukem-discord-presence": "presence.py",
+}
 SUITES = ("demos", "unit", "shaders", "windows-runtime", "backend", "render-game", "render-fixtures",
-          "render-ror", "ambient-occlusion", "save-preview", "network") + NETWORK
+          "render-ror", "ambient-occlusion", "save-preview", "network") + NETWORK + tuple(REDNUKEM_SUITES)
 
 
 @contextmanager
@@ -123,6 +127,8 @@ def commands(args):
         # Keep the input-history stress independent of software Vulkan's GPU
         # emulation speed. Other multiplayer shards exercise Vulkan rendering.
         return [game("tests/network/run.py", extra=["--timeout", "120"])]
+    if args.suite in REDNUKEM_SUITES:
+        return [game(f"tests/rednukem-network/{REDNUKEM_SUITES[args.suite]}")]
     extra = []
     # The other suites use software or exercise both backends internally.
     if args.suite in ("password", "scoreboard", "cinematics", "team-chat"):
@@ -135,16 +141,18 @@ def commands(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", required=True, choices=SUITES)
-    parser.add_argument("--binary", type=Path, default=ROOT / "nblood")
+    parser.add_argument("--binary", type=Path)
     parser.add_argument("--data-dir", type=Path)
     parser.add_argument("--output", type=Path, required=True, help="new evidence directory")
     args = parser.parse_args()
-    args.binary = args.binary.resolve()
+    rednukem = args.suite in REDNUKEM_SUITES
+    args.binary = (args.binary or ROOT / ("rednukem" if rednukem else "nblood")).resolve()
     args.output = args.output.resolve()
     asset_free = args.suite in ("unit", "shaders", "windows-runtime", "backend")
     if not asset_free:
         if not args.data_dir or not args.data_dir.is_dir():
-            parser.error("--data-dir must contain the Blood 1.21 assets; this test cannot be skipped")
+            assets = "Duke Nukem 3D assets" if rednukem else "Blood 1.21 assets"
+            parser.error(f"--data-dir must contain the {assets}; this test cannot be skipped")
         args.data_dir = args.data_dir.resolve()
         if not args.binary.is_file() or not os.access(args.binary, os.X_OK):
             parser.error(f"build the game first: {args.binary}")

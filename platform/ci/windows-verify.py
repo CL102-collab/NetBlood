@@ -204,11 +204,12 @@ def main():
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--target", choices=MACHINES, required=True)
     parser.add_argument("--objdump", required=True)
+    parser.add_argument("--executable", default="nblood.exe", help="executable required in the package")
     args = parser.parse_args()
     xp = args.target == "windows-xp-i686-nosse2"
     files = {path.name.lower(): path for path in args.directory.iterdir() if path.suffix.lower() in (".exe", ".dll")}
-    if "nblood.exe" not in files:
-        raise ValueError("Package is missing nblood.exe")
+    if args.executable.lower() not in files:
+        raise ValueError(f"Package is missing {args.executable}")
     report = {}
     for name, path in files.items():
         info = pe_info(path)

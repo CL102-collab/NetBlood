@@ -42,10 +42,10 @@ require, Failure = runner.require, runner.Failure
 
 def tap(game, key):
     game.key(key, True)
-    time.sleep(.12)
+    # Keep the key down across game input polling, even on a busy runner.
+    game.input_barrier()
     game.key(key, False)
     game.input_barrier()
-    time.sleep(.12)
 
 
 class PortableGame(runner.Game):

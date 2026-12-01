@@ -56,9 +56,9 @@ for arch in x86_64 arm64; do
     )
     # Command-line LIBDIRS overrides auto-detected Homebrew/Ports paths. The
     # dependency include directory must precede any host package manager headers.
-    "$makecmd" -j"$jobs" "$work/$arch/nblood" PLATFORM=DARWIN ARCH="$arch" \
+    "$makecmd" -j"$jobs" "$work/$arch/nblood" "$work/$arch/rednukem" PLATFORM=DARWIN ARCH="$arch" \
         CC=clang CXX=clang++ COBJC=clang COBJCXX=clang++ \
-        obj="$work/$arch/obj" blood_game="$work/$arch/nblood" \
+        obj="$work/$arch/obj" blood_game="$work/$arch/nblood" rr_game="$work/$arch/rednukem" \
         LTO=0 NOASM=1 HAVE_GTK2=0 USE_VULKAN=0 USE_METAL=1 POLYMER=0 \
         "DEPENDENCY_PREFIX=$prefix" \
         "SDLCONFIG=$prefix/bin/sdl2-config" \
@@ -82,6 +82,11 @@ elif [[ $metal_status -ne 0 ]]; then
     exit "$metal_status"
 fi
 
-python3 platform/ci/macos-bundle.py --build-root "$work" --destination "$work/NetBlood.app"
-ditto -c -k --sequesterRsrc --keepParent "$work/NetBlood.app" "$repo/dist/netblood-macos-universal.zip"
-shasum -a 256 "$repo/dist/netblood-macos-universal.zip"
+package_app() {
+    local game=$1 app=$work/$2.app archive=$repo/dist/$1-macos-universal.zip
+    python3 platform/ci/macos-bundle.py --game "$game" --build-root "$work" --destination "$app"
+    ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
+    shasum -a 256 "$archive"
+}
+package_app netblood NetBlood
+package_app rednukem Rednukem

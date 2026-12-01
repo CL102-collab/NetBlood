@@ -104,53 +104,59 @@ mkdir -p "$work/vpx"
     gmake -j"$jobs"
     gmake install
 )
-gmake -j"$jobs" "$work/nblood.bin" PLATFORM=BSD ARCH=i386 CROSS="$cross" \
-    obj="$work/obj" blood_game="$work/nblood.bin" LTO=0 NOASM=1 USE_MIMALLOC=0 \
+gmake -j"$jobs" "$work/nblood.bin" "$work/rednukem.bin" PLATFORM=BSD ARCH=i386 CROSS="$cross" \
+    obj="$work/obj" blood_game="$work/nblood.bin" rr_game="$work/rednukem.bin" LTO=0 NOASM=1 USE_MIMALLOC=0 \
     USE_SSE2=0 HAVE_GTK2=0 USE_VULKAN=0 "DEPENDENCY_PREFIX=$prefix" \
     "SDLCONFIG=$prefix/bin/sdl2-config" "OPTOPT=$flags" \
     "CUSTOMOPT=--sysroot=$sysroot -I$sysroot/usr/X11R7/include" \
     "LIBDIRS=-L$prefix/lib -L$sysroot/usr/lib -L$sysroot/usr/X11R7/lib"
-"${cross}readelf" -h "$work/nblood.bin" | tee "$work/binary-format.txt"
-grep -q 'Class:.*ELF32' "$work/binary-format.txt"
-grep -q 'Machine:.*Intel 80386' "$work/binary-format.txt"
 
-stage=$work/netblood
-"$python" platform/ci/package.py stage --destination "$stage"
-mkdir -p "$stage/lib" "$stage/licenses"
-install -m 755 "$work/nblood.bin" "$stage/nblood.bin"
-cp -P "$prefix"/lib/libSDL2*.so* "$stage/lib/"
-cp "$work/deps-src/SDL2/LICENSE.txt" "$stage/licenses/SDL2.txt"
-cp "$work/deps-src/FLAC/COPYING.Xiph" "$stage/licenses/FLAC.txt"
-cp "$work/deps-src/libvpx/LICENSE" "$stage/licenses/libvpx.txt"
-cp "$work/deps-src/libvpx/PATENTS" "$stage/licenses/libvpx-PATENTS.txt"
-printf '%s\n' "$flags" > "$stage/cpu-build-flags.txt"
-cat > "$stage/nblood" <<'EOF'
+package_game() {
+    local game=$1 binary=$2 name=$3 game_data=$4
+    local stage=$work/$game archive=$repo/dist/$game-netbsd-i386-nosse2.tar.xz
+    "${cross}readelf" -h "$work/$binary.bin" | tee "$work/$game-binary-format.txt"
+    grep -q 'Class:.*ELF32' "$work/$game-binary-format.txt"
+    grep -q 'Machine:.*Intel 80386' "$work/$game-binary-format.txt"
+    "$python" platform/ci/package.py stage --game "$game" --destination "$stage"
+    mkdir -p "$stage/lib"
+    install -m 755 "$work/$binary.bin" "$stage/$binary.bin"
+    cp -P "$prefix"/lib/libSDL2*.so* "$stage/lib/"
+    cp "$work/deps-src/SDL2/LICENSE.txt" "$stage/licenses/SDL2.txt"
+    cp "$work/deps-src/FLAC/COPYING.Xiph" "$stage/licenses/FLAC.txt"
+    cp "$work/deps-src/libvpx/LICENSE" "$stage/licenses/libvpx.txt"
+    cp "$work/deps-src/libvpx/PATENTS" "$stage/licenses/libvpx-PATENTS.txt"
+    printf '%s\n' "$flags" > "$stage/cpu-build-flags.txt"
+    {
+        cat <<'EOF'
 #!/bin/sh
 appdir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 LD_LIBRARY_PATH="$appdir/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export LD_LIBRARY_PATH
-exec "$appdir/nblood.bin" -j "$appdir" "$@"
 EOF
-chmod 755 "$stage/nblood"
-"$python" platform/ci/bsd-nosse2.py --binary "$stage/nblood.bin" \
-    --library-dir "$stage/lib" --objdump "${cross}objdump"
-cat > "$stage/INSTALL.txt" <<'EOF'
-NetBlood for NetBSD 10.1 i386, Pentium III or newer; SSE2 is not required.
+        printf 'exec "$appdir/%s.bin" -j "$appdir" "$@"\n' "$binary"
+    } > "$stage/$binary"
+    chmod 755 "$stage/$binary"
+    "$python" platform/ci/bsd-nosse2.py --binary "$stage/$binary.bin" \
+        --library-dir "$stage/lib" --objdump "${cross}objdump"
+    cat > "$stage/INSTALL.txt" <<EOF
+$name for NetBSD 10.1 i386, Pentium III or newer. SSE2 is not required.
 Install the standard NetBSD base and X11 sets (base, xbase, xetc, xserver).
 The included SDL2 and statically linked FLAC/VPX were rebuilt without SSE2.
 This package offers software rendering and Polymost OpenGL. Vulkan is disabled
 for this legacy CPU target. OpenGL driver support depends on the installed GPU.
 
-Extract the directory anywhere, then supply your own Blood 1.21 game data:
-  ./nblood -j /path/to/blood
-Use the nblood launcher so the included SDL2 library is found.
+Extract this directory anywhere, then run the game with your own $game_data files.
+  ./$binary -j /path/to/game-data
+Use the $binary launcher so the included SDL2 library is found.
 EOF
-# The amd64 GENERIC kernel implements COMPAT_NETBSD32. The release i386 loader
-# installed above resolves the 32-bit runtime; no amd64 pkgsrc libraries are used.
-"$stage/nblood" -dedicated '-?' > "$work/smoke.log" 2>&1
-grep -q 'Usage:' "$work/smoke.log"
-tar -cJf "$repo/dist/netblood-netbsd-i386-nosse2.tar.xz" -C "$work" netblood
-sha256 "$repo/dist/netblood-netbsd-i386-nosse2.tar.xz"
+    # The amd64 GENERIC kernel runs the i386 executable with the release i386 loader.
+    "$stage/$binary" -dedicated '-?' > "$work/$game-smoke.log" 2>&1
+    grep -q 'Usage:' "$work/$game-smoke.log"
+    tar -cJf "$archive" -C "$work" "$game"
+    sha256 "$archive"
+}
+package_game netblood nblood NetBlood "Blood 1.21"
+package_game rednukem rednukem Rednukem "Duke Nukem 3D"
 # vmactions syncs the workspace back to Ubuntu. Keep the package and diagnostics,
 # not gigabytes of unpacked operating-system sources and compiler intermediates.
 rm -rf "$work/src" "$work/tools-obj" "$work/tools" "$work/obj" \

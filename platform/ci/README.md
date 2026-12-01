@@ -11,7 +11,7 @@ Actions is the maintained validation and packaging pipeline.
 
 ## Mandatory test gate
 
-The first job builds NetBlood with GCC 13 and LTO, then runs the complete legacy
+The first job builds NBlood and Rednukem with GCC 13 and LTO, then runs the complete legacy
 Blood 1.21 demo corpus. It requires the identities of all **144** checked-in demos,
 144 passes, and **zero skips**. A crash, timeout, missing asset, duplicate result,
 desync, or compiler exclusion fails the job. It then runs the standalone network
@@ -24,6 +24,10 @@ Only after that succeeds do the integration shards run:
 - Network transport, prediction, content verification and map downloads, version
   negotiation, names and passwords, server rules, votes, teams, chat, lives,
   cinematics, scoreboard, intermission, URI/Discord joins, and STUN.
+- Rednukem multiplayer with a real Duke Nukem 3D server and two graphical
+  clients, including hot-join, input, map changes, and packet demo replay.
+- Duke Nukem 3D Rich Presence, cold and running invitation joins, and password
+  retry using a local Discord IPC stand-in. This check uses no Discord accounts.
 - Vulkan backend and validation-layer checks, Polymost/Vulkan comparisons,
   rendering fixtures and room-over-room maps, renderer switching and lifecycle,
   operation without OpenGL, ambient occlusion, and save previews.
@@ -34,8 +38,8 @@ Only after that succeeds do the integration shards run:
 
 Polymer is not exercised. Every packaging job depends on **all** the regression
 shards. There are no allow-failure or missing-data skip paths. Test logs and JSON
-reports are retained for 14 days, including on failure. The exact executable from
-the first job is used by integration tests.
+reports are retained for 14 days, including on failure. Integration tests use
+the exact executables uploaded by the first job.
 
 `platform/ci/validate.py --help` lists individual shards. For example:
 
@@ -79,26 +83,48 @@ Retail game files are excluded from packages and test-report artifacts. Some
 runtime tests copy game files into their evidence directories, so never upload
 those directories wholesale. The workflow uses an explicit log/JSON allowlist.
 
+### Duke Nukem 3D fixtures
+
+`fetch-duke-test-assets.py` verifies the original Duke Nukem 3D 1.3D shareware
+ZIP and extracts only the checksum-pinned `DUKE3D.GRP`. The two Rednukem
+integration jobs use generated test maps and CON scripts with that GRP. A
+repository variable named `NETBLOOD_TEST_DUKE_URL` can select a byte-identical
+mirror. The checks fail when the fixture is unavailable or changed.
+
+```sh
+make -j2 rednukem
+python3 platform/ci/fetch-duke-test-assets.py \
+  --output-dir /tmp/duke13 --cache-dir /tmp/duke-downloads
+python3 platform/ci/validate.py --suite rednukem-network --binary ./rednukem \
+  --data-dir /tmp/duke13 --output /tmp/rednukem-network-results
+python3 platform/ci/validate.py --suite rednukem-discord-presence --binary ./rednukem \
+  --data-dir /tmp/duke13 --output /tmp/rednukem-discord-results
+```
+
+See the [Rednukem integration test guide](../../tests/rednukem-network/README.md)
+for the other scenarios that can be run locally.
+
 ## Package matrix
 
-Every successful build produces these 13 artifacts, with the source revision
-recorded inside each package. Users must supply their Blood game data separately.
+Every successful build produces 26 packages, one `netblood-` and one
+`rednukem-` package for each target below. Each package records its source
+revision. Players supply their own Blood or Duke Nukem 3D game data.
 
-| Artifact | Target and baseline | Build host |
+| Package filename suffix | Target and baseline | Build host |
 | --- | --- | --- |
-| `netblood-windows-x86_64.zip` | Windows 64-bit | Ubuntu, MinGW GCC |
-| `netblood-windows-i686.zip` | Windows 32-bit | Ubuntu, MinGW GCC |
-| `netblood-windows-xp-i686-nosse2.zip` | Windows XP 32-bit, Pentium III, no SSE2 | Ubuntu, MinGW GCC/MSVCRT |
-| `netblood-windows-arm64.zip` | Windows 11 ARM64 | Ubuntu, pinned LLVM-MinGW/UCRT |
-| `netblood-debian12-amd64.deb` | Debian 12 amd64, x86-64 baseline | Debian 12 container |
-| `netblood-debian12-i386.deb` | Debian 12 i386, SSE2 | Debian 12 container |
-| `netblood-debian12-i386-nosse2.deb` | Debian 12 i386, i686/x87, no SSE2 | Debian 12 container |
-| `netblood-debian12-armhf.deb` | Debian 12 armv7, VFPv3-D16 hard float | Debian 12 container/QEMU |
-| `netblood-debian12-arm64.deb` | Debian 12 arm64, ARMv8-A | Debian 12 container/QEMU |
-| `netblood-linux-x86_64.AppImage` | Linux x86-64, glibc 2.36 or later | Debian 12 container |
-| `netblood-macos-universal.zip` | macOS 11+, Intel and Apple Silicon | macOS 14 |
-| `netblood-freebsd-amd64.tar.xz` | FreeBSD 14.5+, amd64 | FreeBSD VM on Ubuntu |
-| `netblood-netbsd-i386-nosse2.tar.xz` | NetBSD 10.1, i386/Pentium III, no SSE2 | NetBSD amd64 VM, i386 cross compiler |
+| `windows-x86_64.zip` | Windows 64-bit | Ubuntu, MinGW GCC |
+| `windows-i686.zip` | Windows 32-bit | Ubuntu, MinGW GCC |
+| `windows-xp-i686-nosse2.zip` | Windows XP 32-bit, Pentium III, no SSE2 | Ubuntu, MinGW GCC/MSVCRT |
+| `windows-arm64.zip` | Windows 11 ARM64 | Ubuntu, pinned LLVM-MinGW/UCRT |
+| `debian12-amd64.deb` | Debian 12 amd64, x86-64 baseline | Debian 12 container |
+| `debian12-i386.deb` | Debian 12 i386, SSE2 | Debian 12 container |
+| `debian12-i386-nosse2.deb` | Debian 12 i386, i686/x87, no SSE2 | Debian 12 container |
+| `debian12-armhf.deb` | Debian 12 armv7, VFPv3-D16 hard float | Debian 12 container/QEMU |
+| `debian12-arm64.deb` | Debian 12 arm64, ARMv8-A | Debian 12 container/QEMU |
+| `linux-x86_64.AppImage` | Linux x86-64, glibc 2.36 or later | Debian 12 container |
+| `macos-universal.zip` | macOS 11+, Intel and Apple Silicon | macOS 14 |
+| `freebsd-amd64.tar.xz` | FreeBSD 14.5+, amd64 | FreeBSD VM on Ubuntu |
+| `netbsd-i386-nosse2.tar.xz` | NetBSD 10.1, i386/Pentium III, no SSE2 | NetBSD amd64 VM, i386 cross compiler |
 
 The no-SSE2 packages provide software rendering and Polymost; Vulkan is disabled
 for these legacy CPU targets. XP networking is IPv4-only because XP cannot create
@@ -161,6 +187,8 @@ python3 platform/ci/windows-build.py --target windows-xp-i686-nosse2 \
   --work-dir /tmp/netblood-windows --output dist --jobs 2
 ```
 
+Pass `--game rednukem` to build the Rednukem package for the selected target.
+
 Debian/AppImage (install Docker Buildx and QEMU/binfmt for foreign architectures):
 
 ```sh
@@ -171,13 +199,14 @@ docker buildx build --platform linux/arm/v7 --file platform/ci/linux.Dockerfile 
 ```
 
 Use `linux/386` and `CPU_BASELINE=nosse2` for old x86; use `linux/amd64` and
-`PACKAGE_KIND=appimage` for AppImage. A managed environment's extra HTTPS CA can
+`PACKAGE_KIND=appimage` for AppImage. Set `PACKAGE_GAME=rednukem` as a build
+argument to package Rednukem. A managed environment's extra HTTPS CA can
 be passed with `--secret id=proxy_ca,src=/path/to/combined-ca-bundle.pem`.
 
 Run `bash platform/ci/macos.sh` on macOS with Xcode, CMake, GNU Make, pkg-config,
 and Python. Run `bsd-freebsd.sh` or `bsd-netbsd.sh` inside the corresponding VM
-with the prerequisite packages listed in the workflow. These scripts fail when
-used on the wrong host rather than producing mislabeled binaries.
+with the prerequisite packages listed in the workflow. Each macOS and BSD
+script produces both packages on its corresponding host.
 
 ## Publication
 
@@ -194,7 +223,7 @@ after the complete-package gate. Write permission is limited to that release job
 It checks out the exact tested commit and downloads artifacts from the caller's
 exact workflow run ID; it never selects an unrelated successful build.
 
-Both workflows verify that all 13 expected packages exist. Publication also
+Both workflows verify that all 26 expected packages exist. Publication also
 checks that the original release remains published and that its tag still points
 to the tested commit. A failed/cancelled validation or package job prevents asset
 upload. `SHA256SUMS` covers the complete set. Uploads never replace existing assets;

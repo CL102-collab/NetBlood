@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Rednukem
+Comment=Duke Nukem 3D source port with online multiplayer
+Exec=/usr/games/rednukem %u
+Icon=rednukem
+Terminal=false
+Categories=Game;ActionGame;
+MimeType=x-scheme-handler/rednukem;

@@ -1,19 +1,25 @@
 #!/usr/bin/env bash
 # Bundle the Debian 12 amd64 executable; graphics drivers stay on the host.
 set -euo pipefail
-binary=${1:?Usage: appimage-build.sh BINARY OUTPUT}
+binary=${1:?Usage: appimage-build.sh BINARY OUTPUT [GAME]}
 output=${2:?Output directory required}
+game=${3:-netblood}
+case "$game" in
+    netblood) executable=nblood; desktop=linux.desktop ;;
+    rednukem) executable=rednukem; desktop=rednukem.desktop ;;
+    *) echo "Unknown package game: $game" >&2; exit 2 ;;
+esac
 repository=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-appdir="$work/NetBlood.AppDir"
+appdir="$work/$game.AppDir"
 mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" "$output"
 output=$(cd "$output" && pwd)
-install -m755 "$binary" "$appdir/usr/bin/nblood"
-python3 "$repository/platform/ci/package.py" stage --destination "$appdir/usr/share/games/nblood"
-sed 's|Exec=/usr/games/nblood|Exec=nblood|' "$repository/platform/ci/linux.desktop" \
-    > "$appdir/usr/share/applications/netblood.desktop"
-python3 "$repository/platform/ci/linux-icon.py" "$appdir/usr/share/icons/hicolor/48x48/apps/netblood.png"
+install -m755 "$binary" "$appdir/usr/bin/$executable"
+python3 "$repository/platform/ci/package.py" stage --game "$game" --destination "$appdir/usr/share/games/$executable"
+sed 's|^Exec=/usr/games/|Exec=|' "$repository/platform/ci/$desktop" \
+    > "$appdir/usr/share/applications/$game.desktop"
+python3 "$repository/platform/ci/linux-icon.py" "$appdir/usr/share/icons/hicolor/48x48/apps/$game.png" "$game"
 
 fetch_tool() {
     local url=$1 checksum=$2 destination=$3
@@ -28,24 +34,26 @@ fetch_tool 'https://github.com/AppImage/appimagetool/releases/download/1.9.1/app
 fetch_tool 'https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64' \
     2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d "$work/runtime"
 
-cat > "$work/AppRun" <<'EOF'
+{
+    cat <<'EOF'
 #!/usr/bin/env bash
 set -e
 appdir=${APPDIR:-$(cd -- "$(dirname -- "$0")" && pwd)}
 export APPDIR="$appdir"
 export LD_LIBRARY_PATH="$appdir/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export XDG_DATA_DIRS="$appdir/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-exec "$appdir/usr/bin/nblood" "$@"
 EOF
+    printf 'exec "$appdir/usr/bin/%s" "$@"\n' "$executable"
+} > "$work/AppRun"
 chmod +x "$work/AppRun"
-# GTK is dlopened by the startup window, so it is not in nblood's DT_NEEDED.
+# GTK is dlopened by the startup window, so it is not in the executable's DT_NEEDED.
 gtk=$(ldconfig -p | awk '/libgtk-x11-2.0.so.0 .*x86-64/ && !found++ { print $NF }')
 [[ -n "$gtk" ]] || { echo 'GTK 2 runtime was not found.' >&2; exit 1; }
 "$work/linuxdeploy" --appimage-extract-and-run --appdir "$appdir" \
-    --executable "$appdir/usr/bin/nblood" --library "$gtk" \
+    --executable "$appdir/usr/bin/$executable" --library "$gtk" \
     --exclude-library 'libvulkan.so*' \
-    --desktop-file "$appdir/usr/share/applications/netblood.desktop" \
-    --icon-file "$appdir/usr/share/icons/hicolor/48x48/apps/netblood.png" \
+    --desktop-file "$appdir/usr/share/applications/$game.desktop" \
+    --icon-file "$appdir/usr/share/icons/hicolor/48x48/apps/$game.png" \
     --custom-apprun "$work/AppRun"
 if find "$appdir" -name 'libvulkan.so*' -print -quit | grep -q .; then
     echo 'The Vulkan loader must be supplied by the host, not bundled.' >&2
@@ -54,7 +62,7 @@ fi
 
 # Keep the distribution's copyright notices alongside bundled dependencies.
 # Each library is still furnished under its original license, not the game's.
-notices="$appdir/usr/share/doc/netblood/dependencies"
+notices="$appdir/usr/share/doc/$game/dependencies"
 mkdir -p "$notices"
 install -m644 "$repository/platform/ci/appimage-runtime-LICENSE" "$notices/appimage-runtime.txt"
 while IFS= read -r -d '' library; do
@@ -80,13 +88,13 @@ while IFS= read -r -d '' library; do
     install -m644 "/usr/share/doc/$owner/copyright" "$notices/$owner.txt"
 done < <(find "$appdir/usr/lib" -type f -print0)
 
-artifact="$output/netblood-linux-x86_64.AppImage"
+artifact="$output/$game-linux-x86_64.AppImage"
 ARCH=x86_64 "$work/appimagetool" --appimage-extract-and-run --no-appstream \
     --runtime-file "$work/runtime" "$appdir" "$artifact"
 chmod +x "$artifact"
 if ! SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
     timeout 90 "$artifact" --appimage-extract-and-run -dedicated '-?' \
-    > "$work/help.txt" 2>&1 || ! grep -q 'Usage:' "$work/help.txt"; then
+    > "$work/help.txt" 2>&1 || ! grep -Fq "Usage: $executable " "$work/help.txt"; then
     cat "$work/help.txt" >&2
     echo 'AppImage failed the startup smoke check.' >&2
     exit 1

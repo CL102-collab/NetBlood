@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/validation-environment
       - name: Build the validation executables with GCC 13 and LTO
-        run: make -j2 blood rr CC=gcc-13 CXX=g++-13 LTO=2 USE_VULKAN=1 HAVE_GTK2=1
+        run: make -j2 nblood rednukem CC=gcc-13 CXX=g++-13 LTO=2 USE_VULKAN=1 HAVE_GTK2=1
       - name: Require 144 synced demos and zero skipped demos
         run: >-
           python3 platform/ci/validate.py --suite demos --binary ./nblood
@@ -38,11 +38,18 @@ jobs:
         run: >-
           python3 platform/ci/validate.py --suite unit --binary ./nblood
           --data-dir "$RUNNER_TEMP/blood121" --output test-results/unit
-      - name: Save the exact validated executable for integration tests
+      - name: Save the NBlood executable for integration tests
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: validation-executable
           path: nblood
+          if-no-files-found: error
+          retention-days: 7
+      - name: Save the Rednukem executable for integration tests
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: validation-rednukem
+          path: rednukem
           if-no-files-found: error
           retention-days: 7
       - name: Save test reports
@@ -94,9 +101,13 @@ jobs:
           - uri-join
           - discord-presence
           - stun-live
+          - rednukem-network
+          - rednukem-discord-presence
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/validation-environment
+        with:
+          game: ${{ startsWith(matrix.suite, 'rednukem-') && 'rednukem' || 'netblood' }}
       - name: Install Windows test cross-compiler and Wine
         if: matrix.suite == 'windows-runtime'
         run: |
@@ -104,9 +115,7 @@ jobs:
             g++-mingw-w64-x86-64-posix wine wine64
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: validation-executable
-      - name: Restore executable permission
-        run: chmod +x nblood
+          name: ${{ startsWith(matrix.suite, 'rednukem-') && 'validation-rednukem' || 'validation-executable' }}
       - name: Run regression suite
         env:
           TEST_SUITE: ${{ matrix.suite }}
@@ -115,8 +124,15 @@ jobs:
             bash platform/ci/validate-shaders.sh "$RUNNER_TEMP/shader-tools" \
               --output "test-results/$TEST_SUITE"
           else
-            python3 platform/ci/validate.py --suite "$TEST_SUITE" --binary ./nblood \
-              --data-dir "$RUNNER_TEMP/blood121" --output "test-results/$TEST_SUITE"
+            binary=./nblood
+            data_dir="$RUNNER_TEMP/blood121"
+            if [[ "$TEST_SUITE" == rednukem-* ]]; then
+              binary=./rednukem
+              data_dir="$RUNNER_TEMP/duke13"
+            fi
+            chmod +x "$binary"
+            python3 platform/ci/validate.py --suite "$TEST_SUITE" --binary "$binary" \
+              --data-dir "$data_dir" --output "test-results/$TEST_SUITE"
           fi
       - name: Save test reports
         if: always()
@@ -131,13 +147,14 @@ jobs:
           retention-days: 14
 
   windows:
-    name: Package ${{ matrix.target }} on Linux
+    name: Package ${{ matrix.game }} for ${{ matrix.target }} on Linux
     needs: tests
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
+        game: [netblood, rednukem]
         target: [windows-x86_64, windows-i686, windows-xp-i686-nosse2, windows-arm64]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -150,48 +167,50 @@ jobs:
             gcc-mingw-w64-i686-posix g++-mingw-w64-i686-posix binutils-mingw-w64
       - name: Build and package
         env:
+          PACKAGE_GAME: ${{ matrix.game }}
           PACKAGE_TARGET: ${{ matrix.target }}
         run: |
           export NETBLOOD_REVISION="$(git rev-parse HEAD)"
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
-          python3 platform/ci/windows-build.py --target "$PACKAGE_TARGET" \
+          python3 platform/ci/windows-build.py --game "$PACKAGE_GAME" --target "$PACKAGE_TARGET" \
             --output dist --work-dir "$RUNNER_TEMP/windows-build" --jobs 2
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: package-${{ matrix.target }}
-          path: dist/netblood-*.zip
+          name: package-${{ matrix.game }}-${{ matrix.target }}
+          path: dist/${{ matrix.game }}-*.zip
           if-no-files-found: error
 
   linux:
-    name: Package ${{ matrix.target }}
+    name: Package ${{ matrix.game }} for ${{ matrix.target.name }}
     needs: tests
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: debian12-amd64
+        game: [netblood, rednukem]
+        target:
+          - name: debian12-amd64
             platform: linux/amd64
             kind: deb
             baseline: standard
-          - target: debian12-i386
+          - name: debian12-i386
             platform: linux/386
             kind: deb
             baseline: standard
-          - target: debian12-i386-nosse2
+          - name: debian12-i386-nosse2
             platform: linux/386
             kind: deb
             baseline: nosse2
-          - target: debian12-armhf
+          - name: debian12-armhf
             platform: linux/arm/v7
             kind: deb
             baseline: standard
-          - target: debian12-arm64
+          - name: debian12-arm64
             platform: linux/arm64
             kind: deb
             baseline: standard
-          - target: linux-x86_64-appimage
+          - name: linux-x86_64-appimage
             platform: linux/amd64
             kind: appimage
             baseline: standard
@@ -203,22 +222,25 @@ jobs:
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Build inside Debian 12
         env:
-          BUILD_PLATFORM: ${{ matrix.platform }}
-          PACKAGE_KIND: ${{ matrix.kind }}
-          CPU_BASELINE: ${{ matrix.baseline }}
+          BUILD_PLATFORM: ${{ matrix.target.platform }}
+          PACKAGE_GAME: ${{ matrix.game }}
+          PACKAGE_KIND: ${{ matrix.target.kind }}
+          CPU_BASELINE: ${{ matrix.target.baseline }}
         run: |
           docker buildx build --platform "$BUILD_PLATFORM" \
             --file platform/ci/linux.Dockerfile \
+            --build-arg "PACKAGE_GAME=$PACKAGE_GAME" \
             --build-arg "PACKAGE_KIND=$PACKAGE_KIND" --build-arg "CPU_BASELINE=$CPU_BASELINE" \
             --build-arg "NETBLOOD_REVISION=$(git rev-parse HEAD)" \
+            --build-arg "NETBLOOD_SOURCE_URL=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --build-arg "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" \
             --build-arg BUILD_JOBS=2 --target artifact --output type=local,dest=dist .
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: package-${{ matrix.target }}
+          name: package-${{ matrix.game }}-${{ matrix.target.name }}
           path: |
-            dist/netblood-*.deb
-            dist/netblood-*.AppImage
+            dist/${{ matrix.game }}-*.deb
+            dist/${{ matrix.game }}-*.AppImage
           if-no-files-found: error
 
   macos:
@@ -230,7 +252,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install build tools
         run: brew install cmake make pkg-config python
-      - name: Build both architectures and package the universal app
+      - name: Build both architectures and package the universal apps
         run: |
           export NETBLOOD_REVISION="$(git rev-parse HEAD)"
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
@@ -249,7 +271,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: package-macos-universal
-          path: dist/netblood-macos-universal.zip
+          path: dist/*-macos-universal.zip
           if-no-files-found: error
 
   freebsd:
@@ -262,6 +284,7 @@ jobs:
       - name: Record source revision
         run: |
           echo "NETBLOOD_REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "NETBLOOD_SOURCE_URL=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" >> "$GITHUB_ENV"
           echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
       - uses: vmactions/freebsd-vm@c46abacb49f09938ca4e1702d15d836285d694cc # v1
         with:
@@ -271,13 +294,13 @@ jobs:
           cpu: 2
           usesh: true
           copyback: true
-          envs: NETBLOOD_REVISION SOURCE_DATE_EPOCH
+          envs: NETBLOOD_REVISION NETBLOOD_SOURCE_URL SOURCE_DATE_EPOCH
           prepare: pkg install -y bash cmake gmake python3 pkgconf curl git sdl2 flac libvpx vulkan-loader vulkan-headers
           run: bash platform/ci/bsd-freebsd.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: package-freebsd-amd64
-          path: dist/netblood-freebsd-amd64.tar.xz
+          path: dist/*-freebsd-amd64.tar.xz
           if-no-files-found: error
 
   netbsd:
@@ -290,6 +313,7 @@ jobs:
       - name: Record source revision
         run: |
           echo "NETBLOOD_REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "NETBLOOD_SOURCE_URL=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" >> "$GITHUB_ENV"
           echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
       - uses: vmactions/netbsd-vm@c8a0d7ddb84619a7a8cc4e652efa7950b3fd9f92 # v1
         with:
@@ -299,7 +323,7 @@ jobs:
           cpu: 2
           usesh: true
           copyback: true
-          envs: NETBLOOD_REVISION SOURCE_DATE_EPOCH
+          envs: NETBLOOD_REVISION NETBLOOD_SOURCE_URL SOURCE_DATE_EPOCH
           prepare: /usr/sbin/pkg_add -u bash cmake gmake python311 pkgconf curl git-base xz
           run: |
             export PATH=/usr/pkg/bin:/usr/pkg/sbin:$PATH
@@ -307,11 +331,11 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: package-netbsd-i386-nosse2
-          path: dist/netblood-netbsd-i386-nosse2.tar.xz
+          path: dist/*-netbsd-i386-nosse2.tar.xz
           if-no-files-found: error
 
   packages-complete:
-    name: Verify all 13 packages
+    name: Verify both games' package sets
     needs: [windows, linux, macos, freebsd, netbsd]
     runs-on: ubuntu-24.04
     steps:
