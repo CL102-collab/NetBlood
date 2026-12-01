@@ -18,9 +18,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+DUKE_APPLICATION_ID = '1577343256763834482'
+KEY_ENTER, KEY_BACKSPACE = 40, 42
+KEY_HOME, KEY_END, KEY_DOWN, KEY_UP = 74, 77, 81, 82
+PORT_FIELD_DIGITS = 5
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
 spec = importlib.util.spec_from_file_location('rednukem_network_fixture', HERE / 'run.py')
@@ -59,14 +64,24 @@ class PortableGame(runner.Game):
             shutil.copy2(root / 'fixture' / name, self.path / name)
         group_info = (root / 'fixture/fixture.grpinfo').read_text()
         (self.path / 'fixture.grpinfo').write_text(group_info.replace('dependency 0', 'dependency 0 scriptname "fixture.con"'))
+        selected_group = 'fixture.grp'
+        if not dedicated and not launch_uri:
+            # A Duke invitation must select Duke even when another title was played last.
+            selected_group = 'other-game.grp'
+            other_group = (self.path / 'fixture.grp').read_bytes() + b'other game'
+            (self.path / selected_group).write_bytes(other_group)
+            (self.path / 'other-game.grpinfo').write_text(
+                f'grpinfo {{ name "Other game fixture" crc {zlib.crc32(other_group)} '
+                f'size {len(other_group)} flags GAMEFLAG_NAM dependency 0 }}\n')
         (self.path / 'autoload').mkdir()
         (self.path / 'autoload/DUKE3D.GRP').symlink_to(args.grp)
         (self.path / 'user_profiles_disabled').touch()
         (self.path / 'rednukem.cfg').write_text(
-            '[Setup]\nForceSetup = 0\nNoAutoLoad = 0\nSelectedGRP = "fixture.grp"\n'
+            f'[Setup]\nForceSetup = 0\nNoAutoLoad = 0\nSelectedGRP = "{selected_group}"\n'
             '[Screen Setup]\n' + f'Renderer = {args.renderer}\nScreenMode = 0\n'
             'ScreenBPP = 32\nScreenWidth = 640\nScreenHeight = 480\n')
-        (self.path / 'autoexec.cfg').write_text('r_maxfps 60\nnet_stunserver off\n')
+        (self.path / 'autoexec.cfg').write_text(
+            'r_maxfps 60\nnet_stunserver off\n' + ('discord_enabled 0\n' if launch_uri else ''))
         environment = dict(os.environ, **peer.environment, SDL_AUDIODRIVER='dummy',
                            NETWORK_TEST_EVENTS=str(self.fifo), LD_PRELOAD=str(library))
         if os.environ.get('LD_PRELOAD'):
@@ -81,7 +96,7 @@ class PortableGame(runner.Game):
         elif launch_uri:
             command += ['-connect-uri', launch_uri]
         else:
-            command += ['-discord-launch', discord.APPLICATION_ID, f'discord-{discord.APPLICATION_ID}://']
+            command += ['-discord-launch', peer.application_id, f'discord-{peer.application_id}://']
         self.command = command
         self.log = (self.path / 'console.log').open('w')
         # Browsers and Discord need not launch from the game's working directory.
@@ -113,7 +128,7 @@ def main():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         probe.bind(('127.0.0.1', 0))
         port = probe.getsockname()[1]
-    peer = discord.FakeDiscord(root / 'desktop')
+    peer = discord.FakeDiscord(root / 'desktop', application_id=DUKE_APPLICATION_ID)
     echo = stun.FakeStun()
     games = []
     result = dict(passed=False, binary=str(source), binary_sha256=hashlib.sha256(args.binary.read_bytes()).hexdigest(), phases={}, failures=[])
@@ -137,7 +152,10 @@ def main():
         result['phases']['same-socket-stun'] = echo.requests
         client = game('client', playback=True)
         client.wait(lambda text: 'E1L1: NETWORK ROOM ONE' in text, 'offline fixture map', args.timeout)
-        client.command_text(f'discord_appid {discord.APPLICATION_ID}\ndiscord_enabled 1')
+        handshake = peer.wait(lambda row: row['opcode'] == 0, 'built-in application handshake', args.timeout)
+        require(handshake['value'].get('client_id') == DUKE_APPLICATION_ID,
+                'fresh Duke launch did not use the built-in Discord application ID')
+        result['phases']['built-in-application-id'] = handshake['value']['client_id']
         offline = peer.activity(lambda value: value and not discord.secret(value) and not value.get('party'),
                                 'offline nonjoinable presence', args.timeout)
         result['phases']['offline'] = offline
@@ -154,7 +172,7 @@ def main():
         require(activity.get('timestamps') == offline.get('timestamps'), 'join reset elapsed presence time')
         result['phases']['discord-join-stun-advertisement'] = activity
         mark = peer.mark()
-        guest = game('guest')
+        guest = game('guest', autoexec_extra='discord_enabled 0\n')
         guest.wait(lambda text: 'NET content ready ' in text, 'second player', args.timeout)
         full = peer.activity(lambda value: value and value.get('party', {}).get('size') == [2, 2]
                              and not discord.secret(value), 'full server hides invite', args.timeout, mark)
@@ -210,7 +228,7 @@ def main():
                     'explicit endpoint override', args.timeout)
         server.command_text('discord_server_address ""\nnet_stunserver off\nnet_stun_status')
         require(not echo.errors and not peer.errors, f'fixture error: {echo.errors + peer.errors}')
-        require(peer.connections == 1, 'dedicated/unconfigured clients unexpectedly contacted Discord')
+        require(peer.connections == 1, 'dedicated or opted-out clients unexpectedly contacted Discord')
         server.stop()
         portable_server = PortableGame('portable-server', args, root, library, port, peer, dedicated=True)
         games.append(portable_server)
@@ -219,6 +237,8 @@ def main():
         cold = PortableGame('cold-discord-launch', args, root, library, port, peer)
         games.append(cold)
         peer.activity(lambda value: value and not discord.secret(value), 'cold Discord launch at menu', args.timeout, mark)
+        require('SelectedGRP = "fixture.grp"' in (cold.path / 'rednukem.cfg').read_text(),
+                'Duke invitation did not select Duke game data')
         require('E1L1: NETWORK ROOM ONE' not in cold.text(), 'cold launch entered gameplay before the invitation')
         peer.join(link)
         cold.wait(lambda text: 'NET content ready ' in text, 'cold-launched Discord join', args.timeout)
@@ -280,20 +300,20 @@ def main():
         require(protected_password not in uri_client.text(), 'URI password menu leaked the secret')
         result['phases']['cold-uri-protected-join'] = True
         uri_client.stop()
+        require(peer.connections == 2, 'dedicated or opted-out portable clients unexpectedly contacted Discord')
         cold.command_text('net_disconnect')
         # Main Join Game -> optional masked password -> custom UDP port -> Connect.
-        for key in (81, 40, 81, 81, 40):
+        for key in (KEY_HOME, KEY_DOWN, KEY_ENTER, KEY_HOME, KEY_DOWN, KEY_DOWN, KEY_ENTER):
             tap(cold, key)
         cold.enter_text(protected_password)
-        tap(cold, 40)
-        tap(cold, 82)
-        tap(cold, 40)
-        for _ in range(5):
-            tap(cold, 42)
+        for key in (KEY_ENTER, KEY_UP, KEY_ENTER):
+            tap(cold, key)
+        for _ in range(PORT_FIELD_DIGITS):
+            tap(cold, KEY_BACKSPACE)
         cold.enter_text(str(port))
-        tap(cold, 40)
+        tap(cold, KEY_ENTER)
         offset = len(cold.text())
-        for key in (81, 81, 40):
+        for key in (KEY_END, KEY_ENTER):
             tap(cold, key)
         cold.wait(lambda text: 'NET content ready ' in text[offset:],
                   'main Join Game menu with optional password and custom port', args.timeout)

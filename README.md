@@ -52,10 +52,10 @@ its usual saved settings. See [join-link details](docs/networking.md#join-links-
 ### Discord Rich Presence
 
 Discord can display the current map, game mode, elapsed playing time, server
-address and party size, with Join and game invitations. Configure a project-owned
-Discord Application ID with `discord_appid` in the game console; no ID is bundled.
-See [Discord setup and joining](docs/discord.md) for Windows/Linux registration,
-listen-host addresses and the `discord_enabled` toggle.
+address and party size, with Join and game invitations. Rich Presence is enabled
+by default on Windows and Linux when the Discord desktop app is running and
+signed in. See [Discord Rich Presence](docs/discord.md) for invitation
+registration, listen-host addresses and the `discord_enabled` toggle.
 
 ### Public UDP address discovery
 

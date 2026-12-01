@@ -464,7 +464,8 @@ void rnetAddonRestartRememberStartup(int argc, char const* const* argv)
 bool rnetAddonRestartRequest(std::vector<std::string> const& resourceArguments,
     std::string const& host, uint16_t port, std::string const& password,
     std::string const& profileId, rnetaddon::Profile const& profile,
-    std::string const& directory, std::string& error)
+    std::string const& directory, std::string& error,
+    std::vector<std::string> const* localDiscordArguments)
 {
     if (!pendingFile.empty()) return fail(error, "An addon activation restart is already pending.");
     if (!profileIdentity(profileId)) return fail(error, "The addon profile identifier is invalid.");
@@ -497,11 +498,15 @@ bool rnetAddonRestartRequest(std::vector<std::string> const& resourceArguments,
         {
             std::string value;
             if (!optionValue(startupArguments, i, value)) return fail(error, "Cannot preserve a local startup option for addon activation.");
+            if (name == "discord-appid" && localDiscordArguments) continue;
             if (listed(name, {"cfg", "setupfile", "gamegrp", "j", "pname", "cachesize", "maxalloc", "stunserver", "discord-appid", "discord-server-address"})
                 && !(name == "j" && !previousAddon.empty() && comparablePath(value) == previousAddon))
                 { arguments.push_back("-" + name); arguments.push_back(value); }
         }
     }
+    // Keep the current local Discord preferences even if they changed after startup.
+    if (localDiscordArguments)
+        arguments.insert(arguments.end(), localDiscordArguments->begin(), localDiscordArguments->end());
     if (!resourceOptions(resourceArguments, arguments, error)) return false;
     arguments.push_back("-nosetup");
     arguments.push_back("-nologo");

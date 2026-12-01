@@ -1285,7 +1285,8 @@ int32_t registerosdcommands(void)
         { "net_stun_server", "next hosted game's STUN discovery: auto (Google), off, or host:port", (void *)gNetStunServer, CVAR_STRING|CVAR_FUNCPTR, 0, sizeof(gNetStunServer) },
         { "password", "remembered client join password (case-sensitive, max 128 bytes); password \"\" clears it", (void *)gNetPassword, CVAR_STRING|CVAR_FUNCPTR, 0, sizeof(gNetPassword) },
         { "discord_enabled", "enable Discord Rich Presence and game invitations", (void *)&gDiscordEnabled, CVAR_BOOL, 0, 1 },
-        { "discord_appid", "Discord application ID (empty until configured)", (void *)gDiscordApplicationId, CVAR_STRING|CVAR_FUNCPTR, 0, sizeof(gDiscordApplicationId) },
+        { "discord_appid", "Discord application ID override (empty uses NetBlood's default)", (void *)gDiscordApplicationId, CVAR_STRING | CVAR_FUNCPTR, 0,
+          sizeof(gDiscordApplicationId) },
         { "discord_server_address", "listen server's public invitation link, netblood://host:port", (void *)gDiscordServerAddress, CVAR_STRING|CVAR_FUNCPTR, 0, sizeof(gDiscordServerAddress) },
         { "net_address","sets network address used for multiplayer", (void *)zNetAddressBuffer, CVAR_STRING|CVAR_FUNCPTR, 0, sizeof(zNetAddressBuffer) },
         { "net_port","sets network port used for multiplayer", (void *)zNetPortBuffer, CVAR_STRING|CVAR_FUNCPTR, 0, 6 },
@@ -1354,7 +1355,7 @@ int32_t registerosdcommands(void)
     OSD_RegisterFunction("net_status", "net_status: show session and prediction statistics", osdcmd_net_status);
     OSD_RegisterFunction("net_stun_status", "net_stun_status: show public UDP endpoint discovery; STUN does not prove incoming reachability", osdcmd_net_stun_status);
     OSD_RegisterFunction("discord_status", "discord_status: show Discord connection and configuration status", osdcmd_discord_status);
-    OSD_RegisterFunction("discord_register", "discord_register: register this executable for Discord invitations using discord_appid", osdcmd_discord_register);
+    OSD_RegisterFunction("discord_register", "discord_register: register this executable for Discord invitations", osdcmd_discord_register);
     OSD_RegisterFunction("callvote", "callvote map <mapname> | restart | next | shuffle: propose a map change or team shuffle; vote_maps lists options", osdcmd_callvote);
     OSD_RegisterFunction("vote", "vote yes|no: cast your ballot in the active vote", osdcmd_vote);
     OSD_RegisterFunction("vote_maps", "vote_maps: list the server's voting options and allowed maps", osdcmd_vote_maps);

@@ -8,6 +8,7 @@
 #include "rnet_restart.h"
 #include "rnet_map.h"
 #include "rnet_map_binding.h"
+#include "rnet_presence.h"
 #include "rnet_uri.h"
 #include <algorithm>
 #include <map>
@@ -246,8 +247,9 @@ bool scheduleActivation(const std::string& root,std::string& error)
     if(!resourceArguments(requiredProfile,root,args,error)) return false;
     rnet::uri::Endpoint endpoint;
     if(!rnet::uri::parse("rednukem://"+rnet::endpoint(),endpoint,error)) return false;
+    auto const discordArguments = rnet::presence::discordRestartArguments();
     if(!rnetAddonRestartRequest(args,endpoint.host,endpoint.port,g_netPassword,
-        rnetaddon::identity(requiredProfile),requiredProfile,root,error)) return false;
+        rnetaddon::identity(requiredProfile),requiredProfile,root,error,&discordArguments)) return false;
     OSD_Printf("Server addon verified. Restarting Rednukem and reconnecting...\n");
     receiving=false; return true;
 }

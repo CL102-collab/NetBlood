@@ -6,31 +6,17 @@ on Windows and Linux. Discord's **Join** control and game invitations use the
 same server connection information. The playing timer continues across map
 changes. Dedicated servers and automated demo validation do not publish presence.
 
-## One-time application setup
+## Using Rich Presence
 
-Create an application named **NetBlood** in the
-[Discord Developer Portal](https://discord.com/developers/applications), then
-copy its numeric **Application ID**. This is a public identifier; no bot token,
-client secret, OAuth login or Discord account password belongs in NetBlood.
-The application's name determines the game name Discord displays.
+NetBlood includes its Discord Application ID and enables Rich Presence by
+default. Launch the game with the Discord desktop app running and signed in on
+the same computer. NetBlood retries automatically if Discord starts later or
+restarts.
 
-Open NetBlood's console and configure the ID, replacing the placeholder with
-the actual number:
-
-```text
-discord_appid "YOUR_APPLICATION_ID"
-discord_enabled 1
-discord_status
-```
-
-These settings are saved with the normal game configuration. No application ID
-is supplied by default, so Rich Presence remains inactive until one is set.
-For a release, use the same project-owned Discord application for all players.
-Discord must be running and signed in on the same computer. NetBlood retries
-when Discord starts later or restarts, without requiring a game restart.
-
-Disable the integration with `discord_enabled 0`. `discord_status` reports the
-current configuration and connection state.
+Disable the integration with `discord_enabled 0` and re-enable it with
+`discord_enabled 1`. `discord_status` reports the active Application ID and
+connection state. Use `discord_appid "YOUR_APPLICATION_ID"` to override the
+bundled ID for development, or `discord_appid ""` to restore the bundled ID.
 
 ## Joining and inviting
 
@@ -89,8 +75,8 @@ They do not authenticate to Discord. Verifying Discord's visible profile,
 Join control and chat invitations additionally requires a real Application ID
 and Discord accounts.
 
-For that final manual check, configure the same Application ID on two computers
-with Discord running under different accounts:
+For that final manual check, launch NetBlood on two computers with Discord
+running under different accounts and use the bundled Application ID on both.
 
 1. Join a reachable server and check the first player's profile for the map,
    game mode, server address, player count and elapsed time.

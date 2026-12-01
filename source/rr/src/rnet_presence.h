@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace rnet { namespace presence {
 // Returns true when the invocation is complete (registration or an error).
@@ -10,6 +11,8 @@ namespace rnet { namespace presence {
 bool earlyArguments(int& argc, const char* const* argv, int& exitCode);
 bool parseArgument(int argc, const char* const* argv, int& index);
 bool externalLaunch();
+bool selectDiscordLaunchGroup();
+std::vector<std::string> discordRestartArguments();
 void registerCommands();
 void startup();
 void pump();

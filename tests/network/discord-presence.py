@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Exercise Discord presence and invite joins against a private fake local IPC.
 
-Requires Blood 1.21 assets and X11/Xvfb; no Discord installation, account, token
-or real Application ID is used. The fake desktop Discord speaks the actual IPC
-framing, while clients join a real native dedicated server over UDP/IPv6.
+Requires Blood 1.21 assets and X11/Xvfb. The fake desktop Discord checks the
+bundled Application ID and a fixture override over local IPC, while clients
+join a native dedicated server over UDP/IPv6.
 All HOME/XDG registration and configuration are isolated from the user's files.
 """
 
@@ -31,6 +31,7 @@ from scoreboard import Game, expect
 
 
 APPLICATION_ID = "123456789012345678"
+BUNDLED_APPLICATION_ID = "1577338727477280778"
 FULL_LOOPBACK = "0000:0000:0000:0000:0000:0000:0000:0001"
 
 
@@ -51,7 +52,8 @@ def environment(values):
 class FakeDiscord:
     """A local Discord peer, not a replacement for the game's RPC transport."""
 
-    def __init__(self, base):
+    def __init__(self, base, application_id=APPLICATION_ID):
+        self.application_id = application_id
         self.temporary = tempfile.TemporaryDirectory(prefix="nb-discord-")
         self.runtime = Path(self.temporary.name)
         os.chmod(self.runtime, 0o700)
@@ -130,8 +132,9 @@ class FakeDiscord:
                                                           received=time.monotonic()))
                             if opcode == 0:
                                 require(value.get("v") == 1, "incorrect Discord IPC version")
-                                require(value.get("client_id") == APPLICATION_ID,
-                                        "incorrect Discord Application ID")
+                                require(value.get("client_id") == self.application_id,
+                                        f"incorrect Discord Application ID: {value.get('client_id')!r}, "
+                                        f"expected {self.application_id!r}")
                                 self.dispatch("READY", dict(v=1, config={},
                                                             user=dict(id="100000000000000001", username="Fixture")))
                             elif opcode == 1 and value.get("nonce"):
@@ -256,7 +259,8 @@ def main():
     games, peers = [], {}
 
     def launch(name, arguments, dedicated=False, configure=True, extra=""):
-        peer = FakeDiscord(root / (name + "-discord"))
+        application_id = APPLICATION_ID if configure else BUNDLED_APPLICATION_ID
+        peer = FakeDiscord(root / (name + "-discord"), application_id)
         peers[name] = peer
         initial = {"network_settings.cfg": settings(extra)} if configure else {}
         with environment(peer.environment):
@@ -269,7 +273,7 @@ def main():
         port = free_port()
         server, dedicated_peer = launch("server", ["-dedicated", "-port", str(port),
                                       "-gametype", "bloodbath", "-maxplayers", "2", "-map", "E1M1"],
-                                      dedicated=True)
+                                      dedicated=True, configure=False)
         server.wait(lambda text: "Dedicated server running:" in text and "NET server_tick=" in text,
                     "dedicated server", args.timeout)
         client, peer = launch("client-1", ["-map", "E1M1", "-pname", "DiscordAlice"])
@@ -314,6 +318,10 @@ def main():
         guest, guest_peer = launch("guest", ["-client", "127.0.0.1", "-port", str(port),
                                              "-pname", "DiscordBob"], configure=False)
         joined(guest, args.timeout)
+        result["phases"]["bundled-application"] = guest_peer.activity(
+            lambda value: value and "Bloodbath" in value.get("details", ""),
+            "activity using the bundled Application ID", args.timeout)
+        print("PASS: game with no Discord settings uses the bundled Application ID", flush=True)
         expect(server, lambda rows: len(rows) == 2, "second authoritative player", args.timeout)
         two = peer.activity(lambda value: value and value.get("party", {}).get("size") == [2, 2],
                             "updated two-player party", args.timeout, mark)
@@ -337,9 +345,8 @@ def main():
         require(changed["party"].get("id") == party_id, "map change replaced server party identity")
         result["phases"]["map-change"] = changed
         require(dedicated_peer.connections == 0, "dedicated server connected to desktop Discord")
-        require(guest_peer.connections == 0, "unconfigured application contacted Discord")
-        result["phases"]["dedicated-and-unconfigured-no-ipc"] = True
-        print("PASS: player count/map changes keep elapsed time; dedicated/unconfigured games never use IPC", flush=True)
+        result["phases"]["dedicated-no-ipc"] = True
+        print("PASS: player count/map changes keep elapsed time; dedicated servers never use IPC", flush=True)
 
         # Packet demo metadata contains authoritative maps/modes but must never
         # retain the live session's public join address or invite secret.
@@ -406,7 +413,7 @@ def main():
             'r_maxfps 60\nbind I norepeat "exec command.cfg"\n')
         tested_binary, args.binary = args.binary, executable
         try:
-            warm, portable_peer = launch("portable-registration", ["-map", "E1M1"])
+            warm, portable_peer = launch("portable-registration", ["-map", "E1M1"], configure=False)
         finally:
             args.binary = tested_binary
         warm.wait(lambda text: "DISCORD launch handler registered application=" in text,
@@ -415,12 +422,13 @@ def main():
         portable_peer.activity(lambda value: value is not None, "portable registration activity", args.timeout)
         with environment(portable_peer.environment):
             handler = subprocess.check_output(["xdg-mime", "query", "default",
-                         f"x-scheme-handler/discord-{APPLICATION_ID}"], text=True).strip()
-        require(handler == f"netblood-discord-{APPLICATION_ID}.desktop", f"wrong registered Discord handler: {handler}")
+                         f"x-scheme-handler/discord-{BUNDLED_APPLICATION_ID}"], text=True).strip()
+        require(handler == f"netblood-discord-{BUNDLED_APPLICATION_ID}.desktop",
+                f"wrong registered Discord handler: {handler}")
         warm.stop()
         mark = portable_peer.mark()
         cold = DesktopGame("desktop-invite", installation, library, portable_peer,
-                           f"discord-{APPLICATION_ID}://invite?ignored=netblood://127.0.0.1:1")
+                           f"discord-{BUNDLED_APPLICATION_ID}://invite?ignored=netblood://127.0.0.1:1")
         games.append(cold)
         portable_peer.activity(lambda value: value and value.get("details") == "In the main menu",
                                "cold-launched game ready for invitation", args.timeout, mark)

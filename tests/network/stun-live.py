@@ -113,7 +113,7 @@ def main():
     def launch(name, arguments, dedicated=False, presence=False, extra="", preload=None):
         peer = discord.FakeDiscord(root / (name + "-discord"))
         peers[name] = peer
-        settings = discord.settings(extra) if presence else extra.encode()
+        settings = discord.settings(extra) if presence else ('discord_enabled 0\n' + extra).encode()
         environment = dict(peer.environment)
         if preload:
             environment["LD_PRELOAD"] = str(preload) + (":" + os.environ["LD_PRELOAD"] if os.environ.get("LD_PRELOAD") else "")

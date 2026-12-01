@@ -21,11 +21,18 @@ char gDiscordServerAddress[300] = {};
 
 namespace
 {
+constexpr auto kDefaultDiscordApplicationId = "1577338727477280778";
+
 std::unique_ptr<discordrpc::Client> client;
 bool initialized = false, ready = false;
 std::string runningApplication, launchApplication, registrationAttempt, registrationError;
 std::string pendingJoin;
 int64_t startedAt = 0;
+
+auto discordApplicationId()
+{
+    return *gDiscordApplicationId ? gDiscordApplicationId : kDefaultDiscordApplicationId;
+}
 
 std::string endpointUri(neturi::Endpoint const& endpoint)
 {
@@ -73,9 +80,9 @@ std::string mapTitle()
     return displayText(title && *title ? title : gGameOptions.zLevelName, 90);
 }
 
-void registerApplication()
+void registerApplication(std::string const &applicationId)
 {
-    registrationAttempt = gDiscordApplicationId;
+    registrationAttempt = applicationId;
     registrationError.clear();
     if (neturi::registerDiscordHandler(registrationAttempt, registrationError))
         LOG_F(INFO, "DISCORD launch handler registered application=%s", registrationAttempt.c_str());
@@ -153,7 +160,7 @@ bool discordPresenceValidateSetting(const char* name, const char* value, std::st
     if (!Bstrcasecmp(name, "discord_appid"))
     {
         if (!*value || discordrpc::validApplicationId(value)) return true;
-        error = "discord_appid must be a nonzero Discord application ID (up to 20 decimal digits), or empty to disable integration.";
+        error = "discord_appid must be a nonzero Discord application ID (up to 20 decimal digits), or empty to use NetBlood's default.";
         return false;
     }
     if (!Bstrcasecmp(name, "discord_server_address") && *value)
@@ -180,7 +187,8 @@ void discordPresenceInitialize()
     if (gDedicated || gDemoRunValidation || initialized) return;
     if (!launchApplication.empty())
     {
-        Bstrncpyz(gDiscordApplicationId, launchApplication.c_str(), sizeof(gDiscordApplicationId));
+        auto const overrideId = launchApplication == kDefaultDiscordApplicationId ? "" : launchApplication.c_str();
+        Bstrncpyz(gDiscordApplicationId, overrideId, sizeof(gDiscordApplicationId));
         gDiscordEnabled = 1;
     }
     initialized = true;
@@ -200,21 +208,21 @@ void discordPresenceShutdown()
 void discordPresencePump()
 {
     if (!initialized || gDedicated || gDemoRunValidation) return;
-    std::string const desired = gDiscordEnabled && discordrpc::validApplicationId(gDiscordApplicationId)
-        ? gDiscordApplicationId : "";
-    if (runningApplication != desired)
+    auto const desiredApplicationId = gDiscordEnabled ? discordApplicationId() : "";
+    if (runningApplication != desiredApplicationId)
     {
         if (client) client->stop();
         client.reset();
         ready = false;
         pendingJoin.clear();
-        runningApplication = desired;
-        if (!desired.empty())
+        runningApplication = discordrpc::validApplicationId(desiredApplicationId) ? desiredApplicationId : "";
+        if (!runningApplication.empty())
         {
-            if (registrationAttempt != desired) registerApplication();
+            if (registrationAttempt != runningApplication)
+                registerApplication(runningApplication);
             client.reset(new discordrpc::Client);
-            client->start(desired);
-            LOG_F(INFO, "DISCORD connecting application=%s", desired.c_str());
+            client->start(runningApplication);
+            LOG_F(INFO, "DISCORD connecting application=%s", runningApplication.c_str());
         }
     }
     if (!client) return;
@@ -280,20 +288,19 @@ void discordPresenceRegister()
         OSD_Printf("Discord is unavailable in dedicated servers and validation runs.\n");
         return;
     }
-    if (!discordrpc::validApplicationId(gDiscordApplicationId))
+    std::string const applicationId = discordApplicationId();
+    if (!discordrpc::validApplicationId(applicationId))
     {
         OSD_Printf("Set discord_appid to your Discord application's numeric ID first.\n");
         return;
     }
-    registerApplication();
+    registerApplication(applicationId);
 }
 
 void discordPresencePrintStatus()
 {
-    const char* state = gDedicated || gDemoRunValidation ? "unavailable"
-        : !gDiscordEnabled ? "disabled" : !*gDiscordApplicationId ? "unconfigured"
-        : ready ? "connected" : "waiting for Discord desktop";
-    LOG_F(INFO, "DISCORD status=%s application=%s", state, *gDiscordApplicationId ? gDiscordApplicationId : "unset");
+    auto const state = gDedicated || gDemoRunValidation ? "unavailable" : !gDiscordEnabled ? "disabled" : ready ? "connected" : "waiting for Discord desktop";
+    LOG_F(INFO, "DISCORD status=%s application=%s", state, discordApplicationId());
     if (!registrationError.empty()) LOG_F(WARNING, "DISCORD launch registration: %s", registrationError.c_str());
     NetPresenceInfo info;
     if (gNetMode == NETWORK_SERVER && !*gDiscordServerAddress

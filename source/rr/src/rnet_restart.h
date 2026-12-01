@@ -13,10 +13,12 @@ namespace rnetaddon { struct Profile; }
 // must be generated from the validated, typed addon profile.
 bool rnetAddonRestartInitialize(int& argc, char const* const*& argv, std::string& error);
 void rnetAddonRestartRememberStartup(int argc, char const* const* argv);
+// Current local Discord options supersede the startup application override.
 bool rnetAddonRestartRequest(std::vector<std::string> const& resourceArguments,
     std::string const& host, uint16_t port, std::string const& password,
     std::string const& profileId, rnetaddon::Profile const& profile,
-    std::string const& directory, std::string& error);
+    std::string const& directory, std::string& error,
+    std::vector<std::string> const* localDiscordArguments = nullptr);
 bool rnetAddonRestartPending();
 bool rnetAddonRestartReady();
 // Resource archives activated by a server must never supply console scripts.

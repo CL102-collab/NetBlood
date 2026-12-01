@@ -74,6 +74,8 @@ int main(int argc, char** raw)
         CHECK(contains(arguments, "-cfg")); CHECK(contains(arguments, "user settings.cfg"));
         CHECK(contains(arguments, "-j")); CHECK(contains(arguments, "/base/data"));
         CHECK(contains(arguments, "-stunserver")); CHECK(contains(arguments, "off"));
+        CHECK(contains(arguments, "-discord-disabled"));
+        CHECK(!contains(arguments, "-discord-appid"));
         CHECK(contains(arguments, "-pname")); CHECK(contains(arguments, "LongPlayerName"));
         CHECK(contains(arguments, "-x")); CHECK(contains(arguments, "TEST.CON"));
         CHECK(contains(arguments, "-h")); CHECK(contains(arguments, "effects.def"));
@@ -113,13 +115,15 @@ int main(int argc, char** raw)
         "-j", "OLD-DIRECTORY", "-j", "./OLD-DIRECTORY/",
         "-game_dir", "OLD-DIRECTORY", "-g", "OLD.pk3", "OLD.zip", "-x", "OLD.CON", "-h=OLD.def", "-mh", "OLD-extra.def",
         "-rff=OLD.RFF", "-snd=OLD-SOUNDS.RFF", "-art=OLD-TILES", "-client=OLD.invalid", "-port=1111", "-password=OLD-password",
-        "-dedicated", "-server", "8", "-episode", "2", "-playback", "OLD.DEM", "-stunserver", "off"};
+        "-dedicated", "-server", "8", "-episode", "2", "-playback", "OLD.DEM", "-stunserver", "off",
+        "-discord-appid", "1234567890123456789"};
     rnetAddonRestartRememberStartup(int(sizeof(local) / sizeof(local[0])), local);
     CHECK(!rnetAddonRestartActive());
     CHECK(!rnetAddonRestartPending());
     CHECK(setenv("DUKE3DDEF", "OLD-environment.def", 1) == 0);
     CHECK(!rnetAddonRestartReady());
     CHECK(!rnetAddonRestartRequest({"-client", "evil.invalid"}, host, 23514, password, identity, addon, directory, error));
+    CHECK(!rnetAddonRestartRequest({"-discord-disabled"}, host, 23514, password, identity, addon, directory, error));
     CHECK(!rnetAddonRestartRequest({"-x", "TEST.CON"}, "bad host", 23514, password, identity, addon, directory, error));
     CHECK(!rnetAddonRestartRequest({"-x", "TEST.CON"}, host, 0, password, identity, addon, directory, error));
     CHECK(!rnetAddonRestartRequest({"-x", "TEST.CON"}, host, 23514, std::string(129, 'x'), identity, addon, directory, error));
@@ -177,7 +181,9 @@ int main(int argc, char** raw)
     CHECK(waitpid(failedLaunch, &failureStatus, 0) == failedLaunch);
     CHECK(WIFEXITED(failureStatus) && WEXITSTATUS(failureStatus) == 0);
 #endif
-    CHECK(rnetAddonRestartRequest(resources, host, 23514, password, identity, addon, directory, error));
+    std::vector<std::string> const localDiscordArguments = {"-discord-disabled"};
+    CHECK(rnetAddonRestartRequest(resources, host, 23514, password, identity, addon, directory, error,
+        &localDiscordArguments));
     CHECK(rnetAddonRestartPending());
     CHECK(!rnetAddonRestartReady()); // The UI gets a real display interval.
     CHECK(!rnetAddonRestartRequest(resources, host, 23514, password, identity, addon, directory, error));

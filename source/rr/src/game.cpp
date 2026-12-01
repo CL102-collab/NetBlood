@@ -8623,6 +8623,14 @@ int app_main(int argc, char const * const * argv)
 
     G_ScanGroups();
 
+    if (!rnet::presence::selectDiscordLaunchGroup())
+    {
+        constexpr auto message = "Duke Nukem 3D game data is required to open this Discord invitation.";
+        LOG_F(ERROR, "%s", message);
+        wm_msgbox("Rednukem connection link", "%s", message);
+        app_exit(EXIT_FAILURE);
+    }
+
 #ifdef STARTUP_SETUP_WINDOW
     if (!rnet::dedicated() && !rnet::presence::externalLaunch() &&
         (readSetup < 0 || (!g_noSetup && (ud.configversion != BYTEVERSION_EDUKE32 || ud.setup.forcesetup)) || g_commandSetup))

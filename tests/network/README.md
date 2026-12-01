@@ -939,7 +939,8 @@ launches a closed game through its registered Discord URI handler and verifies
 the subsequent invitation connection. A listen host and invited client must
 share one party ID when the host advertises a DNS name and the client uses its
 resolved numeric IP address.
-The mock uses a fixture Application ID; it never signs in to Discord.
+The mock checks the bundled Application ID and a custom fixture override
+through local IPC.
 
 `discord-rpc-windows.cpp` exercises the production Windows named-pipe transport.
 Compile it together with `source/blood/src/discord_rpc.cpp`, the Blood and Build

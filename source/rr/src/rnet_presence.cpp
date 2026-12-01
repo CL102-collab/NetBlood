@@ -6,6 +6,7 @@
 #include "../../blood/src/netstun_client.h"
 #include "duke3d.h"
 #include "cmdline.h"
+#include "grpscan.h"
 #include "timer.h"
 
 #include <cerrno>
@@ -25,6 +26,7 @@
 namespace rnet { namespace presence {
 namespace {
 constexpr uint8_t Advertise = 128;
+constexpr auto kDuke3dDiscordApplicationId = "1577343256763834482";
 int32_t discordEnabled = 1;
 char discordApplication[21] = {};
 char discordAddress[300] = {};
@@ -34,7 +36,7 @@ std::string launchApplication, pendingJoin, initialJoin, runningApplication;
 std::string registeredApplication, registrationError, discoveredUri, remoteUri;
 std::string configuredStun, lastStunStatus, lastStunError;
 std::string stunOption, applicationOption, addressOption;
-bool hasStunOption = false, hasApplicationOption = false, hasAddressOption = false;
+bool hasStunOption = false, hasApplicationOption = false, hasAddressOption = false, discordDisabledOption = false;
 std::unique_ptr<discordrpc::Client> discord;
 int64_t startedAt = 0;
 uint64_t session = 0, remoteSession = 0;
@@ -69,6 +71,21 @@ uint64_t newSession()
     static uint64_t serial = 0;
     id = (uint64_t(std::time(nullptr)) << 32) ^ uint64_t(timerGetTicks()) ^ (++serial << 16);
     return id ? id : 1;
+}
+
+bool isDuke3d(int32_t gameFlags)
+{
+    return (gameFlags & (GAMEFLAG_DUKE | GAMEFLAG_REALITY)) == GAMEFLAG_DUKE;
+}
+
+auto defaultDiscordApplication()
+{
+    return isDuke3d(g_gameType) ? kDuke3dDiscordApplicationId : "";
+}
+
+auto activeDiscordApplication()
+{
+    return *discordApplication ? discordApplication : defaultDiscordApplication();
 }
 
 bool equal(const char* a, const char* b) { return Bstrcasecmp(a, b) == 0; }
@@ -112,7 +129,7 @@ bool validateSetting(const char* name, const char* value, std::string& error)
     if (equal(name, "discord_appid"))
     {
         if (!*value || discordrpc::validApplicationId(value)) return true;
-        error = "discord_appid requires a nonzero numeric Discord application ID (at most 20 digits).";
+        error = "discord_appid requires a nonzero Discord application ID (at most 20 digits), or empty to use the game's default.";
         return false;
     }
     if (equal(name, "discord_server_address") && *value)
@@ -373,9 +390,9 @@ std::string displayText(const std::string& value, size_t limit)
     }
     return result;
 }
-void registerDiscord()
+void registerDiscord(std::string const &applicationId)
 {
-    registeredApplication = discordApplication;
+    registeredApplication = applicationId;
     registrationError.clear();
     if (uri::registerDiscordHandler(registeredApplication, registrationError))
         OSD_Printf("DISCORD registered launch application=%s\n", registeredApplication.c_str());
@@ -428,20 +445,20 @@ discordrpc::Activity activity()
 }
 void updateDiscord()
 {
-    std::string wanted = !rnet::dedicated() && discordEnabled && discordrpc::validApplicationId(discordApplication)
-        ? discordApplication : "";
+    auto const wanted = !rnet::dedicated() && discordEnabled ? activeDiscordApplication() : "";
     if (wanted != runningApplication)
     {
         if (discord) discord->stop();
         discord.reset();
         discordReady = false;
         pendingJoin.clear();
-        runningApplication = wanted;
-        if (!wanted.empty())
+        runningApplication = discordrpc::validApplicationId(wanted) ? wanted : "";
+        if (!runningApplication.empty())
         {
-            if (registeredApplication != wanted) registerDiscord();
+            if (registeredApplication != runningApplication)
+                registerDiscord(runningApplication);
             discord.reset(new discordrpc::Client);
-            discord->start(wanted);
+            discord->start(runningApplication);
         }
     }
     if (!discord) return;
@@ -481,9 +498,10 @@ int stunCommand(osdcmdptr_t args)
 int discordCommand(osdcmdptr_t args)
 {
     if (args->numparms) return OSDCMD_SHOWHELP;
+    auto const applicationId = activeDiscordApplication();
     OSD_Printf("DISCORD status=%s application=%s\n", rnet::dedicated() ? "unavailable on dedicated server"
-        : !discordEnabled ? "disabled" : !*discordApplication ? "unconfigured" : discordReady ? "connected" : "waiting for Discord desktop",
-        *discordApplication ? discordApplication : "unset");
+        : !discordEnabled ? "disabled" : !*applicationId ? "unconfigured" : discordReady ? "connected" : "waiting for Discord desktop",
+        *applicationId ? applicationId : "unset");
     if (!registrationError.empty()) OSD_Printf("DISCORD launch registration: %s\n", registrationError.c_str());
     if (rnet::server() && joinUri().empty())
         OSD_Printf("Set discord_server_address rednukem://public-host:port to advertise your server.\n");
@@ -492,10 +510,11 @@ int discordCommand(osdcmdptr_t args)
 int registerDiscordCommand(osdcmdptr_t args)
 {
     if (args->numparms) return OSDCMD_SHOWHELP;
-    if (!discordrpc::validApplicationId(discordApplication))
+    std::string const applicationId = activeDiscordApplication();
+    if (!discordrpc::validApplicationId(applicationId))
         OSD_Printf("Set discord_appid to your Discord application's numeric ID first.\n");
     else if (rnet::dedicated()) OSD_Printf("Discord integration is unavailable on dedicated servers.\n");
-    else registerDiscord();
+    else registerDiscord(applicationId);
     return OSDCMD_OK;
 }
 bool commandError(const std::string& error, int& exitCode)
@@ -570,6 +589,12 @@ bool earlyArguments(int& argc, const char* const* argv, int& exitCode)
 }
 bool parseArgument(int argc, const char* const* argv, int& index)
 {
+    if (plainSwitch(argv[index], "discord-disabled"))
+    {
+        ++index;
+        discordDisabledOption = true;
+        return true;
+    }
     const char* name = nullptr;
     char* destination = nullptr;
     size_t capacity = 0;
@@ -593,12 +618,38 @@ bool parseArgument(int argc, const char* const* argv, int& index)
     return true;
 }
 bool externalLaunch() { return launchedExternally; }
+
+bool selectDiscordLaunchGroup()
+{
+    if (launchApplication != kDuke3dDiscordApplicationId || !g_selectedGrp || isDuke3d(g_selectedGrp->type->game))
+        return true;
+
+    for (auto group = foundgrps; group; group = group->next)
+        if (isDuke3d(group->type->game) && !(group->type->game & GAMEFLAG_ADDON))
+        {
+            g_selectedGrp = group;
+            return true;
+        }
+    return false;
+}
+
+std::vector<std::string> discordRestartArguments()
+{
+    std::vector<std::string> arguments;
+    if (*discordApplication)
+        arguments = { "-discord-appid", discordApplication };
+    if (!discordEnabled)
+        arguments.emplace_back("-discord-disabled");
+    return arguments;
+}
+
 void registerCommands()
 {
     static osdcvardata_t settings[] = {
         { "net_stunserver", "STUN discovery: auto, off, or host[:port]", stunServer, CVAR_STRING | CVAR_FUNCPTR, 0, sizeof(stunServer) },
         { "discord_enabled", "enable Discord Rich Presence and invitations", &discordEnabled, CVAR_BOOL, 0, 1 },
-        { "discord_appid", "Discord application ID (empty disables integration)", discordApplication, CVAR_STRING | CVAR_FUNCPTR, 0, sizeof(discordApplication) },
+        { "discord_appid", "Discord application ID override (empty uses the game's default)", discordApplication, CVAR_STRING | CVAR_FUNCPTR, 0,
+          sizeof(discordApplication) },
         { "discord_server_address", "public rednukem://host:port override for invitations", discordAddress, CVAR_STRING | CVAR_FUNCPTR, 0, sizeof(discordAddress) },
     };
     for (auto& setting : settings) OSD_RegisterCvar(&setting, settingCommand);
@@ -617,9 +668,12 @@ void startup()
     if (hasStunOption) Bstrncpyz(stunServer, stunOption.c_str(), sizeof(stunServer));
     if (hasApplicationOption) Bstrncpyz(discordApplication, applicationOption.c_str(), sizeof(discordApplication));
     if (hasAddressOption) Bstrncpyz(discordAddress, addressOption.c_str(), sizeof(discordAddress));
+    if (discordDisabledOption)
+        discordEnabled = 0;
     if (!launchApplication.empty())
     {
-        Bstrncpyz(discordApplication, launchApplication.c_str(), sizeof(discordApplication));
+        auto const overrideId = launchApplication == defaultDiscordApplication() ? "" : launchApplication.c_str();
+        Bstrncpyz(discordApplication, overrideId, sizeof(discordApplication));
         discordEnabled = 1;
     }
     if (!initialJoin.empty())

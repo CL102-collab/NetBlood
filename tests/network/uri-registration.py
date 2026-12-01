@@ -58,6 +58,22 @@ def run(argv, env, **kwargs):
     return subprocess.run(argv, env=env, text=True, capture_output=True, **kwargs)
 
 
+def expect_launch(launch_log, arguments, *, allow_root_slash=False):
+    expected = [arguments + [""]]
+    if allow_root_slash:
+        # gio launch can add a root slash when the URI has an empty path.
+        expected.append([*arguments[:-1], arguments[-1] + "/", ""])
+    deadline = time.monotonic() + 5
+    actual = None
+    while time.monotonic() < deadline:
+        if launch_log.exists():
+            actual = launch_log.read_bytes().decode().split("\0")
+            if actual in expected:
+                return
+        time.sleep(0.02)
+    raise AssertionError((actual, expected))
+
+
 def main():
     for tool in (os.environ.get("CXX", "c++"), "gio", "xdg-mime", "desktop-file-validate"):
         if not shutil.which(tool):
@@ -112,16 +128,7 @@ def main():
             launch_log.unlink(missing_ok=True)
             result = run(["gio", "launch", str(desktop), uri], env, cwd="/")
             assert result.returncode == 0, (name, result.stderr, desktop.read_text())
-            deadline = time.monotonic() + 5
-            expected_launch = [str(directory), str(installed), "-connect-uri", uri, ""]
-            actual = None
-            while time.monotonic() < deadline:
-                if launch_log.exists():
-                    actual = launch_log.read_bytes().decode().split("\0")
-                    if actual == expected_launch:
-                        break
-                time.sleep(0.02)
-            assert actual == expected_launch, (name, actual)
+            expect_launch(launch_log, [str(directory), str(installed), "-connect-uri", uri], allow_root_slash=True)
             result = run([str(installed), "--register-discord", application_id], env, cwd="/")
             assert result.returncode == 0, (name, result.stderr)
             assert json.loads(Path(env["NETBLOOD_XDG_TEST_LOG"]).read_text()) == [
@@ -138,16 +145,7 @@ def main():
             discord_uri = discord_scheme + "://--connect-uri/$touch%20ignored?%22%20-dedicated"
             result = run(["gio", "open", discord_uri], actual_env, cwd="/")
             assert result.returncode == 0, (name, result.stderr, desktop.read_text())
-            deadline = time.monotonic() + 5
-            expected_launch = [str(directory), str(installed), "-discord-launch", application_id, discord_uri, ""]
-            actual = None
-            while time.monotonic() < deadline:
-                if launch_log.exists():
-                    actual = launch_log.read_bytes().decode().split("\0")
-                    if actual == expected_launch:
-                        break
-                time.sleep(0.02)
-            assert actual == expected_launch, (name, actual)
+            expect_launch(launch_log, [str(directory), str(installed), "-discord-launch", application_id, discord_uri])
         # An AppImage's mounted engine is temporary. Both URL handlers must
         # launch its persistent outer executable, including paths with spaces.
         appimage_dir = base / "AppImage install"
@@ -171,16 +169,7 @@ def main():
             launch_log.unlink(missing_ok=True)
             result = run(["gio", "launch", str(desktop), launch_arguments[-1]], appimage_env, cwd="/")
             assert result.returncode == 0, result.stderr
-            deadline = time.monotonic() + 5
-            expected_launch = [str(appimage_dir), str(appimage), *launch_arguments, ""]
-            actual = None
-            while time.monotonic() < deadline:
-                if launch_log.exists():
-                    actual = launch_log.read_bytes().decode().split("\0")
-                    if actual == expected_launch:
-                        break
-                time.sleep(0.02)
-            assert actual == expected_launch, actual
+            expect_launch(launch_log, [str(appimage_dir), str(appimage), *launch_arguments], allow_root_slash=True)
         for invalid_image in ("relative.AppImage", str(base / "missing.AppImage"),
                               str(appimage_dir), str(base / "invalid\nname")):
             result = run([str(executable)], dict(appimage_env, APPIMAGE=invalid_image))

@@ -181,21 +181,18 @@ endpoint discovery, or set a STUN `host[:port]`. The command-line equivalent is
 `-stunserver VALUE`. `net_stunstatus` displays discovery status and the available
 `rednukem://` join link.
 
-Discord integration requires the local Discord desktop app and a numeric
-Discord Application ID; none is supplied by default. Configure it in the
-graphical game's console:
+Rednukem enables Rich Presence automatically for Duke Nukem 3D and its PC add-ons
+when the Discord desktop app is running and signed in on the same computer.
+For other Rednukem games or to use a custom Discord application, set its public
+Application ID with `discord_appid ID` or the startup option `-discord-appid ID`.
+Use `discord_appid ""` to restore the game's default. `discord_status` shows the
+active application ID and connection state.
 
-```text
-discord_appid YOUR_NUMERIC_APPLICATION_ID
-discord_enabled 1
-discord_status
-```
-
-The ID is the application's public identifier, not a token or password.
-`-discord-appid ID` is the startup equivalent. Presence advertises the map,
-mode, session time, and party size, and supplies Discord Join/invitation data.
+Presence publishes the map, mode, session time, and party size, and supports
+joining and inviting through Discord.
 It registers a per-user Discord launcher; `discord_register` retries that
-registration. Dedicated servers do not connect to the Discord desktop app.
+registration. Duke Nukem 3D invitations can start the game from a shared
+Rednukem installation with multiple games. Dedicated servers skip Discord.
 Use `discord_server_address rednukem://public-host:23513` (or
 `-discord-server-address URI`) to configure an explicit advertised address.
 `discord_enabled 0` disables the integration.
