@@ -105,9 +105,6 @@ EDUKE32_STATIC_ASSERT(7 <= MAXTILES-MAXUSERTILES);
                             (k)==STAT_FALLER || (k)==STAT_LIGHT)
 #define ROTFIXSPR_MAGIC 0x18190000
 
-// JBF 20040604: sync is a function on some platforms
-#define sync                dsync
-
 // Uncomment the following to remove calls to a.nasm functions with the GL renderers
 // so that debugging with valgrind --smc-check=none is possible:
 //#define DEBUG_VALGRIND_NO_SMC
