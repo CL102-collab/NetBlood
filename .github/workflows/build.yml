@@ -3,7 +3,12 @@ name: Build
 
 'on':
   pull_request: {}
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      build_uncommon:
+        description: Build uncommon
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       version:
@@ -27,8 +32,18 @@ jobs:
     name: Build validation executables and run standalone tests
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    outputs:
+      package_set: ${{ steps.package-targets.outputs.package_set }}
+      appimage_targets: ${{ steps.package-targets.outputs.appimage_targets }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Select package targets
+        id: package-targets
+        env:
+          PACKAGE_SET: ${{ (inputs.version != '' || inputs.build_uncommon) && 'full' || 'common' }}
+        run: |
+          appimage_targets="$(python3 platform/ci/package.py appimage-targets --package-set "$PACKAGE_SET")"
+          printf 'package_set=%s\nappimage_targets=%s\n' "$PACKAGE_SET" "$appimage_targets" >> "$GITHUB_OUTPUT"
       - name: Verify workflow dependency lockfile
         uses: github/gh-actions-lock@5fa07d19c267d19e29f4341f10fdf7f516375038 # verify/v0.5.1
       - uses: $/.github/actions/ubuntu-mirror
@@ -156,29 +171,14 @@ jobs:
 
   linux:
     name: Package ${{ matrix.game }} AppImage for ${{ matrix.target.arch }}
-    needs: tests
+    needs: [validate-standalone, tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         game: [netblood, rednukem]
-        target:
-          - arch: x86_64
-            platform: linux/amd64
-            baseline: standard
-          - arch: i686
-            platform: linux/386
-            baseline: standard
-          - arch: i686-nosse2
-            platform: linux/386
-            baseline: nosse2
-          - arch: armhf
-            platform: linux/arm/v7
-            baseline: standard
-          - arch: arm64
-            platform: linux/arm64
-            baseline: standard
+        target: ${{ fromJSON(needs.validate-standalone.outputs.appimage_targets) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: $/.github/actions/ubuntu-mirror
@@ -293,7 +293,8 @@ jobs:
 
   netbsd:
     name: Package NetBSD 10.1 i386 without SSE2
-    needs: tests
+    needs: [validate-standalone, tests]
+    if: needs.validate-standalone.outputs.package_set == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -327,7 +328,8 @@ jobs:
 
   packages-complete:
     name: Verify both games' package sets
-    needs: [windows, linux, macos, freebsd, netbsd]
+    needs: [validate-standalone, windows, linux, macos, freebsd, netbsd]
+    if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -337,12 +339,13 @@ jobs:
           pattern: package-*
           merge-multiple: true
           path: dist
-      - name: Verify the complete matrix and calculate checksums
+      - name: Verify the selected packages and calculate checksums
         env:
           APPIMAGE_VERSION: ${{ inputs.version }}
+          PACKAGE_SET: ${{ needs.validate-standalone.outputs.package_set }}
         run: |
           APPIMAGE_VERSION="$(python3 platform/ci/package.py appimage-version)"
-          python3 platform/ci/package.py verify-release --directory dist --version "$APPIMAGE_VERSION"
+          python3 platform/ci/package.py verify-release --directory dist --version "$APPIMAGE_VERSION" --package-set "$PACKAGE_SET"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-checksums

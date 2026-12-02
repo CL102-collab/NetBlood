@@ -21,6 +21,7 @@ LINUX_TARGETS = {
     ("i686-nosse2", "linux/386", "nosse2"), ("armhf", "linux/arm/v7", "standard"),
     ("arm64", "linux/arm64", "standard"),
 }
+COMMON_LINUX_TARGETS = {("x86_64", "linux/amd64", "standard")}
 TARGETS = {
     "windows-x86_64", "windows-i686", "windows-xp-i686-nosse2", "windows-arm64",
     *(f"linux-{arch}-appimage" for arch, _, _ in LINUX_TARGETS),
@@ -46,7 +47,9 @@ def load_runner():
 
 def check_workflows(build, publish):
     assert set(build["on"]) == {"pull_request", "workflow_dispatch", "workflow_call"}, "unexpected build trigger"
-    assert not build["on"]["workflow_dispatch"].get("inputs"), "manual Build must use the snapshot version"
+    assert build["on"]["workflow_dispatch"]["inputs"] == {
+        "build_uncommon": {"description": "Build uncommon", "type": "boolean", "default": False},
+    }, "manual Build must use the snapshot version and default to common packages"
     assert set(publish["on"]) == {"workflow_dispatch"}, "release must require manual dispatch"
     assert publish["name"] == "Release", "incorrect name for the manual release workflow"
     for spec in (build["on"]["workflow_call"], publish["on"]["workflow_dispatch"]):
@@ -57,6 +60,16 @@ def check_workflows(build, publish):
     assert build["permissions"] == READ_PERMISSIONS, "build has unnecessary token permissions"
     assert publish["permissions"] == READ_PERMISSIONS, "publication has workflow-wide write permission"
     jobs = build["jobs"]
+    package_targets = next(step for step in jobs[STANDALONE_JOB]["steps"] if step.get("id") == "package-targets")
+    assert package_targets["env"]["PACKAGE_SET"] == (
+        "${{ (inputs.version != '' || inputs.build_uncommon) && 'full' || 'common' }}"
+    ), "all targets must be built for releases and manual opt-ins"
+    assert jobs[STANDALONE_JOB]["outputs"] == {
+        "package_set": "${{ steps.package-targets.outputs.package_set }}",
+        "appimage_targets": "${{ steps.package-targets.outputs.appimage_targets }}",
+    }, "package selection outputs are missing"
+    assert jobs["netbsd"]["if"] == "needs.validate-standalone.outputs.package_set == 'full'", (
+        "NetBSD must only be packaged in full builds")
 
     def ancestors(name, visiting=()):
         assert name not in visiting, "cyclic job dependency"
@@ -84,12 +97,11 @@ def check_workflows(build, publish):
         matrix = job.get("strategy", {}).get("matrix", {})
         targets = matrix.get("target", [])
         if name == "linux":
-            assert len(targets) == len(LINUX_TARGETS), "wrong number of Linux AppImage targets"
-            assert {(target["arch"], target["platform"], target["baseline"]) for target in targets} == LINUX_TARGETS, (
-                "incorrect Linux AppImage matrix")
+            assert targets == "${{ fromJSON(needs.validate-standalone.outputs.appimage_targets) }}", (
+                "the Linux matrix must use the selected targets")
             assert packages == ["package-${{ matrix.game }}-linux-${{ matrix.target.arch }}-appimage"], (
                 "wrong Linux artifact names")
-            targets = [f"linux-{target['arch']}-appimage" for target in targets]
+            targets = [f"linux-{arch}-appimage" for arch, _, _ in LINUX_TARGETS]
         for package in packages:
             if "${{ matrix.target" in package:
                 assert set(matrix["game"]) == GAMES, f"missing game in package matrix: {name}"
@@ -114,10 +126,15 @@ def check_workflows(build, publish):
     assert {"windows", "linux", "macos", "freebsd", "netbsd"} <= ancestors("packages-complete"), "incomplete package gate"
     assert jobs["macos"]["runs-on"] == "ubuntu-latest", "macOS packaging must cross-build on the default Ubuntu runner"
     assert not jobs["packages-complete"].get("continue-on-error"), "complete-package gate permits failure"
-    assert not jobs["packages-complete"].get("if"), "complete-package gate bypasses package failures"
+    assert jobs["packages-complete"]["if"] == "${{ !cancelled() && !failure() }}", (
+        "package verification must tolerate intentional skips and reject failures")
     gate_steps = [step for step in jobs["packages-complete"]["steps"]
                   if VERIFY_PACKAGES_COMMAND in step.get("run", "")]
     assert len(gate_steps) == 1, "versioned complete-package verification is missing"
+    assert gate_steps[0]["env"]["PACKAGE_SET"] == "${{ needs.validate-standalone.outputs.package_set }}", (
+        "package verification must use the selected package set")
+    assert f'{VERIFY_PACKAGES_COMMAND} --package-set "$PACKAGE_SET"' in gate_steps[0]["run"], (
+        "package verification omits the selected package set")
     for step in jobs["packages-complete"]["steps"]:
         assert not step.get("continue-on-error"), "complete-package verification permits failure"
     for name, job in jobs.items():
@@ -162,7 +179,7 @@ def check_workflows(build, publish):
     download = next(step for step in steps if step.get("uses", "").startswith("actions/download-artifact@"))
     assert download["with"]["run-id"] == "${{ github.run_id }}", "release downloads wrong workflow run"
     assert download["with"]["pattern"] == "package-*", "release includes test data"
-    verification = next(step for step in steps if VERIFY_PACKAGES_COMMAND in step.get("run", ""))
+    verification = next(step for step in steps if step.get("run") == VERIFY_PACKAGES_COMMAND)
     assert verification["env"]["APPIMAGE_VERSION"] == PREPARED_VERSION, "release verifies the wrong version"
     create = next(step for step in steps if CREATE_DRAFT_COMMAND in step.get("run", ""))
     assert create["env"]["APPIMAGE_VERSION"] == PREPARED_VERSION, "release creates the wrong version"
@@ -198,12 +215,49 @@ class PipelineTests(unittest.TestCase):
             check_workflows(broken, self.publish)
 
     def test_missing_target_is_rejected(self):
-        for job in ("windows", "linux"):
-            with self.subTest(job=job):
-                broken = copy.deepcopy(self.build)
-                broken["jobs"][job]["strategy"]["matrix"]["target"].pop()
-                with self.assertRaises(AssertionError):
-                    check_workflows(broken, self.publish)
+        broken = copy.deepcopy(self.build)
+        broken["jobs"]["windows"]["strategy"]["matrix"]["target"].pop()
+        with self.assertRaises(AssertionError):
+            check_workflows(broken, self.publish)
+
+    def test_select_appimage_targets(self):
+        step = next(step for step in self.build["jobs"][STANDALONE_JOB]["steps"]
+                    if step.get("id") == "package-targets")
+        with tempfile.TemporaryDirectory(prefix="netblood-package-targets-") as directory:
+            output = Path(directory) / "output"
+            cases = (("common", COMMON_LINUX_TARGETS), ("full", LINUX_TARGETS))
+            for package_set, expected in cases:
+                with self.subTest(package_set=package_set):
+                    output.write_text("")
+                    env = dict(os.environ, GITHUB_OUTPUT=str(output), PACKAGE_SET=package_set)
+                    subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], cwd=ROOT, env=env,
+                                   check=True, timeout=10)
+                    values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual(values["package_set"], package_set)
+                    targets = json.loads(values["appimage_targets"])
+                    self.assertEqual(len(targets), len(expected))
+                    self.assertEqual({(item["arch"], item["platform"], item["baseline"]) for item in targets}, expected)
+
+    def test_verify_common_packages(self):
+        suffixes = ("windows-x86_64.zip", "windows-i686.zip", "windows-xp-i686-nosse2.zip", "windows-arm64.zip",
+                    "0.0.0-x86_64.AppImage", "macos-universal.zip", "freebsd-amd64.tar.xz")
+        expected = {f"{game}-{suffix}" for game in GAMES for suffix in suffixes}
+        with tempfile.TemporaryDirectory(prefix="netblood-package-verification-") as directory:
+            dist = Path(directory)
+            for name in expected:
+                (dist / name).write_bytes(b"mock package" * 100)
+            command = [sys.executable, str(ROOT / "platform/ci/package.py"), "verify-release", "--directory", directory]
+            common_command = [*command, "--package-set", "common"]
+            subprocess.run(common_command, check=True, capture_output=True, timeout=10)
+            checksums = (dist / "SHA256SUMS").read_text().splitlines()
+            self.assertEqual({line.split("  ", 1)[1] for line in checksums}, expected)
+            result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("netbsd-i386-nosse2.tar.xz", result.stderr)
+            (dist / "netblood-0.0.0-x86_64.AppImage").unlink()
+            result = subprocess.run(common_command, capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("netblood-0.0.0-x86_64.AppImage", result.stderr)
 
     def test_missing_game_is_rejected(self):
         broken = copy.deepcopy(self.build)

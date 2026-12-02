@@ -123,9 +123,11 @@ sharing reports.
 
 ## Package matrix
 
-Every successful build produces 24 packages, one `netblood-` and one
-`rednukem-` package for each target below. Each package records its source
-revision. Players supply their own Blood or Duke Nukem 3D game data.
+Releases and manual builds with **Build uncommon** checked produce 24 packages.
+Pull requests and default manual builds produce the Windows, Linux x86-64,
+macOS, and FreeBSD packages. Each selected target produces one `netblood-` and one
+`rednukem-` package and records its source revision. Players supply their own
+Blood or Duke Nukem 3D game data.
 
 | Package filename suffix | Target and baseline | Build host |
 | --- | --- | --- |

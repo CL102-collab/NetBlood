@@ -16,16 +16,26 @@ DEFAULT_REPOSITORY = "CommonLoon102/NetBlood"
 SNAPSHOT_VERSION = "0.0.0"
 VERSION_COMPONENT = r"(?:0|[1-9][0-9]*)"
 APPIMAGE_VERSION = rf"{VERSION_COMPONENT}\.{VERSION_COMPONENT}\.{VERSION_COMPONENT}"
-APPIMAGE_ARCHITECTURES = ("x86_64", "i686", "i686-nosse2", "armhf", "arm64")
-PACKAGE_SUFFIXES = (
+# The common set is based on package jobs under ten minutes in GitHub Actions run 46936380994.
+COMMON_APPIMAGE_TARGETS = (("x86_64", "linux/amd64", "standard"),)
+APPIMAGE_TARGETS = (
+    *COMMON_APPIMAGE_TARGETS,
+    ("i686", "linux/386", "standard"),
+    ("i686-nosse2", "linux/386", "nosse2"),
+    ("armhf", "linux/arm/v7", "standard"),
+    ("arm64", "linux/arm64", "standard"),
+)
+APPIMAGE_ARCHITECTURES = tuple(arch for arch, _, _ in APPIMAGE_TARGETS)
+COMMON_PACKAGE_SUFFIXES = (
     "windows-x86_64.zip",
     "windows-i686.zip",
     "windows-xp-i686-nosse2.zip",
     "windows-arm64.zip",
     "macos-universal.zip",
     "freebsd-amd64.tar.xz",
-    "netbsd-i386-nosse2.tar.xz",
 )
+PACKAGE_SUFFIXES = (*COMMON_PACKAGE_SUFFIXES, "netbsd-i386-nosse2.tar.xz")
+PACKAGE_SETS = ("common", "full")
 
 
 def checked_version(version):
@@ -38,11 +48,16 @@ def appimage_name(game, version, arch):
     return f"{game}-{version}-{arch}.AppImage"
 
 
-def release_packages(version):
+def appimage_targets(package_set):
+    return COMMON_APPIMAGE_TARGETS if package_set == "common" else APPIMAGE_TARGETS
+
+
+def release_packages(version, package_set="full"):
+    suffixes = COMMON_PACKAGE_SUFFIXES if package_set == "common" else PACKAGE_SUFFIXES
     packages = []
     for game in GAMES:
-        packages.extend(f"{game}-{suffix}" for suffix in PACKAGE_SUFFIXES)
-        packages.extend(appimage_name(game, version, arch) for arch in APPIMAGE_ARCHITECTURES)
+        packages.extend(f"{game}-{suffix}" for suffix in suffixes)
+        packages.extend(appimage_name(game, version, arch) for arch, _, _ in appimage_targets(package_set))
     return packages
 
 
@@ -98,8 +113,8 @@ def stage(destination, game="netblood"):
     print(f"Staged {len(resources)} resources in {destination}")
 
 
-def verify_release(directory, version):
-    packages = release_packages(version)
+def verify_release(directory, version, package_set="full"):
+    packages = release_packages(version, package_set)
     expected = set(packages)
     actual = {p.name for p in directory.iterdir() if p.is_file()
               and (p.suffix in (".zip", ".deb", ".AppImage") or p.name.endswith(".tar.xz"))}
@@ -127,6 +142,9 @@ def main():
     verify_parser = commands.add_parser("verify-release")
     verify_parser.add_argument("--directory", type=Path, required=True)
     verify_parser.add_argument("--version", type=checked_version, default=SNAPSHOT_VERSION)
+    verify_parser.add_argument("--package-set", choices=PACKAGE_SETS, default="full")
+    targets_parser = commands.add_parser("appimage-targets")
+    targets_parser.add_argument("--package-set", choices=PACKAGE_SETS, required=True)
     version_parser = commands.add_parser("appimage-version")
     version_parser.add_argument("--version", type=checked_version,
                                 default=os.environ.get("APPIMAGE_VERSION") or SNAPSHOT_VERSION)
@@ -138,7 +156,10 @@ def main():
     if args.command == "stage":
         stage(args.destination, args.game)
     elif args.command == "verify-release":
-        verify_release(args.directory, args.version)
+        verify_release(args.directory, args.version, args.package_set)
+    elif args.command == "appimage-targets":
+        print(json.dumps([{"arch": arch, "platform": platform, "baseline": baseline}
+                          for arch, platform, baseline in appimage_targets(args.package_set)]))
     elif args.command == "appimage-version":
         print(args.version)
     else:
