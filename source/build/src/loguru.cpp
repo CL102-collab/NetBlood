@@ -113,9 +113,6 @@
 #endif // LOGURU_STACKTRACES
 
 #if LOGURU_PTHREADS
-	// for std::is_pointer<> to differentiate pthread_self() type variations
-	#include <type_traits>
-
 	#include <pthread.h>
 	#if defined(__FreeBSD__)
 		#include <pthread_np.h>
@@ -1132,6 +1129,21 @@ namespace loguru
 		#endif // LOGURU_PTHREADS
 	}
 
+#if LOGURU_PTHREADS
+	// POSIX platforms use either integer or pointer pthread handles.
+	template <class T>
+	static uintptr_t numeric_thread_id(T id)
+	{
+		return static_cast<uintptr_t>(id);
+	}
+
+	template <class T>
+	static uintptr_t numeric_thread_id(T* id)
+	{
+		return reinterpret_cast<uintptr_t>(id);
+	}
+#endif
+
 	void get_thread_name(char* buffer, unsigned long long length, bool right_align_hex_id)
 	{
 		CHECK_NE_F(length, 0u, "Zero length buffer in get_thread_name");
@@ -1179,15 +1191,7 @@ namespace loguru
 			#elif defined(__OpenBSD__)
 				pid_t thread_id = getthrid();
 			#elif LOGURU_PTHREADS
-				const auto native_id = pthread_self();
-				// Warning, even within POSIX, return types and sizes vary:
-				//  - Haku GCC returns a pthread_t*
-				//  - ARM32 GCC returns an unsigned long long int
-				// So we bake the variations down to a common integer:
-				const auto pthread_self_is_pointer = std::is_pointer<decltype(native_id)>::value;
-				const auto thread_id = pthread_self_is_pointer
-				                           ? reinterpret_cast<uintptr_t>((void*)native_id)
-				                           : static_cast<uintptr_t>(native_id);
+				const auto thread_id = numeric_thread_id(pthread_self());
 			#else
 				// This ID does not correllate to anything we can get from the OS,
 				// so this is the worst way to get the ID.
