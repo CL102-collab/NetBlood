@@ -257,7 +257,10 @@ jobs:
           copyback: true
           envs: NETBLOOD_REVISION NETBLOOD_SOURCE_URL SOURCE_DATE_EPOCH
           prepare: pkg install -y bash cmake gmake python3 pkgconf curl git sdl2 flac libvpx vulkan-loader vulkan-headers
-          run: bash platform/ci/bsd-freebsd.sh
+          run: |
+            # The VM receives the checkout with the host runner's ownership.
+            git config --global --add safe.directory "$PWD"
+            bash platform/ci/bsd-freebsd.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: package-freebsd-amd64
@@ -288,6 +291,8 @@ jobs:
           prepare: /usr/sbin/pkg_add -u bash cmake gmake python311 pkgconf curl git-base xz
           run: |
             export PATH=/usr/pkg/bin:/usr/pkg/sbin:$PATH
+            # The VM receives the checkout with the host runner's ownership.
+            git config --global --add safe.directory "$PWD"
             bash platform/ci/bsd-netbsd.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
