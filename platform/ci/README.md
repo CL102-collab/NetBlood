@@ -159,12 +159,15 @@ RDSEED entropy helpers, after verifying their CPUID feature checks and condition
 selection. The package records those checks before stripping audit symbols.
 The Windows 11 ARM64 package contains native ARM64 code, not an x86 emulator.
 
-Linux AppImages bundle the application libraries and use the host's glibc 2.36
-or later, graphics drivers, and Vulkan runtime. Builds use Debian 12 to retain
-the i686 CPU baseline. The no-SSE2 AppImage uses a pinned i686 runtime and
+Linux AppImages support Ubuntu 16.04 LTS and later. They use a bundled glibc
+and C++ runtime on hosts with glibc older than 2.36. Hosts with glibc 2.36 or
+later use their system runtime. Graphics drivers and the optional Vulkan loader
+come from the host. Builds use Debian 12 to retain the i686 CPU baseline, then
+check startup on Ubuntu 16.04 for each architecture. The no-SSE2 AppImage also
 checks the runtime and bundled game under QEMU's Pentium III CPU model.
 URI and Discord handlers use the persistent AppImage path. Make the downloaded
-file executable before launching it.
+file executable before launching it. On systems without FUSE, launch it with
+`--appimage-extract-and-run`.
 
 The macOS executable and bundled libraries are checked for both architectures.
 `USE_METAL=1` is the default for macOS SDL2 builds; `USE_METAL=0` disables it.

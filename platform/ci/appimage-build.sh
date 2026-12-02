@@ -54,11 +54,11 @@ esac
 runtime_release=20251108
 runtime_asset=runtime-$tool_arch
 if [[ "$image_arch" == i686-nosse2 ]]; then
-    # The current i686 runtime contains SSE2. Use the upstream FUSE 3 runtime
-    # from commit 201654d and check the complete image on an emulated Pentium III.
+    # The current i686 runtime contains SSE2. The older FUSE 2 runtime from
+    # commit c1ea750 supports Xenial's fusermount and Ubuntu's FUSE 3 alias.
     runtime_release=old
-    runtime_asset=runtime-fuse3-i686
-    runtime_sha=3828c777f7dec2459c375609c21e855662bef0ff6bcee3095c96e484c6494f5b
+    runtime_asset=runtime-fuse2-i686
+    runtime_sha=7459660d97f854a3e9e813e7bcfca65ec406c81cca12ddbf287cc3ca1316d6c7
 fi
 
 repository=$(cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -98,17 +98,37 @@ if [[ "$binary_architecture" != "$runtime_architecture" ]]; then
     echo "Executable and AppImage runtime architectures differ for $image_arch." >&2
     exit 1
 fi
+host_loader=$(LC_ALL=C readelf -lW "$binary" | sed -n 's/.*Requesting program interpreter: \([^]]*\)].*/\1/p')
+[[ -x "$host_loader" ]] || { echo 'The executable must use the target glibc loader.' >&2; exit 1; }
+loader_name=$(basename "$host_loader")
 
 {
     cat <<'EOF'
 #!/usr/bin/env bash
 set -e
+EOF
+    printf 'game=%q\nhost_loader=%q\n' "$executable" "$host_loader"
+    cat <<'EOF'
 appdir=${APPDIR:-$(cd -- "$(dirname -- "$0")" && pwd)}
 export APPDIR="$appdir"
-export LD_LIBRARY_PATH="$appdir/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export XDG_DATA_DIRS="$appdir/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+libraries="$appdir/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+program="$appdir/usr/bin/$game"
+
+# Check the loader for this architecture, since a 64-bit host may not have
+# the matching 32-bit glibc installed. Older loaders don't support --version.
+host_version=$(LC_ALL=C "$host_loader" --version 2>/dev/null || true)
+host_version=${host_version%%$'\n'*}
+if [[ "$host_version" =~ ([0-9]+)\.([0-9]+)\.?$ ]] &&
+   (( BASH_REMATCH[1] > 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] >= 36) )); then
+    LD_LIBRARY_PATH="$libraries" exec "$program" "$@"
+fi
+
+# Selecting the library path on the loader keeps it local to this process.
+# Commands started by the game can still run with their host's runtime.
+compat="$appdir/usr/lib/compat"
+exec "$compat/${host_loader##*/}" --library-path "$compat:$libraries" "$program" "$@"
 EOF
-    printf 'exec "$appdir/usr/bin/%s" "$@"\n' "$executable"
 } > "$work/AppRun"
 chmod +x "$work/AppRun"
 library_cache=$(ldconfig -p)
@@ -125,6 +145,41 @@ gtk=$(library_path libgtk-x11-2.0.so.0)
     --desktop-file "$appdir/usr/share/applications/$game.desktop" \
     --icon-file "$appdir/usr/share/icons/hicolor/48x48/apps/$game.png" \
     --custom-apprun "$work/AppRun"
+
+# linuxdeploy expects the distribution to provide its excluded libraries.
+# Package the remaining startup and GTK dependencies in a private directory
+# for hosts with an older runtime. Graphics loaders still come from the host.
+compat="$appdir/usr/lib/compat"
+mkdir -p "$compat"
+dependencies=$(LC_ALL=C LD_LIBRARY_PATH="$appdir/usr/lib" ldd \
+    "$appdir/usr/bin/$executable" "$appdir/usr/lib/$(basename "$gtk")")
+if grep -Fq '=> not found' <<< "$dependencies"; then
+    printf '%s\n' "$dependencies" >&2
+    echo 'Could not resolve the AppImage compatibility libraries.' >&2
+    exit 1
+fi
+while read -r soname separator library _; do
+    [[ "$separator" == '=>' && "$library" == /* && ! -e "$appdir/usr/lib/$soname" ]] || continue
+    case "$soname" in
+        libGL.so.*|libEGL.so.*|libGLX.so.*|libGLdispatch.so.*|libOpenGL.so.*|libvulkan.so.*) continue ;;
+    esac
+    install -m755 "$library" "$compat/$soname"
+done <<< "$dependencies"
+install -m755 "$host_loader" "$compat/$loader_name"
+# Host plugins can still need the old libc stub SONAMEs, and NSS modules can
+# be loaded on demand. Keep those paired with the private loader and libc.
+libc_files=$(dpkg-query -L libc6)
+while IFS= read -r library; do
+    case "$library" in
+        /lib/"$multiarch"/lib*.so.*|/usr/lib/"$multiarch"/lib*.so.*) ;;
+        *) continue ;;
+    esac
+    case "${library#*/$multiarch/}" in
+        */*|libc_malloc_debug.so.*|libthread_db.so.*) continue ;;
+    esac
+    [[ -f "$library" ]] || continue
+    install -m755 "$library" "$compat/${library##*/}"
+done <<< "$libc_files"
 if find "$appdir" -name 'libvulkan.so*' -print -quit | grep -q .; then
     echo 'The Vulkan loader must be supplied by the host, not bundled.' >&2
     exit 1
@@ -174,6 +229,13 @@ smoke_check() {
     fi
 }
 smoke_check "$work/help.txt" "${appimage_runner[@]}" "$artifact" --appimage-extract-and-run
+if [[ -n ${APPIMAGE_COMPAT_CHECK_DIR:-} ]]; then
+    mkdir -p "$APPIMAGE_COMPAT_CHECK_DIR"
+    (
+        cd "$APPIMAGE_COMPAT_CHECK_DIR"
+        "${appimage_runner[@]}" "$artifact" --appimage-extract
+    )
+fi
 if [[ "$image_arch" == i686-nosse2 ]]; then
     python3 - "$repository" "$artifact" <<'PY'
 from pathlib import Path
@@ -191,6 +253,9 @@ PY
         extracted="$work/squashfs-root"
         smoke_check "$work/help-pentium3.txt" qemu-i386 -cpu pentium3 \
             -E "APPDIR=$extracted" -E "LD_LIBRARY_PATH=$extracted/usr/lib" "$extracted/usr/bin/$executable"
+        smoke_check "$work/help-pentium3-compat.txt" qemu-i386 -cpu pentium3 \
+            -E "APPDIR=$extracted" "$extracted/usr/lib/compat/$loader_name" \
+            --library-path "$extracted/usr/lib/compat:$extracted/usr/lib" "$extracted/usr/bin/$executable"
     )
     echo 'Verified the AppImage runtime and packaged game on a Pentium III CPU model.'
 fi
