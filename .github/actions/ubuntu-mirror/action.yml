@@ -1,0 +1,8 @@
+name: Configure Ubuntu APT mirror
+description: Use Azure's Ubuntu archive on the GitHub-hosted runner.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        printf '%s\n' 'https://azure.archive.ubuntu.com/ubuntu/' | sudo tee /etc/apt/apt-mirrors.txt

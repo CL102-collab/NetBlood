@@ -31,6 +31,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Verify workflow dependency lockfile
         uses: github/gh-actions-lock@5fa07d19c267d19e29f4341f10fdf7f516375038 # verify/v0.5.1
+      - uses: $/.github/actions/ubuntu-mirror
       - uses: $/.github/actions/validation-environment
       - name: Build the validation executables with GCC 13 and LTO
         run: make -j2 nblood rednukem CC=gcc-13 CXX=g++-13 LTO=2 USE_VULKAN=1 HAVE_GTK2=1
@@ -73,6 +74,7 @@ jobs:
           - rednukem-discord-presence
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: $/.github/actions/ubuntu-mirror
       - uses: $/.github/actions/validation-environment
       - name: Install Windows test cross-compiler and Wine
         if: matrix.suite == 'windows-runtime'
@@ -129,6 +131,7 @@ jobs:
         target: [windows-x86_64, windows-i686, windows-xp-i686-nosse2, windows-arm64]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: $/.github/actions/ubuntu-mirror
       - name: Install Linux cross-build tools
         run: |
           sudo apt-get update
@@ -178,6 +181,7 @@ jobs:
             baseline: standard
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: $/.github/actions/ubuntu-mirror
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
         with:
           platforms: arm,arm64,386
@@ -211,6 +215,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: $/.github/actions/ubuntu-mirror
       - name: Install macOS cross-build tools
         run: |
           sudo apt-get update
@@ -236,6 +241,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: $/.github/actions/ubuntu-mirror
       - name: Record source revision
         run: |
           echo "NETBLOOD_REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
@@ -268,6 +274,7 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: $/.github/actions/ubuntu-mirror
       - name: Record source revision
         run: |
           echo "NETBLOOD_REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
@@ -300,6 +307,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: $/.github/actions/ubuntu-mirror
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: package-*
