@@ -727,7 +727,7 @@ void pump() {
                 enet_packet_destroy(event.packet);
             } else if (event.type == ENET_EVENT_TYPE_DISCONNECT) {
                 if (server()) remove(int(intptr_t(event.peer->data)) - 1);
-                else fail(lastError.empty() ? "Server disconnected" : lastError);
+                else if (pendingError.empty()) fail(lastError.empty() ? "Server disconnected" : lastError);
             }
         }
         if (server()) for (int p = 0; p < capacity; ++p) if (slots[p].peer && !slots[p].authenticated && timerGetTicks() - slots[p].lastInput > 15000) reject(p, "Authentication timed out");
@@ -767,11 +767,16 @@ void gameTick() {
     if (contentLoadPending && !rules::cinematicPlaying()) contentReady(-1);
     if (mapQueued && server() && !loading) changeMap();
     if (!active() || loading) return;
-    double now = timerGetFractionalTicks();
-    if (nextTick < now - 250) nextTick = now;
-    unsigned budget = 8;
+    constexpr auto MillisecondsPerSecond = 1000.0;
+    constexpr auto TickInterval = MillisecondsPerSecond / TickRate;
+    constexpr uint32_t TickCatchUpBudget = 8;
+    const auto now = timerGetFractionalTicks();
+    // Keep a bounded window of due ticks so consecutive slow frames can
+    // still advance more than one simulation tick per frame.
+    nextTick = std::max(nextTick, now - (TickCatchUpBudget - 1) * TickInterval);
+    auto budget = TickCatchUpBudget;
     while (budget-- && now >= nextTick) {
-        nextTick += 1000.0 / TickRate;
+        nextTick += TickInterval;
         if (!server()) G_TickQuotes();
         if (!dedicated() && !playback() && loaded && (server() || lastApplied)) {
             if (RRRA && g_player[local].ps->on_motorcycle) P_GetInputMotorcycle(local);

@@ -24,6 +24,8 @@ import run as runner
 
 require, Failure, records = runner.require, runner.Failure, runner.records
 ROOT = Path(__file__).resolve().parents[2]
+CINEMATIC_SKIP_KEY = 44  # SDL_SCANCODE_SPACE
+CINEMATIC_INPUT_INTERVAL = 0.2
 
 
 def map_name(row):
@@ -66,6 +68,18 @@ def spend_life(client,server,player,before,timeout):
         client.key(8,False)
         client.input_barrier()
     return row
+
+
+def finish_cinematic(client, generation, timeout):
+    marker = f'NET cinematic local_finished generation={generation}'
+    deadline = time.monotonic() + timeout
+    while marker not in client.text():
+        remaining = deadline - time.monotonic()
+        require(remaining > 0, f'{client.name}: cinematic {generation} did not finish')
+        # An ending may clear keys during a fade and wait for input again on
+        # its next screen. Keep tapping until the client reports completion.
+        client.tap_key(CINEMATIC_SKIP_KEY, remaining)
+        time.sleep(CINEMATIC_INPUT_INTERVAL)
 
 
 def change_life_settings(server,clients,timeout):
@@ -205,8 +219,7 @@ def main():
         cinema=wait_row(server,'NET intermission ',lambda row:row['cinematic']=='1' and row['viewers']=='2',
                         'coordinated episode cinematic',args.timeout)
         generation=int(server.status()['map_generation'])
-        for _ in range(8):
-            clients[0].key(8,True);time.sleep(.12);clients[0].key(8,False);time.sleep(.2)
+        finish_cinematic(clients[0], generation, args.timeout)
         waiting=wait_row(server,'NET intermission ',lambda row:row['cinematic']=='1' and row['viewers']=='1',
                          'one client skipped independently',args.timeout)
         require(int(server.status()['map_generation'])==generation,'first skip advanced the map before the other viewer')
@@ -216,8 +229,7 @@ def main():
         runner.poll_status(late,lambda row:row['state']=='playing','cinematic hot-join snapshot',args.timeout)
         require(latest(server,'NET intermission ')['viewers']=='1','late join added a cinematic completion obligation')
         clients.append(late)
-        for _ in range(8):
-            clients[1].key(8,True);time.sleep(.12);clients[1].key(8,False);time.sleep(.2)
+        finish_cinematic(clients[1], generation, args.timeout)
         runner.poll_status(server,lambda row:int(row['map_generation'])>generation,
                            'advance after all viewers finished',args.timeout)
         result['phases']['synchronized-cinematic']={'begin':cinema,'waiting':waiting,'next':server.status()}

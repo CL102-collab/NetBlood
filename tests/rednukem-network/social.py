@@ -13,7 +13,16 @@ import sys
 import tempfile
 import time
 
-from run import ROOT, Game, Failure, require, records, generate, build_driver, poll_status
+from run import ROOT, KEY_ENTER, Game, Failure, require, records, generate, build_driver, poll_status
+
+KEY_CHAT = 23  # SDL_SCANCODE_T
+KEY_CHAT_MODE = 43  # SDL_SCANCODE_TAB
+KEY_VOTE_YES = 58  # SDL_SCANCODE_F1
+KEY_SCOREBOARD = 68  # SDL_SCANCODE_F11
+KEY_SCREENSHOT = 69  # SDL_SCANCODE_F12
+CHAT_COOLDOWN_SECONDS = 0.5
+VOTE_POLL_INTERVAL = 0.2
+CONTENT_READY_MARKER = 'NET content ready '
 
 
 def social(game):
@@ -27,8 +36,26 @@ def vote_status(game):
     return records(game.text(), 'NET vote ')[-1]
 
 
+def wait_for_vote(game, timeout, **expected):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        state = vote_status(game)
+        if all(state[field] == value for field, value in expected.items()):
+            return state
+        time.sleep(VOTE_POLL_INTERVAL)
+    raise Failure(f'{game.name}: timed out waiting for vote status {expected}')
+
+
+def wait_for_map(game, predicate, description, timeout, previous_content=0):
+    if not game.dedicated:
+        # Console commands during precaching can be interrupted by map entry.
+        game.wait(lambda text: text.count(CONTENT_READY_MARKER) > previous_content,
+                  f'{description} content', timeout)
+    return poll_status(game, predicate, description, timeout)
+
+
 def settled(game, timeout):
-    poll_status(game, lambda row: row['state'] == 'playing', 'playing', timeout)
+    wait_for_map(game, lambda row: row['state'] == 'playing', 'playing', timeout)
 
 
 def vote_result(server, previous, expected, timeout=40):
@@ -87,14 +114,8 @@ def main():
                 clients[0].input_barrier()
                 time.sleep(0.15)
             server.wait(lambda text:'called a vote: Map: RNET1.MAP' in text or 'called a vote: Map: /RNET1.MAP' in text,'ordinary menu map vote',args.timeout)
-            clients[1].key(58,True)
-            clients[1].input_barrier()
-            time.sleep(0.15)
-            clients[1].key(58,False)
-            clients[1].input_barrier()
-            time.sleep(0.5)
-            state=vote_status(server)
-            require(state['active']=='1' and state['yes']=='2','menu vote or F1 ballot failed')
+            clients[1].tap_key(KEY_VOTE_YES, args.timeout)
+            state = wait_for_vote(server, args.timeout, active='1', yes='2')
             require(server.status()['map_generation']==generation,'menu bypassed vote deadline')
             result['menu_vote']=state
             for client in clients:
@@ -113,33 +134,29 @@ def main():
             result['initial_roster'] = roster
             # Use the normal T chat entry and Tab mode toggle, including SDL
             # text input, before separately checking the console commands.
-            for key in (23,43):
-                clients[0].key(key,True);clients[0].input_barrier();time.sleep(.3);clients[0].key(key,False)
-                clients[0].input_barrier();time.sleep(.15)
+            for key in (KEY_CHAT, KEY_CHAT_MODE):
+                clients[0].tap_key(key, args.timeout)
             clients[0].enter_text('PRIVATE_TAB_TOKEN')
-            clients[0].key(40,True);clients[0].input_barrier();time.sleep(.3);clients[0].key(40,False)
-            clients[0].input_barrier()
+            clients[0].tap_key(KEY_ENTER, args.timeout)
             clients[2].wait(lambda text:'(TEAM) Duke00: PRIVATE_TAB_TOKEN' in text,'Tab team-chat input',args.timeout)
             require('PRIVATE_TAB_TOKEN' not in clients[1].text(),'Tab team chat reached opponent')
-            time.sleep(.5)
+            time.sleep(CHAT_COOLDOWN_SECONDS)
             clients[0].command_text('say_team PRIVATE_TEAM_TOKEN')
             clients[2].wait(lambda text: '(TEAM) Duke00: PRIVATE_TEAM_TOKEN' in text, 'teammate chat', args.timeout)
-            time.sleep(0.5)
+            time.sleep(CHAT_COOLDOWN_SECONDS)
             require('PRIVATE_TEAM_TOKEN' not in clients[1].text(), 'opponent received private team chat')
             clients[0].command_text('say PUBLIC_TOKEN')
             for client in clients:
                 client.wait(lambda text: 'Duke00: PUBLIC_TOKEN' in text, 'public chat', args.timeout)
             server.command_text('say OPERATOR_TOKEN')
             clients[1].wait(lambda text: 'SERVER: OPERATOR_TOKEN' in text, 'dedicated announcement', args.timeout)
-            clients[0].key(68,True)  # Default F11 scoreboard binding.
-            clients[0].input_barrier()
-            time.sleep(0.5)
-            clients[0].key(69,True)  # F12 screenshot without opening the console.
-            clients[0].input_barrier()
-            time.sleep(0.15)
-            clients[0].key(69,False)
-            time.sleep(0.5)
-            clients[0].key(68,False)
+            clients[0].key(KEY_SCOREBOARD, True)
+            try:
+                clients[0].input_barrier(args.timeout)
+                clients[0].tap_key(KEY_SCREENSHOT, args.timeout)
+                clients[0].wait(lambda text: 'Saved screenshot to ' in text, 'scoreboard screenshot', args.timeout)
+            finally:
+                clients[0].key(KEY_SCOREBOARD, False)
             result['scoreboard_screenshots'] = [str(path) for path in clients[0].path.rglob('*.png')]
             require(result['scoreboard_screenshots'], 'scoreboard screenshot missing')
 
@@ -156,19 +173,15 @@ def main():
                 client.command_text('name ""\nvote yes')
                 state = vote_status(server)
                 require(state['eligible'] == '3' and state['yes'] == '1', 'late joiner changed electorate or cast a ballot')
-                clients[1].key(58,True)  # F1 through SDL, not a console shortcut.
-                clients[1].input_barrier()
-                time.sleep(0.15)
-                clients[1].key(58,False)
-                clients[1].input_barrier()
-                time.sleep(0.5)
-                state = vote_status(server)
-                require(state['yes'] == '2' and state['required'] == '2', 'F1 did not cast the eligible yes ballot')
+                previous_content = {game: game.text().count(CONTENT_READY_MARKER) for game in clients}
+                clients[1].tap_key(KEY_VOTE_YES, args.timeout)
+                state = wait_for_vote(server, args.timeout, active='1', yes='2', required='2')
                 result['fixed_electorate'] = state
                 require(int(server.status()['map_generation']) == generation, 'vote passed before the 30-second deadline')
                 vote_result(server,0,'Vote passed')
                 for game in (server,*clients):
-                    poll_status(game,lambda row: int(row['map_generation']) > generation and row['state']=='playing','voted restart',args.timeout)
+                    wait_for_map(game, lambda row: int(row['map_generation']) > generation and row['state'] == 'playing',
+                                 'voted restart', args.timeout, previous_content.get(game, 0))
                 clients[0].command_text('callvote next')
                 clients[0].wait(lambda text: 'Vote cooldown:' in text,'cooldown survives map restart',args.timeout)
 
@@ -188,6 +201,7 @@ def main():
                 result['shuffle'] = {'before':before,'after':after}
 
                 for caller,action,target in ((2,'map RNET2.MAP','RNET2.MAP'),(3,'next','RNET1.MAP')):
+                    previous_content = {game: game.text().count(CONTENT_READY_MARKER) for game in clients}
                     previous = server.text().count('Vote passed') + server.text().count('Vote failed')
                     vote_calls = server.text().count('called a vote:')
                     clients[caller].command_text('callvote '+action)
@@ -197,7 +211,8 @@ def main():
                             clients[index].command_text('vote yes')
                     vote_result(server,previous,'Vote passed')
                     for game in (server,*clients):
-                        poll_status(game,lambda row: row['map'].lstrip('/')==target and row['state']=='playing','voted '+action,args.timeout)
+                        wait_for_map(game, lambda row: row['map'].lstrip('/') == target and row['state'] == 'playing',
+                                     'voted ' + action, args.timeout, previous_content.get(game, 0))
                 result['map_and_next_votes'] = True
 
                 # With 4 frozen voters, one yes and one no must fail. Disconnecting

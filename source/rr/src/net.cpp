@@ -139,7 +139,9 @@ static void display_betascreen(void)
 
 void faketimerhandler(void)
 {
-    if (g_netServer==NULL && g_netClient==NULL)
+    // Let the authoritative pump dispatch received messages before another
+    // transport update can discard them on disconnect.
+    if (rnet::active() || (g_netServer == NULL && g_netClient == NULL))
         return;
 
     enet_host_service(g_netServer ? g_netServer : g_netClient, NULL, 0);

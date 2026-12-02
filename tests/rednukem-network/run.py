@@ -33,6 +33,9 @@ shared = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shared)
 Failure, require, records = shared.Failure, shared.require, shared.records
 
+KEY_CONSOLE = 53  # SDL_SCANCODE_GRAVE
+KEY_ENTER = 40  # SDL_SCANCODE_RETURN
+
 
 def build_driver(output):
     """Add ordinary SDL text events to the shared key/device auditing driver."""
@@ -142,6 +145,14 @@ class Game(shared.Game):
         require(rows, f'{self.name}: net_status produced no status')
         return rows[-1]
 
+    def tap_key(self, scan, timeout=10):
+        self.key(scan, True)
+        try:
+            self.input_barrier(timeout)
+        finally:
+            self.key(scan, False)
+        self.input_barrier(timeout)
+
     def command_text(self, commands, timeout=10):
         self.command_serial += 1
         marker = f'NETWORK_TEST_COMMAND_{self.command_serial}'
@@ -151,10 +162,12 @@ class Game(shared.Game):
             self.process.stdin.flush()
         else:
             (self.path / f'step-{self.command_serial}.cfg').write_text(script)
-            # Console text works in gameplay, menus and playback. Opening and
-            # closing within one event batch also leaves captures unobscured.
-            os.write(self.events, (f'53 1\n53 0\n-2 {self.command_serial}\n'
-                                   '40 1\n40 0\n53 1\n53 0\n').encode())
+            # Let the console capture input before sending text. Close it in
+            # the submit batch so commands that capture a frame hide the console.
+            self.tap_key(KEY_CONSOLE, timeout)
+            os.write(self.events, (f'-2 {self.command_serial}\n'
+                                   f'{KEY_ENTER} 1\n{KEY_ENTER} 0\n'
+                                   f'{KEY_CONSOLE} 1\n{KEY_CONSOLE} 0\n').encode())
         self.wait(lambda text: marker in text, marker, timeout)
         if not self.dedicated:
             self.input_barrier(timeout)
