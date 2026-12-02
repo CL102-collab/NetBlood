@@ -14,7 +14,7 @@ def main():
     parser.add_argument("sets", nargs="+")
     args = parser.parse_args()
     suffix = "source/sets" if args.kind == "source" else "i386/binary/sets"
-    base = f"https://cdn.NetBSD.org/pub/NetBSD/NetBSD-10.1/{suffix}"
+    base = f"https://archive.NetBSD.org/pub/NetBSD-archive/NetBSD-10.1/{suffix}"
     manifest = urllib.request.urlopen(base + "/SHA512", timeout=120).read().decode("ascii")
     entries = dict(re.findall(r"SHA512 \(([^)]+)\) = ([0-9a-fA-F]{128})", manifest))
     args.destination.mkdir(parents=True, exist_ok=True)
