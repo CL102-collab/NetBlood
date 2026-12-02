@@ -282,7 +282,7 @@ jobs:
           usesh: true
           copyback: true
           envs: NETBLOOD_REVISION NETBLOOD_SOURCE_URL SOURCE_DATE_EPOCH
-          prepare: /usr/sbin/pkg_add -u bash cmake gmake python311 pkgconf curl git-base xz
+          prepare: /usr/sbin/pkg_add -u bash cmake gmake python311 pkgconf curl git-base xz perl
           run: |
             export PATH=/usr/pkg/bin:/usr/pkg/sbin:$PATH
             # The VM receives the checkout with the host runner's ownership.
