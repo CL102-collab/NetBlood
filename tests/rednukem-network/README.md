@@ -2,8 +2,9 @@
 
 GitHub Actions runs `run.py` and `presence.py` against its Linux Rednukem
 build with the pinned Duke Nukem 3D 1.3D shareware GRP. Both checks must pass
-before packaging. The [CI guide](../../platform/ci/README.md#duke-nukem-3d-fixtures)
-shows how to fetch the same fixture and run the same checks locally.
+before packaging. The unit job also runs the standalone `*-test.sh` scripts in
+this directory. The [CI guide](../../platform/ci/README.md#duke-nukem-3d) shows
+how to fetch the shareware GRP and run the integration checks locally.
 
 `run.py` launches the real Rednukem executable in isolated directories. It runs
 a dedicated server without a display and with invalid SDL video/audio drivers;
@@ -21,9 +22,7 @@ password before ordinary clients join with the correct password. Six malformed
 external URI invocations must fail before game assets or SDL startup.
 
 The generated Build v7 maps and minimal CON are original test data. Supply Duke
-Nukem 3D art and palette assets; the official 1.3D shareware GRP is sufficient.
-This does not test the shareware game's original CON scripts. No game assets are
-downloaded or checked into the repository by this runner.
+Nukem 3D art and palette assets from the 1.3D shareware or 1.5 Atomic Edition GRP.
 
 ```sh
 SANITIZE=1 tests/rednukem-network/packet-demo-test.sh

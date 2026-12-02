@@ -30,6 +30,7 @@ CHECKOUT_REVISION = "${{ github.sha }}"
 PREPARED_VERSION = "${{ needs.prepare.outputs.version }}"
 READ_PERMISSIONS = {"contents": "read"}
 STANDALONE_JOB = "validate-standalone"
+REDNUKEM_SHAREWARE_SUITES = {"rednukem-network", "rednukem-discord-presence"}
 APPIMAGE_VERSION_COMMAND = 'APPIMAGE_VERSION="$(python3 platform/ci/package.py appimage-version)"'
 VALIDATE_VERSION_COMMAND = 'python3 platform/ci/package.py appimage-version --version "$RELEASE_VERSION"'
 VERIFY_PACKAGES_COMMAND = 'python3 platform/ci/package.py verify-release --directory dist --version "$APPIMAGE_VERSION"'
@@ -99,8 +100,8 @@ def check_workflows(build, publish):
     assert artifacts == TARGETS, f"wrong package set: {artifacts ^ TARGETS}"
     assert STANDALONE_JOB in ancestors("tests"), "integration tests bypass standalone validation"
     runner = load_runner()
-    expected = set(runner.ASSET_FREE_SUITES) - {"unit"}
-    assert set(jobs["tests"]["strategy"]["matrix"]["suite"]) == expected, "wrong asset-free integration test shards"
+    expected = (set(runner.ASSET_FREE_SUITES) - {"unit"}) | REDNUKEM_SHAREWARE_SUITES
+    assert set(jobs["tests"]["strategy"]["matrix"]["suite"]) == expected, "wrong CI test shards"
     for name in (STANDALONE_JOB, "tests"):
         assert not jobs[name].get("continue-on-error"), f"allowed test failure: {name}"
         for step in jobs[name]["steps"]:
@@ -209,11 +210,13 @@ class PipelineTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             check_workflows(broken, self.publish)
 
-    def test_missing_runtime_suite_is_rejected(self):
-        broken = copy.deepcopy(self.build)
-        broken["jobs"]["tests"]["strategy"]["matrix"]["suite"].pop()
-        with self.assertRaises(AssertionError):
-            check_workflows(broken, self.publish)
+    def test_missing_test_shard_is_rejected(self):
+        for suite in sorted({"windows-runtime"} | REDNUKEM_SHAREWARE_SUITES):
+            with self.subTest(suite=suite):
+                broken = copy.deepcopy(self.build)
+                broken["jobs"]["tests"]["strategy"]["matrix"]["suite"].remove(suite)
+                with self.assertRaises(AssertionError):
+                    check_workflows(broken, self.publish)
 
     def test_windows_runner_is_rejected(self):
         broken = copy.deepcopy(self.build)

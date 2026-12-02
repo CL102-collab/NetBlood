@@ -21,8 +21,8 @@ from the repository root and review the generated changes together. Use
 ## Required CI checks
 
 The first job builds NBlood and Rednukem with GCC 13 and LTO. It then runs
-standalone network regressions with ASan/UBSan, URI registration checks, and
-pipeline integrity tests. After that job succeeds, CI runs three shards.
+standalone regressions for both games with ASan/UBSan, URI registration checks,
+and pipeline integrity tests. After that job succeeds, CI runs five shards.
 
 - Reproducible shader compilation against the checked-in SPIR-V.
 - Windows URI registration and Discord named-pipe tests, cross-compiled and run
@@ -30,15 +30,18 @@ pipeline integrity tests. After that job succeeds, CI runs three shards.
   explicit registry-class mirror.
 - Vulkan and OpenGL backend checks, including validation layers and shadow mesh
   generation.
+- Rednukem multiplayer and Discord Rich Presence, each in its own shard using
+  a checksum-verified Duke Nukem 3D 1.3D shareware `DUKE3D.GRP`.
 
-These checks use repository fixtures and build tools. CI runs without acquiring
-original Blood or Duke Nukem 3D game files. Every packaging job depends on the
-standalone checks and all three shards. CI retains test logs and JSON reports
-for 14 days, including on failure.
+The standalone, shader, Windows runtime, and backend checks use repository
+fixtures and build tools. Every packaging job depends on the standalone checks
+and all five shards. CI retains test logs and JSON reports for 14 days, including
+on failure.
 
 Use the same commands to run the CI checks locally. The composite action at
 `.github/actions/validation-environment/action.yml` lists the Linux dependencies.
 The Windows runtime shard also needs MinGW and Wine from the Build workflow.
+See [Duke Nukem 3D](#duke-nukem-3d) for the Rednukem integration commands.
 
 ```sh
 SANITIZE=1 python3 platform/ci/validate.py --suite unit --output /tmp/netblood-unit-results
@@ -50,7 +53,7 @@ bash platform/ci/validate-shaders.sh /tmp/netblood-shader-tools \
 
 ## Local checks with game data
 
-The game-level integration suites run locally with a built executable and
+You can run the game-level integration suites locally with a built executable and
 the corresponding game data directory. They cover rendered output and
 renderer switching, save previews, live multiplayer and content transfer,
 and Discord invitations. `platform/ci/validate.py --help` lists all suites.
@@ -89,11 +92,11 @@ python3 platform/ci/fetch-test-assets.py \
 
 ### Duke Nukem 3D
 
-Point `--data-dir` to a directory containing your `DUKE3D.GRP`. The multiplayer
-suite starts a real dedicated server and graphical clients. It covers late
-joins, movement, map changes, and packet demo replay. The Rich Presence suite
-uses a local Discord IPC stand-in to check default presence, cold and running
-invitation joins, and password retry.
+Point `--data-dir` to a directory containing `DUKE3D.GRP` from the 1.3D shareware
+or 1.5 Atomic Edition release. The multiplayer suite starts a real dedicated
+server and graphical clients. It covers late joins, movement, map changes, and
+packet demo replay. The Rich Presence suite uses a local Discord IPC stand-in to
+check default presence, cold and running invitation joins, and password retry.
 
 ```sh
 make -j2 rednukem
@@ -103,10 +106,10 @@ python3 platform/ci/validate.py --suite rednukem-discord-presence --binary ./red
   --data-dir /path/to/duke3d --output /tmp/rednukem-discord-results
 ```
 
-The optional local helper `fetch-duke-test-assets.py` verifies the original Duke
-Nukem 3D 1.3D shareware ZIP and extracts its checksum-pinned `DUKE3D.GRP`.
-Use the resulting directory as `--data-dir`. `NETBLOOD_TEST_DUKE_URL` can select
-a byte-identical mirror. The tests supply generated maps and CON scripts.
+CI uses `fetch-duke-test-assets.py` to verify the Duke Nukem 3D 1.3D shareware ZIP
+and extract its checksum-pinned `DUKE3D.GRP`. You can use the same helper locally
+and pass the resulting directory as `--data-dir`. `NETBLOOD_TEST_DUKE_URL` can
+select a byte-identical mirror. The tests supply generated maps and CON scripts.
 [Rednukem integration test guide](../../tests/rednukem-network/README.md)
 
 ```sh

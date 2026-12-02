@@ -38,6 +38,13 @@ jobs:
         env:
           SANITIZE: '1'
         run: python3 platform/ci/validate.py --suite unit --output test-results/unit
+      - name: Save Rednukem for integration tests
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: validation-rednukem
+          path: rednukem
+          if-no-files-found: error
+          retention-days: 7
       - name: Save test reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -62,6 +69,8 @@ jobs:
           - shaders
           - windows-runtime
           - backend
+          - rednukem-network
+          - rednukem-discord-presence
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: $/.github/actions/validation-environment
@@ -70,6 +79,18 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends \
             g++-mingw-w64-x86-64-posix wine wine64
+      - name: Download the Rednukem validation executable
+        if: startsWith(matrix.suite, 'rednukem-')
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: validation-rednukem
+      - name: Fetch and verify Duke Nukem 3D 1.3D shareware
+        if: startsWith(matrix.suite, 'rednukem-')
+        env:
+          NETBLOOD_TEST_DUKE_URL: ${{ vars.NETBLOOD_TEST_DUKE_URL }}
+        run: |
+          python3 platform/ci/fetch-duke-test-assets.py \
+            --output-dir "$RUNNER_TEMP/duke13" --cache-dir "$RUNNER_TEMP/duke-downloads"
       - name: Run regression suite
         env:
           TEST_SUITE: ${{ matrix.suite }}
@@ -77,6 +98,10 @@ jobs:
           if [ "$TEST_SUITE" = shaders ]; then
             bash platform/ci/validate-shaders.sh "$RUNNER_TEMP/shader-tools" \
               --output "test-results/$TEST_SUITE"
+          elif [[ "$TEST_SUITE" == rednukem-* ]]; then
+            chmod +x ./rednukem
+            python3 platform/ci/validate.py --suite "$TEST_SUITE" --binary ./rednukem \
+              --data-dir "$RUNNER_TEMP/duke13" --output "test-results/$TEST_SUITE"
           else
             python3 platform/ci/validate.py --suite "$TEST_SUITE" --output "test-results/$TEST_SUITE"
           fi

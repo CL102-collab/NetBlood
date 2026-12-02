@@ -90,11 +90,12 @@ def commands(args):
     if args.suite == "unit":
         # protocol-test.sh already runs these three scripts. Keep automatic
         # discovery so adding another standalone regression test adds it to CI.
-        nested = {"compatibility-test.sh", "uri-test.sh", "chat-test.sh"}
+        nested = {ROOT / "tests/network" / name
+                  for name in ("compatibility-test.sh", "uri-test.sh", "chat-test.sh")}
         standalone = [[str(path)]
-                      for directory in ("tests/network", "tests/security")
+                      for directory in ("tests/network", "tests/rednukem-network", "tests/security")
                       for path in sorted((ROOT / directory).glob("*-test.sh"))
-                      if path.name not in nested]
+                      if path not in nested]
         return [[python, str(ROOT / "platform/ci/test_pipeline.py")],
                 [python, str(ROOT / "platform/ci/test_windows_verify.py")],
                 ["sh", str(ROOT / "platform/ci/enet-ipv4-test.sh")]] + standalone + [
