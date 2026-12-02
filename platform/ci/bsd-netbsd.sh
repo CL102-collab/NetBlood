@@ -75,6 +75,7 @@ cmake_args=(-DCMAKE_TOOLCHAIN_FILE="$work/netbsd-i386.cmake" -DCMAKE_BUILD_TYPE=
     -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib)
 # Build external multimedia code at the same CPU floor. Disabling SIMD here
 # also prevents optional routines from silently inheriting the builder's SSE2.
+# SDL's GL and GLX probes run outside its X11 checks and need the X11 headers.
 cmake -S "$work/deps-src/SDL2" -B "$work/sdl" "${cmake_args[@]}" \
     -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST=OFF -DSDL_TESTS=OFF \
     -DSDL_ASSEMBLY=OFF -DSDL_SSEMATH=OFF -DSDL_SSE=OFF -DSDL_SSE2=OFF -DSDL_SSE3=OFF \
@@ -82,11 +83,16 @@ cmake -S "$work/deps-src/SDL2" -B "$work/sdl" "${cmake_args[@]}" \
     -DSDL_ALSA=OFF -DSDL_PULSEAUDIO=OFF -DSDL_PIPEWIRE=OFF -DSDL_JACK=OFF \
     -DSDL_SNDIO=OFF -DSDL_LIBSAMPLERATE=OFF -DSDL_HIDAPI=OFF \
     -DSDL_X11=ON -DSDL_X11_SHARED=ON -DSDL_OPENGL=ON \
-    -DCMAKE_PREFIX_PATH="$sysroot/usr/X11R7"
+    -DCMAKE_PREFIX_PATH="$sysroot/usr/X11R7" \
+    -DCMAKE_REQUIRED_INCLUDES="$sysroot/usr/X11R7/include"
 cmake --build "$work/sdl" --parallel "$jobs"
 cmake --install "$work/sdl"
-grep -q '^#define SDL_VIDEO_DRIVER_X11 1' "$prefix/include/SDL2/SDL_config.h"
-grep -q '^#define SDL_VIDEO_OPENGL_GLX 1' "$prefix/include/SDL2/SDL_config.h"
+sdl_config=$prefix/include/SDL2/SDL_config.h
+if ! grep -q '^#define SDL_VIDEO_DRIVER_X11 1' "$sdl_config" ||
+   ! grep -q '^#define SDL_VIDEO_OPENGL_GLX 1' "$sdl_config"; then
+    echo 'SDL2 must include X11 and GLX support for NetBSD packaging.' >&2
+    exit 1
+fi
 cmake -S "$work/deps-src/FLAC" -B "$work/flac" "${cmake_args[@]}" \
     -DBUILD_SHARED_LIBS=OFF -DBUILD_CXXLIBS=OFF -DBUILD_PROGRAMS=OFF \
     -DBUILD_EXAMPLES=OFF -DBUILD_TESTING=OFF -DBUILD_DOCS=OFF \
