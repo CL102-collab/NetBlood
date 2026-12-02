@@ -11,6 +11,9 @@ case "$game" in
     *) echo "Unknown package game: $game" >&2; exit 2 ;;
 esac
 
+# QEMU's binfmt rules do not match the AppImage signature in the ELF header.
+# Invoke the emulator directly for ARM AppImages inside emulated containers.
+appimage_runner=()
 case "$image_arch" in
     x86_64)
         tool_arch=x86_64
@@ -32,6 +35,7 @@ case "$image_arch" in
         tool_arch=armhf
         deploy_arch=armhf
         multiarch=arm-linux-gnueabihf
+        appimage_runner=(qemu-arm)
         deploy_sha=e359161979fa4bee50b92ce7102fb510299caebf34f711d983fba7a8f4bb1c2e
         appimagetool_sha=42b61cba5495d8aaf418a5c9a015a49b85ad92efabcbd3c341f1540440e4e23d
         runtime_sha=e9060d37577b8a29914ec12d8740add24e19ff29012fb1fa0f60daf62db0688d
@@ -40,6 +44,7 @@ case "$image_arch" in
         tool_arch=aarch64
         deploy_arch=aarch64
         multiarch=aarch64-linux-gnu
+        appimage_runner=(qemu-aarch64)
         deploy_sha=620095110d693282b8ebeb244a95b5e911cf8f65f76c88b4b47d16ae6346fcff
         appimagetool_sha=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
         runtime_sha=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
@@ -114,7 +119,7 @@ library_path() {
 # GTK is dlopened by the startup window, so it is not in the executable's DT_NEEDED.
 gtk=$(library_path libgtk-x11-2.0.so.0)
 [[ -n "$gtk" ]] || { echo 'GTK 2 runtime was not found.' >&2; exit 1; }
-"$work/linuxdeploy" --appimage-extract-and-run --appdir "$appdir" \
+"${appimage_runner[@]}" "$work/linuxdeploy" --appimage-extract-and-run --appdir "$appdir" \
     --executable "$appdir/usr/bin/$executable" --library "$gtk" \
     --exclude-library 'libvulkan.so*' \
     --desktop-file "$appdir/usr/share/applications/$game.desktop" \
@@ -154,7 +159,7 @@ while IFS= read -r -d '' library; do
 done < <(find "$appdir/usr/lib" -type f -print0)
 
 artifact="$output/$artifact_name"
-ARCH="$tool_arch" "$work/appimagetool" --appimage-extract-and-run --no-appstream \
+ARCH="$tool_arch" "${appimage_runner[@]}" "$work/appimagetool" --appimage-extract-and-run --no-appstream \
     --runtime-file "$work/runtime" "$appdir" "$artifact"
 chmod +x "$artifact"
 smoke_check() {
@@ -168,7 +173,7 @@ smoke_check() {
         exit 1
     fi
 }
-smoke_check "$work/help.txt" "$artifact" --appimage-extract-and-run
+smoke_check "$work/help.txt" "${appimage_runner[@]}" "$artifact" --appimage-extract-and-run
 if [[ "$image_arch" == i686-nosse2 ]]; then
     python3 - "$repository" "$artifact" <<'PY'
 from pathlib import Path
