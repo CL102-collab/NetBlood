@@ -96,7 +96,7 @@ fi
 cmake -S "$work/deps-src/FLAC" -B "$work/flac" "${cmake_args[@]}" \
     -DBUILD_SHARED_LIBS=OFF -DBUILD_CXXLIBS=OFF -DBUILD_PROGRAMS=OFF \
     -DBUILD_EXAMPLES=OFF -DBUILD_TESTING=OFF -DBUILD_DOCS=OFF \
-    -DWITH_OGG=OFF -DWITH_ASM=OFF -DWITH_AVX=OFF
+    -DINSTALL_MANPAGES=OFF -DWITH_OGG=OFF -DWITH_ASM=OFF -DWITH_AVX=OFF
 cmake --build "$work/flac" --parallel "$jobs"
 cmake --install "$work/flac"
 mkdir -p "$work/vpx"
