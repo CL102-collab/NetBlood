@@ -41,7 +41,8 @@ XP_FORBIDDEN_APIS = set("AcquireSRWLockExclusive AcquireSRWLockShared AddDllDire
                        "SetThreadDescription SetWaitableTimerEx WSAPoll "
                        "SetThreadErrorMode SleepConditionVariableCS SleepConditionVariableSRW "
                        "TryAcquireSRWLockExclusive TryAcquireSRWLockShared WakeAllConditionVariable "
-                       "WakeByAddressAll WakeByAddressSingle WakeConditionVariable WaitOnAddress".split())
+                       "WakeByAddressAll WakeByAddressSingle WakeConditionVariable WaitOnAddress "
+                       "strncat_s strncpy_s".split())
 # XMM instructions introduced by the original SSE (Pentium III) are allowed.
 SSE1 = set("addps addss andnps andps cmpps cmpss comiss cvtpi2ps cvtps2pi cvtsi2ss cvtss2si "
            "cvttps2pi cvttss2si divps divss ldmxcsr maxps maxss minps minss movaps movhps movlhps "

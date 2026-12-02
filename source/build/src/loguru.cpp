@@ -789,17 +789,10 @@ namespace loguru
 			}
 		}
 
-	#ifdef _WIN32
-		strncat_s(buff, buff_size - strlen(buff) - 1, s_argv0_filename.c_str(), buff_size - strlen(buff) - 1);
-		strncat_s(buff, buff_size - strlen(buff) - 1, "/",                      buff_size - strlen(buff) - 1);
-		write_date_time(buff + strlen(buff),    buff_size - strlen(buff));
-		strncat_s(buff, buff_size - strlen(buff) - 1, ".log",                   buff_size - strlen(buff) - 1);
-	#else
 		strncat(buff, s_argv0_filename.c_str(), buff_size - strlen(buff) - 1);
 		strncat(buff, "/", buff_size - strlen(buff) - 1);
 		write_date_time(buff + strlen(buff), buff_size - strlen(buff));
 		strncat(buff, ".log", buff_size - strlen(buff) - 1);
-	#endif
 	}
 
 	bool create_directories(const char* file_path_const)
@@ -1121,7 +1114,7 @@ namespace loguru
 			#endif
 		#elif LOGURU_WINTHREADS
 			// Store thread name in a thread-local storage:
-			strncpy_s(thread_name_buffer(), LOGURU_THREADNAME_WIDTH + 1, name, _TRUNCATE);
+			Bstrncpyz(thread_name_buffer(), name, LOGURU_THREADNAME_WIDTH + 1);
 		#else // LOGURU_PTHREADS
 			// TODO: on these weird platforms we should also store the thread name
 			// in a generic thread-local storage.
@@ -1985,11 +1978,7 @@ namespace loguru
 		char* with_newline = reinterpret_cast<char*>(LOGURU_MALLOC(buffer_size));
 		CHECK_F(with_newline != nullptr, "Failed to allocate memory for error context.");
 		with_newline[0] = '\n';
-	#ifdef _WIN32
-		strncpy_s(with_newline + 1, buffer_size, parent_ec.c_str(), buffer_size - 2);
-	#else
-		strcpy(with_newline + 1, parent_ec.c_str());
-	#endif
+		memcpy(with_newline + 1, parent_ec.c_str(), buffer_size - 1);
 		return Text(with_newline);
 	}
 
