@@ -120,6 +120,9 @@ gmake -j"$jobs" "$work/nblood.bin" "$work/rednukem.bin" PLATFORM=BSD ARCH=i386 C
 package_game() {
     local game=$1 binary=$2 name=$3 game_data=$4
     local stage=$work/$game archive=$repo/dist/$game-netbsd-i386-nosse2.tar.xz
+    local search_path_separator=' '
+    # NetBlood treats a separate argument starting with / as another option.
+    if [[ $game == netblood ]]; then search_path_separator='='; fi
     "${cross}readelf" -h "$work/$binary.bin" | tee "$work/$game-binary-format.txt"
     grep -q 'Class:.*ELF32' "$work/$game-binary-format.txt"
     grep -q 'Machine:.*Intel 80386' "$work/$game-binary-format.txt"
@@ -140,7 +143,7 @@ appdir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 LD_LIBRARY_PATH="$appdir/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}:/usr/X11R7/lib"
 export LD_LIBRARY_PATH
 EOF
-        printf 'exec "$appdir/%s.bin" -j "$appdir" "$@"\n' "$binary"
+        printf 'exec "$appdir/%s.bin" -j%s"$appdir" "$@"\n' "$binary" "$search_path_separator"
     } > "$stage/$binary"
     chmod 755 "$stage/$binary"
     "$python" platform/ci/bsd-nosse2.py --binary "$stage/$binary.bin" \
@@ -153,7 +156,7 @@ This package offers software rendering and Polymost OpenGL. Vulkan is disabled
 for this legacy CPU target. OpenGL driver support depends on the installed GPU.
 
 Extract this directory anywhere, then run the game with your own $game_data files.
-  ./$binary -j /path/to/game-data
+  ./$binary -j${search_path_separator}/path/to/game-data
 Use the $binary launcher so the included SDL2 library is found.
 EOF
     # The amd64 GENERIC kernel runs the i386 executable with the release i386 loader.
