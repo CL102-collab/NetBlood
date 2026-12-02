@@ -208,6 +208,9 @@ def main():
     if xp:
         # Relink existing builds when the XP pthread archive is installed or rebuilt.
         make_options += [f"{game_variable}_miscdeps={pthread_archive}"]
+        linker_script = Path(__file__).with_name("windows-xp.ld")
+        make_options += [f"LDFLAGS=-Wl,-T,{linker_script}",
+                         f"--eval={executable}: private .EXTRA_PREREQS := {linker_script}"]
         # Retain symbols for the CPU audit, which identifies libstdc++'s
         # CPUID-dispatched entropy routines. Strip only after verification.
         make_options += ["STRIP="]
