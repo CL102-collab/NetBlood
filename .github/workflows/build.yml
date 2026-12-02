@@ -202,6 +202,30 @@ jobs:
             --build-arg "NETBLOOD_SOURCE_URL=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --build-arg "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" \
             --build-arg BUILD_JOBS=2 --target artifact --output type=local,dest=dist .
+      - name: Test AppImage GTK module loading on Ubuntu 24.04
+        if: matrix.target.arch == 'x86_64'
+        env:
+          PACKAGE_GAME: ${{ matrix.game }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgail-common
+          log="$RUNNER_TEMP/appimage-gtk.log"
+          # Resolve module symbols eagerly without opening a help dialog.
+          if ! timeout 90 env -u DISPLAY -u WAYLAND_DISPLAY \
+            SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy LD_BIND_NOW=1 LD_DEBUG=libs \
+            GTK_MODULES=gail:atk-bridge:canberra-gtk-module \
+            GTK_PATH=/usr/lib/x86_64-linux-gnu/gtk-2.0 \
+            dist/"$PACKAGE_GAME"-*-x86_64.AppImage --appimage-extract-and-run '-?' > "$log" 2>&1; then
+            tail -n 100 "$log"
+            echo 'AppImage failed the Ubuntu 24.04 GTK startup check.' >&2
+            exit 1
+          fi
+          for module in gail atk-bridge canberra-gtk-module; do
+            if ! grep -Eq "calling init: .*/usr/lib/gtk-2\.0/modules/lib$module\.so$" "$log"; then
+              echo "The AppImage did not load its bundled GTK module $module." >&2
+              exit 1
+            fi
+          done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: package-${{ matrix.game }}-linux-${{ matrix.target.arch }}-appimage

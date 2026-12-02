@@ -10,7 +10,8 @@ RUN --mount=type=secret,id=proxy_ca,mode=0444 \
     fi && apt-get update && apt-get install -y --no-install-recommends \
     build-essential ca-certificates curl file git nasm patchelf \
     pkg-config python3 python3-pil qemu-user \
-    libasound2-dev libflac-dev libgtk2.0-dev libsdl2-dev libvpx-dev \
+    libasound2-dev libatk-adaptor libcanberra-gtk-module libflac-dev \
+    libgail-common libgtk2.0-dev libsdl2-dev libvpx-dev \
     libvulkan-dev libgl1 && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/99build-ca
 WORKDIR /src
 COPY Common.mak GNUmakefile README.md AUTHORS.md nblood.pk3 dn64widescreen.pk3 ./

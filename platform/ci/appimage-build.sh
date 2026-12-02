@@ -112,6 +112,9 @@ EOF
 appdir=${APPDIR:-$(cd -- "$(dirname -- "$0")" && pwd)}
 export APPDIR="$appdir"
 export XDG_DATA_DIRS="$appdir/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+# Keep GTK 2 module discovery in sync with the bundled GTK and GLib.
+export GTK_EXE_PREFIX="$appdir/usr"
+export GTK_PATH="$appdir/usr/lib/gtk-2.0"
 libraries="$appdir/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 program="$appdir/usr/bin/$game"
 
@@ -139,12 +142,24 @@ library_path() {
 # GTK is dlopened by the startup window, so it is not in the executable's DT_NEEDED.
 gtk=$(library_path libgtk-x11-2.0.so.0)
 [[ -n "$gtk" ]] || { echo 'GTK 2 runtime was not found.' >&2; exit 1; }
+modules=(libgail.so libatk-bridge.so libcanberra-gtk-module.so)
+system_modules="$(dirname "$gtk")/gtk-2.0/modules"
+gtk_libraries=(--library "$gtk")
+for module in "${modules[@]}"; do
+    gtk_libraries+=(--library "$system_modules/$module")
+done
 "${appimage_runner[@]}" "$work/linuxdeploy" --appimage-extract-and-run --appdir "$appdir" \
-    --executable "$appdir/usr/bin/$executable" --library "$gtk" \
+    --executable "$appdir/usr/bin/$executable" "${gtk_libraries[@]}" \
     --exclude-library 'libvulkan.so*' \
     --desktop-file "$appdir/usr/share/applications/$game.desktop" \
     --icon-file "$appdir/usr/share/icons/hicolor/48x48/apps/$game.png" \
     --custom-apprun "$work/AppRun"
+# linuxdeploy collects the modules' dependencies but places the modules in usr/lib.
+gtk_modules="$appdir/usr/lib/gtk-2.0/modules"
+mkdir -p "$gtk_modules"
+for module in "${modules[@]}"; do
+    mv "$appdir/usr/lib/$module" "$gtk_modules/"
+done
 
 # linuxdeploy expects the distribution to provide its excluded libraries.
 # Package the remaining startup and GTK dependencies in a private directory
@@ -152,7 +167,7 @@ gtk=$(library_path libgtk-x11-2.0.so.0)
 compat="$appdir/usr/lib/compat"
 mkdir -p "$compat"
 dependencies=$(LC_ALL=C LD_LIBRARY_PATH="$appdir/usr/lib" ldd \
-    "$appdir/usr/bin/$executable" "$appdir/usr/lib/$(basename "$gtk")")
+    "$appdir/usr/bin/$executable" "$appdir/usr/lib/$(basename "$gtk")" "$gtk_modules/"*.so)
 if grep -Fq '=> not found' <<< "$dependencies"; then
     printf '%s\n' "$dependencies" >&2
     echo 'Could not resolve the AppImage compatibility libraries.' >&2
