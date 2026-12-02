@@ -136,7 +136,8 @@ package_game() {
         cat <<'EOF'
 #!/bin/sh
 appdir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-LD_LIBRARY_PATH="$appdir/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# SDL loads X11 and GLX from outside the default library search path.
+LD_LIBRARY_PATH="$appdir/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}:/usr/X11R7/lib"
 export LD_LIBRARY_PATH
 EOF
         printf 'exec "$appdir/%s.bin" -j "$appdir" "$@"\n' "$binary"
