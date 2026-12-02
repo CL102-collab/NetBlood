@@ -7,6 +7,7 @@ repo=$PWD
     echo 'Requires the FreeBSD amd64 VM.' >&2; exit 1;
 }
 work=${NETBLOOD_BUILD_ROOT:-$repo/.ci-build/freebsd}
+stage_root=$work/stage
 mkdir -p "$work" "$repo/dist"
 gmake -j"${BUILD_JOBS:-2}" "$work/nblood" "$work/rednukem" \
     PLATFORM=BSD ARCH=x86_64 CC=clang CXX=clang++ NOASM=1 \
@@ -18,7 +19,7 @@ gmake -j"${BUILD_JOBS:-2}" "$work/nblood" "$work/rednukem" \
 
 package_game() {
     local game=$1 binary=$2 name=$3 game_data=$4
-    local stage=$work/$game archive=$repo/dist/$game-freebsd-amd64.tar.xz
+    local stage=$stage_root/$game archive=$repo/dist/$game-freebsd-amd64.tar.xz
     file "$work/$binary" | tee "$work/$game-binary-format.txt"
     grep -q 'ELF 64-bit.*x86-64' "$work/$game-binary-format.txt"
     "$work/$binary" -dedicated '-?' > "$work/$game-smoke.log" 2>&1
@@ -38,7 +39,7 @@ Install the Vulkan/OpenGL driver appropriate to your GPU separately.
 Extract this directory anywhere, then run the game with your own $game_data files.
   ./$binary -j /path/to/game-data
 EOF
-    tar -cJf "$archive" -C "$work" "$game"
+    tar -cJf "$archive" -C "$stage_root" "$game"
     sha256 "$archive"
 }
 package_game netblood nblood NetBlood "Blood 1.21"
