@@ -21,7 +21,7 @@ def main():
     parser.add_argument("--timeout", type=float, default=600,
                         help="maximum run time in seconds (default: 600)")
     parser.add_argument("--require-all", action="store_true",
-                        help="require all 144 demos to pass, with no compiler exclusions (CI gate)")
+                        help="require all 144 demos to pass with zero skips")
     parser.add_argument("--output-dir", type=Path,
                         help="parent directory for a fresh run directory (default: system temp)")
     args = parser.parse_args()

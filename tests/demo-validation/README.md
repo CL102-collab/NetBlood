@@ -5,9 +5,10 @@ recordings and expected results come from NotBlood commit
 `4aa93cb12194a8864ff467a139cc2ca38595a1ff`; see [SOURCE.md](SOURCE.md) for fixture
 provenance. The baseline values are unchanged.
 
-## Run the suite
+## Run the suite locally
 
-Build NBlood using the repository's normal Linux dependencies, then run:
+The 144-demo playback suite is a local check. Build NBlood using the repository's
+normal Linux dependencies and run it with your own Blood 1.21 data.
 
 ```sh
 make -j4 blood
@@ -20,17 +21,19 @@ cloud environment, first source `/workspace/netblood-env/activate.sh` and use
 `--data-dir /workspace/netblood-game-data/blood121`.
 
 The runner uses SDL's dummy video/audio drivers and an isolated 640x480
-software-rendering configuration. Each invocation creates a fresh temporary
-directory containing `console.log`, `nblood.log`, and `result.json`; its path
-is printed at startup. It does not read or overwrite your normal game settings.
+software-rendering configuration. Headless playback disables frame limiting so
+a missing display refresh rate cannot stall the event loop. Each invocation
+prints the path to a fresh temporary directory containing `console.log`,
+`nblood.log`, and `result.json`. Your normal game settings stay outside that
+directory.
 It requires a zero exit status, the final success message, and distinct
 per-demo pass records matching the summary. A timeout or incomplete run fails.
 Use `--timeout SECONDS`, `--binary PATH`, or `--output-dir DIRECTORY` to change
 those defaults. `--archive PATH` selects an alternate validation fixture archive.
-CI additionally passes `--require-all`: every recording from `TEST000.DEM`
+Add `--require-all` for strict validation. Every recording from `TEST000.DEM`
 through `TEST143.DEM` must have a distinct pass record, and the summary must
 report exactly 144 passes and zero skips. Use GCC 14 or earlier with LTO enabled
-for that strict gate. A compiler exclusion fails CI instead of reducing coverage.
+to run this mode without compiler exclusions.
 
 To invoke the built-in mode directly from the checkout, with a usable display:
 
@@ -69,5 +72,4 @@ entries. New regressions should be investigated without changing baselines or
 adding exclusions merely to make the run pass.
 
 These checks cover deterministic game behavior. They do not compare rendered
-images, measure performance, or validate physical audio/video devices. CI
-needs separately supplied Blood 1.21 assets before it can run this suite.
+images, measure performance, or validate physical audio/video devices.

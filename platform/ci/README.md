@@ -11,107 +11,112 @@ Actions is the maintained validation and packaging pipeline.
 
 GitHub Actions uses `.github/workflows/actions.lock` to lock third-party
 actions and their nested action dependencies. Build verifies the lockfile
-before fetching game fixtures or compiling. Dependabot updates the lockfile
-when it bumps an action in a locked workflow.
+before compiling. Dependabot updates the lockfile when it bumps an action in a
+locked workflow.
 
 After adding or changing a workflow action, run `gh actions-lock --no-narrow`
 from the repository root and review the generated changes together. Use
 `gh actions-lock --verify` to check the lockfile without writing changes.
 
-## Mandatory test gate
+## Required CI checks
 
-The first job builds NBlood and Rednukem with GCC 13 and LTO, then runs the complete legacy
-Blood 1.21 demo corpus. It requires the identities of all **144** checked-in demos,
-144 passes, and **zero skips**. A crash, timeout, missing asset, duplicate result,
-desync, or compiler exclusion fails the job. It then runs the standalone network
-regressions with ASan/UBSan, URI registration checks, and pipeline integrity tests.
-Headless demo validation disables frame limiting so a missing display refresh
-rate cannot stall the event loop; simulation and checksum checks are unchanged.
+The first job builds NBlood and Rednukem with GCC 13 and LTO. It then runs
+standalone network regressions with ASan/UBSan, URI registration checks, and
+pipeline integrity tests. After that job succeeds, CI runs three shards.
 
-Only after that succeeds do the integration shards run:
-
-- Network transport, prediction, content verification and map downloads, version
-  negotiation, names and passwords, server rules, votes, teams, chat, lives,
-  cinematics, scoreboard, intermission, URI/Discord joins, and STUN.
-- Rednukem multiplayer with a real Duke Nukem 3D server and two graphical
-  clients, including hot-join, input, map changes, and packet demo replay.
-- Duke Nukem 3D Rich Presence, cold and running invitation joins, and password
-  retry using a local Discord IPC stand-in. This check uses no Discord accounts.
-- Vulkan backend and validation-layer checks, Polymost/Vulkan comparisons,
-  rendering fixtures and room-over-room maps, renderer switching and lifecycle,
-  operation without OpenGL, ambient occlusion, and save previews.
 - Reproducible shader compilation against the checked-in SPIR-V.
 - Windows URI registration and Discord named-pipe tests, cross-compiled and run
-  under Wine on Linux in a disposable prefix. Wine's explicit registry-class
-  mirror checks dispatch, not native Windows' per-user association lookup.
+  under Wine on Linux in a disposable prefix. Wine checks dispatch through an
+  explicit registry-class mirror.
+- Vulkan and OpenGL backend checks, including validation layers and shadow mesh
+  generation.
 
-Polymer is not exercised. Every packaging job depends on **all** the regression
-shards. There are no allow-failure or missing-data skip paths. Test logs and JSON
-reports are retained for 14 days, including on failure. Integration tests use
-the exact executables uploaded by the first job.
+These checks use repository fixtures and build tools. CI runs without acquiring
+original Blood or Duke Nukem 3D game files. Every packaging job depends on the
+standalone checks and all three shards. CI retains test logs and JSON reports
+for 14 days, including on failure.
 
-`platform/ci/validate.py --help` lists individual shards. For example:
-
-```sh
-python3 platform/ci/validate.py --suite demos --binary ./nblood \
-  --data-dir /path/to/blood121 --output /tmp/netblood-demo-results
-python3 platform/ci/validate.py --suite unit --output /tmp/netblood-unit-results
-python3 platform/ci/validate.py --suite render-ror --binary ./nblood \
-  --data-dir /path/to/blood121 --output /tmp/netblood-ror-results
-```
-
-Output directories must be new. Graphical shards create their own Xvfb display
-and use Mesa lavapipe, avoiding a dependency on the runner's physical GPU. Install
-the packages listed in `.github/actions/validation-environment/action.yml` to run
-them locally. The shader compiler is separately pinned:
+Use the same commands to run the CI checks locally. The composite action at
+`.github/actions/validation-environment/action.yml` lists the Linux dependencies.
+The Windows runtime shard also needs MinGW and Wine from the Build workflow.
 
 ```sh
+SANITIZE=1 python3 platform/ci/validate.py --suite unit --output /tmp/netblood-unit-results
+python3 platform/ci/validate.py --suite backend --output /tmp/netblood-backend-results
+python3 platform/ci/validate.py --suite windows-runtime --output /tmp/netblood-windows-results
 bash platform/ci/validate-shaders.sh /tmp/netblood-shader-tools \
   --output /tmp/netblood-shader-results
 ```
 
-### Game data
+## Local checks with game data
 
-`fetch-test-assets.py` retrieves the same Blood 1.21 disc used for the development
-environment from Internet Archive. It verifies the full disc SHA256, builds a
-checksum-pinned extractor, and verifies all 50 extracted test assets against the
-checked-in manifest. The demo fixture archive itself remains under
-`tests/demo-validation/` and is exercised in full by the demo runner.
+The game-level integration suites run locally with a built executable and
+the corresponding game data directory. They cover rendered output and
+renderer switching, save previews, live multiplayer and content transfer,
+and Discord invitations. `platform/ci/validate.py --help` lists all suites.
+Choose a new `--output` directory for each run. Graphical shards create their
+own Xvfb display and default to Mesa lavapipe for Vulkan.
+
+### Blood 1.21
+
+Point `--data-dir` to a directory containing your Blood 1.21 game files. For
+strict playback of the 144 DOS regression demos, build NBlood with GCC 14 or
+earlier and LTO, then pass `--require-all`. Strict validation requires every
+recording to pass with zero skips.
+[Demo validation guide](../../tests/demo-validation/README.md)
+
+```sh
+make -j2 nblood CC=gcc-13 CXX=g++-13 LTO=2
+python3 tests/demo-validation/run.py --binary ./nblood \
+  --data-dir /path/to/blood121 --require-all
+python3 platform/ci/validate.py --suite network --binary ./nblood \
+  --data-dir /path/to/blood121 --output /tmp/netblood-network-results
+python3 platform/ci/validate.py --suite discord-presence --binary ./nblood \
+  --data-dir /path/to/blood121 --output /tmp/netblood-discord-results
+python3 platform/ci/validate.py --suite render-ror --binary ./nblood \
+  --data-dir /path/to/blood121 --output /tmp/netblood-ror-results
+```
+
+The optional local helper `fetch-test-assets.py` retrieves the Blood 1.21 disc
+from Internet Archive and checks the disc and 50 extracted files against pinned
+hashes. It requires `pycdlib` and C and C++ compilers. `NETBLOOD_TEST_DISC_URL`
+can select a byte-identical mirror.
 
 ```sh
 python3 platform/ci/fetch-test-assets.py \
   --output-dir /path/to/blood121 --cache-dir /path/to/download-cache
 ```
 
-CI caches the extracted data and checks its hashes on every use. A repository
-variable `NETBLOOD_TEST_DISC_URL` may point to a mirror of the **same disc image**;
-the expected checksums cannot be overridden. Download failures fail validation.
-No credentials are needed for the default source.
+### Duke Nukem 3D
 
-Retail game files are excluded from packages and test-report artifacts. Some
-runtime tests copy game files into their evidence directories, so never upload
-those directories wholesale. The workflow uses an explicit log/JSON allowlist.
-
-### Duke Nukem 3D fixtures
-
-`fetch-duke-test-assets.py` verifies the original Duke Nukem 3D 1.3D shareware
-ZIP and extracts only the checksum-pinned `DUKE3D.GRP`. The two Rednukem
-integration jobs use generated test maps and CON scripts with that GRP. A
-repository variable named `NETBLOOD_TEST_DUKE_URL` can select a byte-identical
-mirror. The checks fail when the fixture is unavailable or changed.
+Point `--data-dir` to a directory containing your `DUKE3D.GRP`. The multiplayer
+suite starts a real dedicated server and graphical clients. It covers late
+joins, movement, map changes, and packet demo replay. The Rich Presence suite
+uses a local Discord IPC stand-in to check default presence, cold and running
+invitation joins, and password retry.
 
 ```sh
 make -j2 rednukem
-python3 platform/ci/fetch-duke-test-assets.py \
-  --output-dir /tmp/duke13 --cache-dir /tmp/duke-downloads
 python3 platform/ci/validate.py --suite rednukem-network --binary ./rednukem \
-  --data-dir /tmp/duke13 --output /tmp/rednukem-network-results
+  --data-dir /path/to/duke3d --output /tmp/rednukem-network-results
 python3 platform/ci/validate.py --suite rednukem-discord-presence --binary ./rednukem \
-  --data-dir /tmp/duke13 --output /tmp/rednukem-discord-results
+  --data-dir /path/to/duke3d --output /tmp/rednukem-discord-results
 ```
 
-See the [Rednukem integration test guide](../../tests/rednukem-network/README.md)
-for the other scenarios that can be run locally.
+The optional local helper `fetch-duke-test-assets.py` verifies the original Duke
+Nukem 3D 1.3D shareware ZIP and extracts its checksum-pinned `DUKE3D.GRP`.
+Use the resulting directory as `--data-dir`. `NETBLOOD_TEST_DUKE_URL` can select
+a byte-identical mirror. The tests supply generated maps and CON scripts.
+[Rednukem integration test guide](../../tests/rednukem-network/README.md)
+
+```sh
+python3 platform/ci/fetch-duke-test-assets.py \
+  --output-dir /tmp/duke13 --cache-dir /tmp/duke-downloads
+```
+
+Packages exclude the original game data. Local integration tests can copy game
+files into their evidence directories. Check the directory contents before
+sharing reports.
 
 ## Package matrix
 

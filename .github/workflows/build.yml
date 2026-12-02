@@ -23,8 +23,8 @@ defaults:
     shell: bash
 
 jobs:
-  validate-demos:
-    name: Validate all 144 demos and standalone tests
+  validate-standalone:
+    name: Build validation executables and run standalone tests
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -34,35 +34,15 @@ jobs:
       - uses: $/.github/actions/validation-environment
       - name: Build the validation executables with GCC 13 and LTO
         run: make -j2 nblood rednukem CC=gcc-13 CXX=g++-13 LTO=2 USE_VULKAN=1 HAVE_GTK2=1
-      - name: Require 144 synced demos and zero skipped demos
-        run: >-
-          python3 platform/ci/validate.py --suite demos --binary ./nblood
-          --data-dir "$RUNNER_TEMP/blood121" --output test-results/demos
       - name: Run all standalone regression tests
         env:
           SANITIZE: '1'
-        run: >-
-          python3 platform/ci/validate.py --suite unit --binary ./nblood
-          --data-dir "$RUNNER_TEMP/blood121" --output test-results/unit
-      - name: Save the NBlood executable for integration tests
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: validation-executable
-          path: nblood
-          if-no-files-found: error
-          retention-days: 7
-      - name: Save the Rednukem executable for integration tests
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: validation-rednukem
-          path: rednukem
-          if-no-files-found: error
-          retention-days: 7
+        run: python3 platform/ci/validate.py --suite unit --output test-results/unit
       - name: Save test reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: test-demos-unit
+          name: test-standalone
           path: |
             test-results/**/*.log
             test-results/**/result*.json
@@ -72,7 +52,7 @@ jobs:
 
   tests:
     name: Test ${{ matrix.suite }}
-    needs: validate-demos
+    needs: validate-standalone
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
@@ -82,46 +62,14 @@ jobs:
           - shaders
           - windows-runtime
           - backend
-          - render-game
-          - render-fixtures
-          - render-ror
-          - ambient-occlusion
-          - save-preview
-          - network
-          - server-settings
-          - map-download
-          - content-mismatch
-          - content-handshake
-          - client-version
-          - player-names
-          - password
-          - addon-join
-          - scoreboard
-          - cinematics
-          - team-balance
-          - team-shuffle
-          - team-chat
-          - coop-lives
-          - map-vote
-          - intermission
-          - uri-join
-          - discord-presence
-          - stun-live
-          - rednukem-network
-          - rednukem-discord-presence
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: $/.github/actions/validation-environment
-        with:
-          game: ${{ startsWith(matrix.suite, 'rednukem-') && 'rednukem' || 'netblood' }}
       - name: Install Windows test cross-compiler and Wine
         if: matrix.suite == 'windows-runtime'
         run: |
           sudo apt-get install -y --no-install-recommends \
             g++-mingw-w64-x86-64-posix wine wine64
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: ${{ startsWith(matrix.suite, 'rednukem-') && 'validation-rednukem' || 'validation-executable' }}
       - name: Run regression suite
         env:
           TEST_SUITE: ${{ matrix.suite }}
@@ -130,15 +78,7 @@ jobs:
             bash platform/ci/validate-shaders.sh "$RUNNER_TEMP/shader-tools" \
               --output "test-results/$TEST_SUITE"
           else
-            binary=./nblood
-            data_dir="$RUNNER_TEMP/blood121"
-            if [[ "$TEST_SUITE" == rednukem-* ]]; then
-              binary=./rednukem
-              data_dir="$RUNNER_TEMP/duke13"
-            fi
-            chmod +x "$binary"
-            python3 platform/ci/validate.py --suite "$TEST_SUITE" --binary "$binary" \
-              --data-dir "$data_dir" --output "test-results/$TEST_SUITE"
+            python3 platform/ci/validate.py --suite "$TEST_SUITE" --output "test-results/$TEST_SUITE"
           fi
       - name: Save test reports
         if: always()

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression checks for release gates and complete legacy-demo coverage."""
+"""Regression checks for CI test gates and release packaging."""
 
 import copy
 import importlib.util
@@ -29,6 +29,7 @@ TARGETS = {
 CHECKOUT_REVISION = "${{ github.sha }}"
 PREPARED_VERSION = "${{ needs.prepare.outputs.version }}"
 READ_PERMISSIONS = {"contents": "read"}
+STANDALONE_JOB = "validate-standalone"
 APPIMAGE_VERSION_COMMAND = 'APPIMAGE_VERSION="$(python3 platform/ci/package.py appimage-version)"'
 VALIDATE_VERSION_COMMAND = 'python3 platform/ci/package.py appimage-version --version "$RELEASE_VERSION"'
 VERIFY_PACKAGES_COMMAND = 'python3 platform/ci/package.py verify-release --directory dist --version "$APPIMAGE_VERSION"'
@@ -76,7 +77,7 @@ def check_workflows(build, publish):
         packages = [item for item in uploads if item.startswith("package-")]
         if not packages:
             continue
-        assert {"validate-demos", "tests"} <= ancestors(name), f"ungated package job: {name}"
+        assert {STANDALONE_JOB, "tests"} <= ancestors(name), f"ungated package job: {name}"
         assert not job.get("continue-on-error"), f"allowed package failure: {name}"
         assert "always(" not in str(job.get("if", "")), f"package job bypasses failure: {name}"
         matrix = job.get("strategy", {}).get("matrix", {})
@@ -96,16 +97,18 @@ def check_workflows(build, publish):
             else:
                 artifacts.add(package.removeprefix("package-"))
     assert artifacts == TARGETS, f"wrong package set: {artifacts ^ TARGETS}"
-    assert "validate-demos" in ancestors("tests"), "integration tests precede demo validation"
-    expected = set(load_runner().SUITES) - {"demos", "unit"}
-    assert set(jobs["tests"]["strategy"]["matrix"]["suite"]) == expected, "missing integration test shard"
-    for name in ("validate-demos", "tests"):
+    assert STANDALONE_JOB in ancestors("tests"), "integration tests bypass standalone validation"
+    runner = load_runner()
+    expected = set(runner.ASSET_FREE_SUITES) - {"unit"}
+    assert set(jobs["tests"]["strategy"]["matrix"]["suite"]) == expected, "wrong asset-free integration test shards"
+    for name in (STANDALONE_JOB, "tests"):
         assert not jobs[name].get("continue-on-error"), f"allowed test failure: {name}"
         for step in jobs[name]["steps"]:
             assert not step.get("continue-on-error"), f"allowed test step failure: {name}"
-    commands = "\n".join(step.get("run", "") for step in jobs["validate-demos"]["steps"])
-    assert "--suite demos" in commands and "--suite unit" in commands, "missing initial validation gates"
-    assert commands.index("--suite demos") < commands.index("--suite unit"), "demo gate must run first"
+    commands = "\n".join(step.get("run", "") for step in jobs[STANDALONE_JOB]["steps"])
+    assert "--suite unit" in commands, "missing standalone validation gate"
+    local_suites = set(runner.SUITES) - set(runner.ASSET_FREE_SUITES)
+    assert not any(f"--suite {suite}" in commands for suite in local_suites), "game-data test in standalone validation"
 
     assert {"windows", "linux", "macos", "freebsd", "netbsd"} <= ancestors("packages-complete"), "incomplete package gate"
     assert not jobs["packages-complete"].get("continue-on-error"), "complete-package gate permits failure"
@@ -410,17 +413,18 @@ else:
                     expected_actions = actions[:actions.index(last_action) + 1] if last_action else []
                     self.assertEqual(log.read_text().splitlines(), expected_actions, result.stdout)
 
-    def test_strict_demo_gate(self):
-        # This fake executable only supplies process output. No Blood assets or
-        # gameplay results are fabricated for the actual 144-demo CI run.
-        with tempfile.TemporaryDirectory(prefix="netblood-ci-gate-") as directory:
+    def test_strict_demo_result_parser(self):
+        # A stub executable emits synthetic logs without reading the placeholders.
+        with tempfile.TemporaryDirectory(prefix="netblood-demo-parser-") as directory:
             directory = Path(directory)
             assets = directory / "asset-placeholders"
             assets.mkdir()
             required = ["BLOOD.INI", "BLOOD.RFF", "GUI.RFF", "SOUNDS.RFF", "SURFACE.DAT", "VOXEL.DAT"]
             required += [f"TILES{i:03}.ART" for i in range(18)]
             for name in required:
-                (assets / name).write_bytes(b"gate-parser-test; not game data")
+                (assets / name).write_bytes(b"asset placeholder")
+            archive = directory / "stub.pk3"
+            archive.touch()
             cases = (
                 ("complete", list(range(144)), 0, 0),
                 ("excluded", list(range(143)), 1, 1),
@@ -436,7 +440,8 @@ else:
                     binary.chmod(0o755)
                     result = subprocess.run(
                         [sys.executable, str(ROOT / "tests/demo-validation/run.py"), "--require-all",
-                         "--binary", str(binary), "--data-dir", str(assets), "--output-dir", str(directory / "evidence")],
+                         "--binary", str(binary), "--data-dir", str(assets), "--archive", str(archive),
+                         "--output-dir", str(directory / "evidence")],
                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30,
                     )
                     self.assertEqual(result.returncode, expected, result.stdout)

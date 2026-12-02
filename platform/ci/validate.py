@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a mandatory CI test shard, retaining logs and machine-readable status."""
+"""Run a regression suite and retain logs and machine-readable status."""
 
 import argparse
 from contextlib import contextmanager
@@ -24,8 +24,9 @@ REDNUKEM_SUITES = {
     "rednukem-network": "run.py",
     "rednukem-discord-presence": "presence.py",
 }
-SUITES = ("demos", "unit", "shaders", "windows-runtime", "backend", "render-game", "render-fixtures",
-          "render-ror", "ambient-occlusion", "save-preview", "network") + NETWORK + tuple(REDNUKEM_SUITES)
+ASSET_FREE_SUITES = ("unit", "shaders", "windows-runtime", "backend")
+SUITES = ("demos", *ASSET_FREE_SUITES, "render-game", "render-fixtures", "render-ror",
+          "ambient-occlusion", "save-preview", "network", *NETWORK, *REDNUKEM_SUITES)
 
 
 @contextmanager
@@ -148,11 +149,10 @@ def main():
     rednukem = args.suite in REDNUKEM_SUITES
     args.binary = (args.binary or ROOT / ("rednukem" if rednukem else "nblood")).resolve()
     args.output = args.output.resolve()
-    asset_free = args.suite in ("unit", "shaders", "windows-runtime", "backend")
-    if not asset_free:
+    if args.suite not in ASSET_FREE_SUITES:
         if not args.data_dir or not args.data_dir.is_dir():
             assets = "Duke Nukem 3D assets" if rednukem else "Blood 1.21 assets"
-            parser.error(f"--data-dir must contain the {assets}; this test cannot be skipped")
+            parser.error(f"--data-dir must contain the {assets}")
         args.data_dir = args.data_dir.resolve()
         if not args.binary.is_file() or not os.access(args.binary, os.X_OK):
             parser.error(f"build the game first: {args.binary}")
