@@ -117,6 +117,23 @@ def main():
     env["PKG_CONFIG_PATH"] = ""
     source_dirs = {}
 
+    if xp:
+        # GCC's default static winpthreads imports GetTickCount64 on Ubuntu.
+        # Build the XP fallback and put its libpthread.a first in GCC's search path.
+        src = source_dirs["winpthreads"] = source("winpthreads", work) / "mingw-w64-libraries/winpthreads"
+        build = target_work / "winpthreads-build"
+        build.mkdir(exist_ok=True)
+        pthread_archive = prefix / "lib/libpthread.a"
+        stamp = build / "netblood-installed.json"
+        configuration = json.dumps([SOURCES["winpthreads"], cc, cflags, "static-1"])
+        if not pthread_archive.is_file() or not stamp.is_file() or stamp.read_text() != configuration:
+            pthread_env = dict(env, CC=cc, CFLAGS=cflags)
+            run([src / "configure", f"--host={triple}", f"--prefix={prefix}",
+                 "--disable-shared", "--enable-static"], cwd=build, env=pthread_env)
+            run(["make", f"-j{args.jobs}"], cwd=build, env=pthread_env)
+            run(["make", "install-exec"], cwd=build, env=pthread_env)
+            stamp.write_text(configuration)
+
     def cmake_library(name, options):
         src = source_dirs.setdefault(name, source(name, work))
         build = target_work / (name + "-build")
@@ -189,6 +206,8 @@ def main():
                     f"CUSTOMOPT={cflags}", f"OPTOPT={baseline}",
                     f"WINDOWS_MAJOR={5 if xp else 10 if arm else 6}", f"WINDOWS_MINOR={1 if xp else 0 if arm else 1}"]
     if xp:
+        # Relink existing builds when the XP pthread archive is installed or rebuilt.
+        make_options += [f"{game_variable}_miscdeps={pthread_archive}"]
         # Retain symbols for the CPU audit, which identifies libstdc++'s
         # CPUID-dispatched entropy routines. Strip only after verification.
         make_options += ["STRIP="]
