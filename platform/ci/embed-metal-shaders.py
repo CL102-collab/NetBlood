@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Embed the native MSL source for Metal's runtime library compiler.
 
-This only checks source embedding; Apple shader compilation is a separate CI
-step using xcrun metal. It does not translate GLSL or require a Vulkan runtime.
+The native Metal tests compile the embedded source with xcrun metal on macOS.
 """
 from __future__ import annotations
 

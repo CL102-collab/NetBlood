@@ -80,10 +80,8 @@ rendering mismatches and runtime validation errors always fail. On Linux the
 script reports the macOS requirement and exits 77; it does not substitute mock
 frameworks or claim that Apple compilation succeeded.
 
-The universal macOS packaging job always performs shader/backend compilation and
-runs these checks. A hosted runner with no exposed GPU may retain an explicit
-runtime skip; its artifacts do not constitute a hardware rendering pass. A Mac
-with a native Metal device must run the command above with `--require-device`
-before making runtime parity or hardware compatibility claims. These focused
-backend checks complement, rather than replace, actual game-map comparisons,
-voxel/model/maphack/ROR scenes, renderer switching, and legacy demo validation.
+The universal macOS packaging job cross-compiles the backend on Ubuntu and
+checks the embedded shader source. Run the command above with `--require-device`
+on a Metal-capable Mac to check Apple's shader compiler and GPU rendering. The
+native backend checks complement game-map comparisons, voxel/model/maphack/ROR
+scenes, renderer switching, and legacy demo validation.

@@ -49,11 +49,11 @@ ifndef SUBPLATFORM
     endif
 endif
 
+DARWIN9 := 0
+DARWIN10 := 0
 ifeq ($(HOSTPLATFORM),DARWIN)
     DARWINVERSION := $(word 1,$(subst ., ,$(strip $(shell uname -r))))
 
-    DARWIN9 := 0
-    DARWIN10 := 0
     ifneq (,$(filter 0 1 2 3 4 5 6 7 8 9 10,$(DARWINVERSION)))
         DARWIN10 := 1
         ifneq (,$(filter 0 1 2 3 4 5 6 7 8 9,$(DARWINVERSION)))

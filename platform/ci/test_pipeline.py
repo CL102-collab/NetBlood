@@ -112,6 +112,7 @@ def check_workflows(build, publish):
     assert not any(f"--suite {suite}" in commands for suite in local_suites), "game-data test in standalone validation"
 
     assert {"windows", "linux", "macos", "freebsd", "netbsd"} <= ancestors("packages-complete"), "incomplete package gate"
+    assert jobs["macos"]["runs-on"] == "ubuntu-latest", "macOS packaging must cross-build on the default Ubuntu runner"
     assert not jobs["packages-complete"].get("continue-on-error"), "complete-package gate permits failure"
     assert not jobs["packages-complete"].get("if"), "complete-package gate bypasses package failures"
     gate_steps = [step for step in jobs["packages-complete"]["steps"]

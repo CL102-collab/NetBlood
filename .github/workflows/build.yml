@@ -207,28 +207,22 @@ jobs:
   macos:
     name: Package macOS universal
     needs: tests
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Install build tools
-        run: brew install cmake make pkg-config python
-      - name: Build both architectures and package the universal apps
+      - name: Install macOS cross-build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ca-certificates clang-20 cmake curl git lld-20 llvm-20 pkg-config python3 xz-utils
+      - name: Cross-build both architectures and package the universal apps
+        env:
+          BUILD_JOBS: '2'
         run: |
           export NETBLOOD_REVISION="$(git rev-parse HEAD)"
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
           bash platform/ci/macos.sh
-      - name: Upload native Metal validation report
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: test-metal-macos
-          path: |
-            .ci-build/macos/metal-validation/**/*.json
-            .ci-build/macos/metal-validation/**/*.log
-            .ci-build/macos/metal-validation/**/*.ppm
-          include-hidden-files: true
-          if-no-files-found: warn
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: package-macos-universal

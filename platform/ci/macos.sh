@@ -1,22 +1,49 @@
 #!/usr/bin/env bash
-# Build both slices from source. A universal executable with thin Homebrew
-# dependencies is not a universal application, so do not link Homebrew libraries.
+# Build both architecture slices and their dependencies from pinned sources.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 repo=$PWD
-[[ $(uname -s) == Darwin ]] || { echo 'This script requires macOS and Xcode.' >&2; exit 1; }
+host=$(uname -s)
 work=${NETBLOOD_BUILD_ROOT:-$repo/.ci-build/macos}
 mkdir -p "$work/downloads" "$work/src" "$repo/dist"
+work=$(cd "$work" && pwd)
 export MACOSX_DEPLOYMENT_TARGET=11.0
-jobs=${BUILD_JOBS:-$(sysctl -n hw.ncpu)}
-makecmd=${MAKE:-gmake}
+ar=ar
+ranlib=ranlib
+strip=strip
+nm=nm
+case "$host" in
+    Linux)
+        jobs=${BUILD_JOBS:-$(nproc)}
+        makecmd=${MAKE:-make}
+        checksum=(sha256sum)
+        export LLVM_SUFFIX=${LLVM_SUFFIX:--20}
+        toolchain=$work/toolchain
+        bash platform/ci/macos-toolchain.sh "$toolchain"
+        ar=llvm-ar$LLVM_SUFFIX
+        ranlib=llvm-ranlib$LLVM_SUFFIX
+        strip=llvm-strip$LLVM_SUFFIX
+        nm=llvm-nm$LLVM_SUFFIX
+        cmake_cross_args=(-DCMAKE_SYSTEM_NAME=Darwin
+            -DCMAKE_OSX_SYSROOT="$toolchain/MacOSX15.5.sdk"
+            -DCMAKE_AR="$(command -v "$ar")" -DCMAKE_RANLIB="$(command -v "$ranlib")"
+            -DCMAKE_INSTALL_NAME_TOOL="$(command -v "llvm-install-name-tool$LLVM_SUFFIX")")
+        python3 platform/ci/embed-metal-shaders.py --check
+        ;;
+    Darwin)
+        jobs=${BUILD_JOBS:-$(sysctl -n hw.ncpu)}
+        makecmd=${MAKE:-gmake}
+        checksum=(shasum -a 256)
+        ;;
+    *) echo "Unsupported macOS build host: $host" >&2; exit 1 ;;
+esac
 
 fetch_source() {
     local url=$1 digest=$2 name=$3
     if [[ ! -f $work/downloads/$name.tar.gz ]]; then
         curl --fail --location --retry 3 "$url" -o "$work/downloads/$name.tar.gz"
     fi
-    printf '%s  %s\n' "$digest" "$work/downloads/$name.tar.gz" | shasum -a 256 -c -
+    printf '%s  %s\n' "$digest" "$work/downloads/$name.tar.gz" | "${checksum[@]}" -c -
     mkdir -p "$work/src/$name"
     tar -xzf "$work/downloads/$name.tar.gz" --strip-components=1 -C "$work/src/$name"
 }
@@ -29,24 +56,34 @@ fetch_source https://github.com/webmproject/libvpx/archive/refs/tags/v1.14.1.tar
 for arch in x86_64 arm64; do
     prefix=$work/$arch/prefix
     mkdir -p "$prefix" "$work/$arch/vpx"
+    cc=clang
+    cxx=clang++
+    if [[ $host == Linux ]]; then
+        cc=$toolchain/bin/$arch-clang
+        cxx=$toolchain/bin/$arch-clang++
+    fi
     cmake_args=(-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix"
-        -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
-        -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+        -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET"
+        -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx"
         -DCMAKE_INSTALL_LIBDIR=lib)
+    if [[ $host == Linux ]]; then
+        cmake_args+=("${cmake_cross_args[@]}")
+    fi
     cmake -S "$work/src/SDL2" -B "$work/$arch/sdl" "${cmake_args[@]}" \
         -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST=OFF -DSDL_TESTS=OFF
     cmake --build "$work/$arch/sdl" --parallel "$jobs"
     cmake --install "$work/$arch/sdl"
     cmake -S "$work/src/FLAC" -B "$work/$arch/flac" "${cmake_args[@]}" \
         -DBUILD_SHARED_LIBS=OFF -DBUILD_CXXLIBS=OFF -DBUILD_PROGRAMS=OFF \
-        -DBUILD_EXAMPLES=OFF -DBUILD_TESTING=OFF -DBUILD_DOCS=OFF \
+        -DBUILD_EXAMPLES=OFF -DBUILD_TESTING=OFF -DBUILD_DOCS=OFF -DINSTALL_MANPAGES=OFF \
         -DWITH_OGG=OFF -DWITH_ASM=OFF
     cmake --build "$work/$arch/flac" --parallel "$jobs"
     cmake --install "$work/$arch/flac"
     (
         cd "$work/$arch/vpx"
-        export CC="clang -arch $arch" CXX="clang++ -arch $arch"
-        export CFLAGS='-O2 -mmacosx-version-min=11.0'
+        export CC="$cc -arch $arch" CXX="$cxx -arch $arch" LD="$cc -arch $arch"
+        export AR="$ar" RANLIB="$ranlib" STRIP="$strip" NM="$nm"
+        export CFLAGS="-O2 -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET"
         export CXXFLAGS="$CFLAGS" LDFLAGS="$CFLAGS"
         "$work/src/libvpx/configure" --prefix="$prefix" --target=generic-gnu \
             --enable-pic --disable-shared --disable-examples --disable-tools \
@@ -57,36 +94,43 @@ for arch in x86_64 arm64; do
     # Command-line LIBDIRS overrides auto-detected Homebrew/Ports paths. The
     # dependency include directory must precede any host package manager headers.
     "$makecmd" -j"$jobs" "$work/$arch/nblood" "$work/$arch/rednukem" PLATFORM=DARWIN ARCH="$arch" \
-        CC=clang CXX=clang++ COBJC=clang COBJCXX=clang++ \
+        CC="$cc" CXX="$cxx" CLANGXXNAME="$cxx" STRIP="$strip" \
         obj="$work/$arch/obj" blood_game="$work/$arch/nblood" rr_game="$work/$arch/rednukem" \
         LTO=0 NOASM=1 HAVE_GTK2=0 USE_VULKAN=0 USE_METAL=1 POLYMER=0 \
         "DEPENDENCY_PREFIX=$prefix" \
         "SDLCONFIG=$prefix/bin/sdl2-config" \
         "LIBDIRS=-L$prefix/lib" \
-        "CUSTOMOPT=-I$prefix/include -mmacosx-version-min=11.0" \
+        "CUSTOMOPT=-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" \
         LDFLAGS=-Wl,-headerpad_max_install_names
 done
 
-# Compile the Metal shader and backend on a real Apple SDK. Hosted macOS VMs
-# may expose no GPU; record that case rather than claiming a rendered result.
-metal_status=0
-metal_output=$work/metal-validation/run-$(date -u +%Y%m%dT%H%M%S)-$$
-SDL_CONFIG="$work/$(uname -m)/prefix/bin/sdl2-config" \
-    bash tests/metal/backend-test.sh --output "$metal_output" || metal_status=$?
-if [[ $metal_status -eq 77 ]]; then
-    echo 'Metal shader/backend compilation passed; runtime validation requires a Metal-capable Mac.'
-    if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
-        echo 'Metal shader/backend compilation passed. Runtime validation was unavailable because this runner exposes no usable Metal device/display; see the Metal validation report.' >> "$GITHUB_STEP_SUMMARY"
+# Xcode's offline shader compiler and Metal runtime need a native Mac.
+metal_summary=
+if [[ $host == Darwin ]]; then
+    metal_status=0
+    metal_output=$work/metal-validation/run-$(date -u +%Y%m%dT%H%M%S)-$$
+    SDL_CONFIG="$work/$(uname -m)/prefix/bin/sdl2-config" \
+        bash tests/metal/backend-test.sh --output "$metal_output" || metal_status=$?
+    if [[ $metal_status -eq 77 ]]; then
+        metal_summary='Metal shader and backend compilation passed. Rendering requires a Metal-capable Mac.'
+    elif [[ $metal_status -ne 0 ]]; then
+        exit "$metal_status"
     fi
-elif [[ $metal_status -ne 0 ]]; then
-    exit "$metal_status"
+else
+    metal_summary='Cross-compiled the Metal backend and verified the embedded shader source. Native Metal shader compilation and rendering tests require a Mac.'
+fi
+if [[ -n $metal_summary ]]; then
+    echo "$metal_summary"
+    if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
+        printf '%s\n' "$metal_summary" >> "$GITHUB_STEP_SUMMARY"
+    fi
 fi
 
 package_app() {
     local game=$1 app=$work/$2.app archive=$repo/dist/$1-macos-universal.zip
-    python3 platform/ci/macos-bundle.py --game "$game" --build-root "$work" --destination "$app"
-    ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
-    shasum -a 256 "$archive"
+    python3 platform/ci/macos-bundle.py --game "$game" --build-root "$work" \
+        --destination "$app" --archive "$archive"
+    "${checksum[@]}" "$archive"
 }
 package_app netblood NetBlood
 package_app rednukem Rednukem

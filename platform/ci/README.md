@@ -138,7 +138,7 @@ revision. Players supply their own Blood or Duke Nukem 3D game data.
 | `x.y.z-i686-nosse2.AppImage` | Linux 32-bit x86, Pentium III, no SSE2 | Debian 12 container |
 | `x.y.z-armhf.AppImage` | Linux ARMv7, VFPv3-D16 hard float | Debian 12 container/QEMU |
 | `x.y.z-arm64.AppImage` | Linux ARM64, ARMv8-A | Debian 12 container/QEMU |
-| `macos-universal.zip` | macOS 11+, Intel and Apple Silicon | macOS 14 |
+| `macos-universal.zip` | macOS 11+, Intel and Apple Silicon | Ubuntu, macOS cross compiler |
 | `freebsd-amd64.tar.xz` | FreeBSD 14.5+, amd64 | FreeBSD VM on Ubuntu |
 | `netbsd-i386-nosse2.tar.xz` | NetBSD 10.1, i386/Pentium III, no SSE2 | NetBSD amd64 VM, i386 cross compiler |
 
@@ -172,14 +172,11 @@ Metal is disabled automatically on other platforms, SDL1, and software-only buil
 Select **Metal** in the startup window or graphics menu, or use `setrendermode 6`
 in the game console. The selection is saved between launches.
 Its Objective-C++ backend uses ARC independently of the existing Cocoa sources.
-Before packaging, the macOS job compiles the Metal shader with Apple's compiler
-and builds the backend tests against the same SDL2 dependency as the game. The
-tests exercise rendering when the runner exposes a usable Metal device/display.
-Hosted runners without one record an explicit runtime skip in the uploaded Metal
-report; shader/backend compilation still has to pass. On a Mac with a GPU, run
+The Ubuntu packaging job cross-compiles the Metal backend and verifies that the
+embedded shader source matches the checked-in Metal source. Apple's shader
+compiler and the GPU tests require a Mac. On a Mac with a GPU, run
 `tests/metal/backend-test.sh --require-device --output test-results/metal` to
-require the rendering checks as well. A hosted-runner skip does not establish
-visual parity or GPU runtime compatibility.
+exercise shader compilation and rendering.
 The app is ad-hoc signed; notarization and a Developer ID are not configured.
 FreeBSD packages include runtime installation instructions. NetBSD uses official
 10.1 i386 release sets and a NetBSD cross toolchain, rebuilding its multimedia
@@ -221,10 +218,12 @@ to `netblood`. Set `APPIMAGE_VERSION` to the desired `x.y.z` version.
 An extra HTTPS CA can be passed with
 `--secret id=proxy_ca,src=/path/to/combined-ca-bundle.pem`.
 
-Run `bash platform/ci/macos.sh` on macOS with Xcode, CMake, GNU Make, pkg-config,
-and Python. Run `bsd-freebsd.sh` or `bsd-netbsd.sh` inside the corresponding VM
-with the prerequisite packages listed in the workflow. Each macOS and BSD
-script produces both packages on its corresponding host.
+On Ubuntu x86-64, install the macOS cross-build prerequisites listed in the
+workflow and run `bash platform/ci/macos.sh`. The script verifies the pinned
+macOS 15.5 SDK archive and uses LLVM 20 to target macOS 11 or later. On a Mac,
+the same script uses Xcode, CMake, GNU Make, pkg-config, and Python. Run
+`bsd-freebsd.sh` or `bsd-netbsd.sh` inside the corresponding VM with the
+prerequisite packages listed in the workflow. Each script packages both games.
 
 ## Publication
 
