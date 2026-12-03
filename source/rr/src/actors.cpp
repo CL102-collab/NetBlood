@@ -26,6 +26,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "rnet_rules.h"
 #include "rnet_sound.h"
 #include "duke3d.h"
+#include "demo.h"
 
 #if KRANDDEBUG
 # define ACTOR_STATIC
@@ -573,10 +574,20 @@ void A_SpawnMultiple(int spriteNum, int tileNum, int spawnCnt)
     }
 }
 
-void A_DoGuts(int spriteNum, int tileNum, int spawnCnt)
+static int A_GutsOwner(int spriteNum, int playerNum)
+{
+    // DOS Duke's gibs inherit the player's cached floor and ceiling heights.
+    if (Demo_IsPlayingLegacyDuke())
+        return g_player[playerNum < 0 ? myconnectindex : playerNum].ps->i;
+
+    return spriteNum;
+}
+
+void A_DoGuts(int spriteNum, int tileNum, int spawnCnt, int playerNum)
 {
     uspritetype const *const pSprite = (uspritetype *)&sprite[spriteNum];
     vec2_t                   repeat  = { 32, 32 };
+    int const owner = A_GutsOwner(spriteNum, playerNum);
 
     if (REALITY)
         spawnCnt = max(1, spawnCnt / numplayers);
@@ -613,7 +624,7 @@ void A_DoGuts(int spriteNum, int tileNum, int spawnCnt)
         }
         int const i = A_InsertSprite(pSprite->sectnum, pSprite->x + (r5 & 255) - 128,
                                      pSprite->y + (r4 & 255) - 128, gutZ - (r3 & 8191), tileNum, -32, repeat.x,
-                                     repeat.y, ang, 48 + (r2 & 31), -512 - (r1 & 2047), spriteNum, 5);
+                                     repeat.y, ang, 48 + (r2 & 31), -512 - (r1 & 2047), owner, STAT_MISC);
 
         if (!RR && PN(i) == JIBS2)
         {
@@ -629,6 +640,7 @@ void A_DoGutsDir(int spriteNum, int tileNum, int spawnCnt)
 {
     uspritetype const * const s = (uspritetype *)&sprite[spriteNum];
     vec2_t repeat = { 32, 32 };
+    int const owner = A_GutsOwner(spriteNum, myconnectindex);
 
     if (A_CheckEnemySprite(s) && s->xrepeat < 16)
         repeat.x = repeat.y = 8;
@@ -649,7 +661,7 @@ void A_DoGutsDir(int spriteNum, int tileNum, int spawnCnt)
         if (REALITY)
             swap(&r1, &r2);
         A_InsertSprite(s->sectnum, s->x, s->y, gutZ, tileNum, -32, repeat.x, repeat.y, ang,
-                                     256 + (r2 & 127), -512 - (r1 & 2047), spriteNum, 5);
+                                     256 + (r2 & 127), -512 - (r1 & 2047), owner, STAT_MISC);
     }
 }
 

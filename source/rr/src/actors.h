@@ -263,7 +263,7 @@ int  A_CheckSwitchTile(int spriteNum);
 int A_IncurDamage(int spriteNum);
 void A_AddToDeleteQueue(int spriteNum);
 void A_DeleteSprite(int spriteNum);
-void A_DoGuts(int spriteNum, int tileNum, int spawnCnt);
+void A_DoGuts(int spriteNum, int tileNum, int spawnCnt, int playerNum = -1);
 void A_DoGutsDir(int spriteNum, int tileNum, int spawnCnt);
 void A_MoveCyclers(void);
 void A_MoveDummyPlayers(void);
