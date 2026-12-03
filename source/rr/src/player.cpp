@@ -748,7 +748,8 @@ growspark_rr:
                         }
                     }
                 }
-                else if(playerNum >= 0 && hitData.z > 0 && sector[hitData.sect].lotag == 1)
+                else if (playerNum >= 0 && sector[hitData.sect].lotag == ST_1_ABOVE_WATER
+                         && (Demo_IsPlayingLegacyDuke() ? Zvel : hitData.z) > 0)
                 {
                     int splashSprite = A_Spawn(pPlayer->i, WATERSPLASH2);
                     sprite[splashSprite].x = hitData.x;
