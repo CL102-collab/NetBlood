@@ -88,7 +88,7 @@ int main()
     check(positional == 1, "truncation never dispatches audio");
     for (auto field : {std::pair<size_t, uint32_t>(4, 0xffffffffu), {8, 256}, {12, 16}, {16, 0x1000001},
                        {20, 256}, {36, uint32_t(kMaxSectors)}, {40, uint32_t(kMaxSprites)},
-                       {48, uint32_t(MAXTILES)}, {52, uint32_t(kMaxXSprites)}, {64, 8}})
+                       {48, uint32_t(MAXTILES)}, {52, uint32_t(kMaxXSprites)}, {64, uint32_t(kMaxPlayers)}})
     {
         auto bad = position; put(bad, field.first, field.second);
         check(!play(bad), "out-of-range field is rejected before dispatch");
