@@ -12,9 +12,9 @@ snapshot acknowledgements preserve the local camera's movement blend, including
 when the server has acknowledged every pending input. First snapshots and
 teleports still reset the view immediately.
 
-All participants need this protocol and matching game content. Missing or
-different maps are downloaded automatically. Older lockstep multiplayer clients
-cannot connect. Legacy demo playback remains available.
+All participants need matching game content and a build that supports the
+16-player protocol. Missing or different maps are downloaded automatically.
+Legacy demo playback remains available.
 
 ## Hitscan lag compensation
 
@@ -45,8 +45,8 @@ The same executable supports a graphical listen server and a dedicated server.
 Use the Multiplayer menu to host or join, or launch from a terminal:
 
 ```sh
-# Dedicated co-op server, up to eight players, default map E1M1.
-./nblood -dedicated -server 8 -gametype coop -port 23513
+# Dedicated co-op server, up to 16 players, default map E1M1.
+./nblood -dedicated -server 16 -gametype coop -port 23513
 
 # Co-op with six lives per player for each level (default: four).
 ./nblood -dedicated -gametype coop -lives 6
@@ -60,17 +60,18 @@ Use the Multiplayer menu to host or join, or launch from a terminal:
 # Join it, including after the level has already started.
 ./nblood -client 192.168.1.10 -port 23513
 
-# Graphical host; the host occupies one of the eight player slots.
-./nblood -server 8 -gametype bloodbath -port 23513
+# Graphical host; the host occupies one of the 16 player slots.
+./nblood -server 16 -gametype bloodbath -port 23513
 ```
 
 On Windows, substitute `nblood.exe` for `./nblood`. Supply `-j=/path/to/Blood`
 when the game assets are elsewhere. Game types are `coop`, `bloodbath`, and
-`teams`. `-map E1M2` selects an initial map. The dedicated server needs game
-assets but creates no window or audio device, reserves no player slot, and
-continues running when everyone disconnects. Players may join and rejoin while
-the server runs. A joining client loads the map and receives a complete snapshot
-before entering play; the server continues while that client loads.
+`teams`. Dedicated servers default to eight slots. Use `-maxplayers N` or
+`-server N` to select a capacity from 1 to 16. `-map E1M2` selects an initial
+map. The dedicated server needs game assets, runs without a window or audio
+device, leaves all player slots available, and continues running after everyone
+disconnects. A joining client loads the map and receives a complete snapshot
+before entering play while the server continues running.
 
 Dedicated servers accept `-friendlyfire on|off`, defaulting to `off`. It controls
 damage between teammates in team games and between players in co-op; self-damage
@@ -237,8 +238,8 @@ reachability through restrictive NAT/CGNAT.
 
 On connection, the server advertises its required network protocol version and
 build label before admitting a player or transferring game content. The current
-required protocol is **9**. Build labels identify the executable for diagnostics;
-compatibility is determined by the network protocol, not by Git revision age.
+required protocol is **10**. The build label identifies the executable for
+diagnostics, and the protocol version determines compatibility.
 
 An older client receives an error showing its version and the server requirement,
 with instructions to update the game and reconnect. A newer client connecting to
@@ -249,8 +250,8 @@ screen; no map or gameplay state is loaded after an incompatible advertisement.
 The version announcement uses a stable connection format separate from gameplay
 packets. A diagnostic rejection also uses the connecting client's advertised
 protocol so earlier clients can read the explanation through their existing
-error handling. Gameplay packets and packet demos still require an exact
-protocol match; legacy input demos are unchanged.
+error handling. Live gameplay requires an exact protocol match. Packet demos
+recorded with version 9 remain playable, as do legacy input demos.
 
 ### Automatic map downloads
 
@@ -414,22 +415,24 @@ preserved. When upgrading an older configuration, an unbound F7 can be used
 instead; F7 normally selects chase view. If both keys are occupied, choose a
 binding in the controls menu.
 
-Each row shows the player's country flag, name, score, round-trip ping to the
-server in milliseconds, and whole minutes connected to the server. The server
-supplies this information and refreshes it once per second. Connection time
-continues across map changes and resets when a player reconnects. The local
-player on a listen server has zero network latency.
+The player grid at the top of the screen is hidden by default. Enter
+`r_playerfrags 1` in the console to show it or `r_playerfrags 0` to hide it.
+
+The F11 scoreboard shows each player's country flag, name, score, round-trip
+ping to the server in milliseconds, and whole minutes connected to the server.
+The server refreshes this information once per second. Connection time continues
+across map changes and resets when a player reconnects. The local player on a
+listen server has zero network latency.
 
 Empty multiplayer names receive the first available name from `Caleb00` through
 `Caleb99`. The server checks names case-insensitively, including players still
 joining, and reuses the lowest available number after a player leaves. This also
 applies to the local player on a listen server. Nonempty names are unchanged.
 
-In team games, players appear below separate blue and red team headers.
-Each header shows the team's player count and labels the per-player score,
-ping, and time columns. Players are ordered by score within their team, and
-your row is highlighted. Players still joining appear in a separate neutral
-section until the server assigns their team.
+In team games, players are ordered by score within their team, and your row is
+highlighted. The scoreboard groups players below blue and red team headers and
+gives joining players a neutral section. When space is limited, a compact
+layout uses `B`, `R`, and `J` in a team column to keep all 16 rows visible.
 
 Country flags use an offline IPv4/IPv6 country database bundled with the game; no
 external lookup service or server configuration is needed. The data describes
@@ -495,7 +498,7 @@ full-state recovery. Map generations separate sessions across level changes,
 and sprite generations prevent interpolation or sounds attaching to a reused
 sprite slot. Server AI pointers and event queues remain server-private.
 
-The current wire protocol is version 8; clients and servers must use the same
+The current wire protocol is version 10. Clients and servers must use the same
 version. Scoreboard metadata is independent of the deterministic game state.
 
 Relevant code is in `source/blood/src/network.cpp`, `netprotocol.h`,

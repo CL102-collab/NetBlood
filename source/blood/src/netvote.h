@@ -4,11 +4,13 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "playerlimits.h"
+
 // Independent of game ticks: pausing and changing maps must not reset the
 // per-player cooldown. The caller supplies a monotonic millisecond clock.
 namespace netvote
 {
-constexpr size_t MaxPlayers = 8;
+constexpr size_t MaxPlayers = kMaxPlayers;
 constexpr uint32_t DurationMs = 30000;
 constexpr uint32_t CooldownMs = 120000;
 using Roster = std::array<uint32_t, MaxPlayers>;

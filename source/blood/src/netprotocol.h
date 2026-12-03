@@ -6,10 +6,13 @@
 #include <string>
 #include <vector>
 
+#include "playerlimits.h"
+
 namespace netwire
 {
 constexpr uint32_t Magic      = 0x314e424e;  // NBN1
-constexpr uint32_t Version    = 9;
+constexpr uint32_t Version    = 10;
+constexpr uint32_t LegacyDemoVersion = 9;
 constexpr unsigned WeaponCount = 14; // Includes None; valid indices are 0..13.
 constexpr size_t   MaxPayload = 16u * 1024u * 1024u + 1024u;
 constexpr size_t   HeaderSize = 28;
@@ -155,12 +158,12 @@ inline std::vector<uint8_t> encode(const Header &h, const std::vector<uint8_t> &
     w.bytes(body.data(), body.size());
     return w.data;
 }
-inline bool decode(const void *bytes, size_t size, Header &h, Reader &body)
+inline bool decode(const void *bytes, size_t size, Header &h, Reader &body, uint32_t version = Version)
 {
     if (size < HeaderSize || size > HeaderSize + MaxPayload)
         return false;
     Reader r(bytes, size);
-    if (r.u32() != Magic || r.u32() != Version)
+    if (r.u32() != Magic || r.u32() != version)
         return false;
     h.type       = r.u32();
     h.session    = r.u32();
@@ -271,7 +274,7 @@ inline bool readServerRules(Reader& r, ServerRules& rules)
     candidate.allowHolsterWeapon = r.u32(); candidate.allowChaseView = r.u32();
     candidate.coopLives = r.u32();
     if (!r.ok || candidate.timeLimitMinutes > 10080 || candidate.scoreLimit > INT32_MAX
-        || !candidate.maxPlayers || candidate.maxPlayers > 8 || candidate.autoAim > 3
+        || !candidate.maxPlayers || candidate.maxPlayers > kMaxPlayers || candidate.autoAim > 3
         || candidate.rotationCount > 256 || candidate.mapVoteEnabled > 1
         || candidate.allowHolsterWeapon > 1 || candidate.allowChaseView > 1
         || candidate.coopLives > 255
@@ -327,9 +330,9 @@ struct VoteStatusPayload
 };
 inline bool validVoteStatus(const VoteStatusPayload& s)
 {
-    if (uint32_t(s.state) > 4 || s.action > 4 || s.remainingMs > 30000 || s.eligible > 8
+    if (uint32_t(s.state) > 4 || s.action > 4 || s.remainingMs > 30000 || s.eligible > kMaxPlayers
         || s.yes > s.eligible || s.no > s.eligible - s.yes || s.required != (s.eligible * 51 + 99) / 100
-        || s.caller >= 8 || s.canVote > 1 || s.voted > 1 || s.cooldownMs > 120000 || s.rejected > 1
+        || s.caller >= kMaxPlayers || s.canVote > 1 || s.voted > 1 || s.cooldownMs > 120000 || s.rejected > 1
         || !voteText(s.target, VoteNameBytes) || !voteText(s.notice, 160)) return false;
     if (s.state == VoteState::Idle)
         return !s.id && !s.action && !s.eligible && !s.remainingMs && !s.canVote && !s.voted && s.target.empty();

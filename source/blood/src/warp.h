@@ -28,6 +28,11 @@ struct ZONE {
     short sectnum, ang;
 };
 extern ZONE gStartZone[kMaxPlayers];
+extern int gStartZoneCount;
+#ifdef NOONE_EXTENSIONS
+extern ZONE gTeamStartZones[2][kMaxPlayers];
+extern int gTeamStartZoneCount[2];
+#endif
 
 void warpInit(void);
 int CheckLink(spritetype *pSprite);

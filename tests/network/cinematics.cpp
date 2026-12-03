@@ -13,8 +13,8 @@ static netcinematic::State scene()
     netcinematic::State state;
     state.id = 42;
     state.active = true;
-    state.participants = 0xa5;
-    state.done = 0x81;
+    state.participants = 0x80a5;
+    state.done = 0x8081;
     state.descriptor.video = "movie/cs1.smk";
     state.descriptor.audio = "movie/cs1822m.wav";
     state.descriptor.audioResource = 4321;
@@ -48,8 +48,8 @@ static void rejectedState(const std::vector<uint8_t>& packet)
     netcinematic::State unchanged = scene();
     netwire::Reader reader(packet.data(), packet.size());
     CHECK(!netcinematic::readState(reader, unchanged));
-    CHECK(unchanged.id == 42 && unchanged.active && unchanged.participants == 0xa5 &&
-        unchanged.done == 0x81 && unchanged.descriptor.video == "movie/cs1.smk");
+    CHECK(unchanged.id == 42 && unchanged.active && unchanged.participants == 0x80a5 &&
+        unchanged.done == 0x8081 && unchanged.descriptor.video == "movie/cs1.smk");
 }
 
 static void paths()
@@ -93,7 +93,7 @@ static void packets()
     roundTrip(state);
     netwire::Writer longest;
     CHECK(netcinematic::writeState(longest, state));
-    CHECK(longest.data.size() == 16 + 2 * netcinematic::MaxPath);
+    CHECK(longest.data.size() == 18 + 2 * netcinematic::MaxPath);
     for (size_t length = 0; length < longest.data.size(); ++length)
         rejectedState(std::vector<uint8_t>(longest.data.begin(), longest.data.begin() + length));
     longest.data.push_back(0);
@@ -109,24 +109,24 @@ static void packets()
     malformed[4] = 2; // Boolean fields have a canonical representation.
     rejectedState(malformed);
     malformed = valid.data;
-    malformed[6] = 0xff; // Done must be a subset of the cohort.
+    malformed[8] = 0xff; // Done must be a subset of the cohort.
     rejectedState(malformed);
     malformed = valid.data;
-    malformed[7] = 3; // Unknown scene kind.
+    malformed[9] = 3; // Unknown scene kind.
     rejectedState(malformed);
     malformed = valid.data;
-    malformed[8] = 0xfe;
-    malformed[9] = malformed[10] = malformed[11] = 0xff; // Resource -2.
+    malformed[10] = 0xfe;
+    malformed[11] = malformed[12] = malformed[13] = 0xff; // Resource -2.
     rejectedState(malformed);
     malformed = valid.data;
-    malformed[12] = 0xff;
-    malformed[13] = 0xff; // Oversize path length.
+    malformed[14] = 0xff;
+    malformed[15] = 0xff; // Oversize path length.
     rejectedState(malformed);
     malformed = valid.data;
-    malformed[14] = '/'; // Absolute path.
+    malformed[16] = '/'; // Absolute path.
     rejectedState(malformed);
     malformed = valid.data;
-    malformed[14] = '\0';
+    malformed[16] = '\0';
     rejectedState(malformed);
 
     const auto invalidWrite = [](const netcinematic::State& invalid) {
@@ -150,7 +150,7 @@ static void packets()
     roundTrip(state);
     netwire::Writer released;
     CHECK(netcinematic::writeState(released, state));
-    CHECK(released.data.size() == 7);
+    CHECK(released.data.size() == 9);
     released.data.push_back(0);
     rejectedState(released.data);
 
@@ -158,8 +158,8 @@ static void packets()
     for (unsigned participants = 0; participants <= 255; ++participants)
         for (unsigned done = 0; done <= 255; ++done)
         {
-            state.participants = uint8_t(participants);
-            state.done = uint8_t(done);
+            state.participants = uint16_t(participants << 8) | uint16_t(participants);
+            state.done = uint16_t(done << 8) | uint16_t(done);
             netwire::Writer writer;
             const bool expected = (done & ~participants) == 0;
             CHECK(netcinematic::writeState(writer, state) == expected);
@@ -217,7 +217,7 @@ static void barriers()
 
     for (unsigned mask = 1; mask <= 255; ++mask)
     {
-        CHECK(barrier.start(42, uint8_t(mask)));
+        CHECK(barrier.start(42, uint16_t(mask)));
         CHECK(!barrier.complete());
         CHECK(!barrier.start(0, 0));
         CHECK(barrier.id() == 42 && barrier.participants() == mask);
@@ -234,19 +234,26 @@ static void barriers()
             CHECK(!barrier.markDone(42, slot)); // Duplicated UDP packets are harmless.
         }
         CHECK(barrier.complete());
-        CHECK(!barrier.markDone(42, 8));
+        CHECK(!barrier.markDone(42, kMaxPlayers));
         CHECK(!barrier.markDone(42, std::numeric_limits<unsigned>::max()));
         for (unsigned keep = 0; keep <= 255; ++keep)
         {
-            CHECK(barrier.start(43, uint8_t(mask)));
+            CHECK(barrier.start(43, uint16_t(mask)));
             for (unsigned slot = 0; slot < 8; ++slot)
                 barrier.markDone(43, slot);
-            barrier.updateParticipants(uint8_t(keep));
+            barrier.updateParticipants(uint16_t(keep));
             CHECK(barrier.done() == (mask & keep));
             CHECK(barrier.participants() == keep);
             CHECK(barrier.complete() == ((keep & ~mask) == 0));
         }
     }
+    CHECK(barrier.start(50, UINT16_MAX));
+    for (unsigned slot = 0; slot < kMaxPlayers; ++slot)
+        CHECK(barrier.markDone(50, slot));
+    CHECK(barrier.complete());
+    barrier.updateParticipants(1u << (kMaxPlayers - 1));
+    CHECK(barrier.done() == (1u << (kMaxPlayers - 1)));
+    CHECK(barrier.complete());
     CHECK(barrier.start(51, 3));
     CHECK(barrier.markDone(51, 1));
     barrier.updateParticipants(1); // Slot 1 disconnects.

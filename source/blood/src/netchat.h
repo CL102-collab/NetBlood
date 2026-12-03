@@ -47,7 +47,7 @@ inline bool readRequest(netwire::Reader& reader, Request& request)
 
 inline bool writeMessage(netwire::Writer& writer, const Message& message)
 {
-    if (message.sender >= 8 || !validText(message.text)) return false;
+    if (message.sender >= kMaxPlayers || !validText(message.text)) return false;
     writer.u8(uint8_t(message.sender));
     writer.text(message.text, MaxTextBytes);
     return true;
@@ -60,7 +60,7 @@ inline bool readMessage(netwire::Reader& reader, Message& message)
     Message candidate;
     candidate.sender = reader.u8();
     candidate.text = reader.text(MaxTextBytes);
-    if (!reader.end() || candidate.sender >= 8 || !validText(candidate.text)) return false;
+    if (!reader.end() || candidate.sender >= kMaxPlayers || !validText(candidate.text)) return false;
     message = candidate;
     return true;
 }

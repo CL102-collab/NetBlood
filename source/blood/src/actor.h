@@ -180,7 +180,7 @@ extern short gAffectedXWalls[kMaxXWalls];
 void DudeToGibCallback1(int, int nXSprite);
 template<typename T> bool IsPlayerSprite(T const * const pSprite)
 {
-    return pSprite->type >= kDudePlayer1 && pSprite->type <= kDudePlayer8;
+    return playerSlotFromSpriteType(pSprite->type) >= 0;
 }
 
 template<typename T> bool IsDudeSprite(T const * const pSprite)

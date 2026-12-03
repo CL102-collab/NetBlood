@@ -689,21 +689,22 @@ void draw(bool show)
         uint32_t age = timerGetTicks() - snapshotTime;
         netLagFrame(int(std::min(age,60000u)) - int(1000/TickRate));
         netLagometerDisconnect(age > 1000 && inGame());
-        netLagDraw();
+        netLagDraw(scale(ydim, fragbarheight(), 200));
     }
     if (show || forceScores || rules::intermission()) scoreboard();
     int32_t left = int32_t(voteUntil - timerGetTicks());
     if (left <= 0) voteRunning = false;
     if (voteRunning && left > 0 && left <= int32_t(netvote::DurationMs))
     {
-        minitext(8,25,voteLabel.c_str(),0,2|8|16);
+        int const labelY = std::max(25, fragbarheight() + 1);
+        minitext(8,labelY,voteLabel.c_str(),0,2|8|16);
         char label[100];
         uint32_t bit = playerSlot(localPlayer()) ? 1u << localPlayer() : 0;
         const char* prompt = !(voteEligibleMask & bit) ? "SPECTATING VOTE" :
             (voteVotedMask & bit) ? "VOTE RECORDED" : "F1 YES / F2 NO";
         std::snprintf(label,sizeof(label),"YES %u  NO %u  NEED %u/%u  %ds  %s",voteYes,voteNo,
                       (voteEligible*51+99)/100,voteEligible,(left+999)/1000,prompt);
-        minitext(8,33,label,0,2|8|16);
+        minitext(8,labelY+8,label,0,2|8|16);
     }
 }
 

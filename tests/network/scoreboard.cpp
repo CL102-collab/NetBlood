@@ -20,7 +20,7 @@ static netscoreboard::State fixture(unsigned count)
         row.score = static_cast<int>(slot) - 3;
         row.livesRemaining = static_cast<int>(slot) - 1;
         row.downed = row.livesRemaining > 0 && slot % 2;
-        row.giveUpTicks = row.downed ? slot * 10 : 0;
+        row.giveUpTicks = row.downed ? slot * 5 : 0;
         row.pingMs = slot * 99;
         row.elapsedMinutes = slot * 60;
         row.name = slot ? "FifteenChars123" : "Player One";
@@ -153,8 +153,8 @@ static void malformed()
     // Mutate actual wire payloads so reader validation is independently covered.
     state = fixture(1); state.rows[0].name = "X"; state.rows[0].country = "US";
     auto const good = encode(state);
-    auto bad = good; bad[0] = 9; reject(bad);
-    bad = good; bad[1] = 8; reject(bad);
+    auto bad = good; bad[0] = netscoreboard::MaxPlayers + 1; reject(bad);
+    bad = good; bad[1] = netscoreboard::MaxPlayers; reject(bad);
     bad = good; bad[2] = 2; reject(bad);
     bad = good; bad[3] = 0; reject(bad);
     bad = good; bad[7] = 0xff; bad[8] = 0xff; reject(bad);

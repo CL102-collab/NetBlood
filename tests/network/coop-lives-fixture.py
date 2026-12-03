@@ -69,8 +69,8 @@ def _extended(reference, data1=0):
     return data
 
 
-def lives_map(revision=0):
-    """Return BLM6 bytes with 3 sectors, 12 walls, 8 starts, 5 items, 1 enemy.
+def lives_map(revision=0, starts=STARTS):
+    """Return BLM6 bytes with 3 sectors, 12 walls, indexed starts, 5 items, 1 enemy.
 
     Platform: x=-8192..0, y=-8192..-6144, floor z=0, ceiling z=-32768.
     East pit: x=0..32768, same y range, floor z=262144.
@@ -81,12 +81,12 @@ def lives_map(revision=0):
     data = bytearray(6 + 37 + 2)  # Header and one sky offset (skybits=0).
     data[:4] = b"BLM\x1a"
     _u16(data, 4, 0x600)
-    for offset, value in zip((6, 10, 14), STARTS[0]):
+    for offset, value in zip((6, 10, 14), starts[0]):
         _u32(data, offset, value)
     _u32(data, 6 + 0x1b, revision)
     _u16(data, 6 + 0x1f, 3)
     _u16(data, 6 + 0x21, 12)
-    _u16(data, 6 + 0x23, 14)
+    _u16(data, 6 + 0x23, len(starts) + len(PICKUP_TYPES) + 1)
 
     for index, floor_z in enumerate((0, 262144, 0)):
         sector = bytearray(40)
@@ -115,7 +115,7 @@ def lives_map(revision=0):
         _u16(wall, 30, -1)
         data += wall
 
-    for slot, position in enumerate(STARTS):
+    for slot, position in enumerate(starts):
         # warpInit consumes type 1 for co-op, indexed by XSPRITE.data1. Type 2
         # would work only in bloodbath/teams and leave co-op starts overlapping.
         data += _sprite(position, 0, 0, 1, extra=slot + 1)
@@ -125,6 +125,6 @@ def lives_map(revision=0):
                              (100, 2552, 32), (140, 2628, 64), (63, 809, 48)):
         data += _sprite(PICKUP_POSITION, 0, 3, kind, tile, size)
 
-    data += _sprite(MONSTER_POSITION, 2, 6, MONSTER_TYPE, angle=1024, extra=9)
-    data += _extended(13)
+    data += _sprite(MONSTER_POSITION, 2, 6, MONSTER_TYPE, angle=1024, extra=len(starts) + 1)
+    data += _extended(len(starts) + len(PICKUP_TYPES))
     return bytes(data) + struct.pack("<I", zlib.crc32(data))

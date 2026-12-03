@@ -444,7 +444,7 @@ char powerupActivate(PLAYER *pPlayer, int nPowerUp)
             else if (isShrinked(pPlayer->pSprite)) playerDeactivateShrooms(pPlayer);
             else {
                 playerSizeGrow(pPlayer, 2);
-                if (powerupCheck(&gPlayer[pPlayer->pSprite->type - kDudePlayer1], kPwUpShadowCloak) > 0) {
+                if (powerupCheck(pPlayer, kPwUpShadowCloak) > 0) {
                     powerupDeactivate(pPlayer, kPwUpShadowCloak);
                     pPlayer->pwUpTime[kPwUpShadowCloak] = 0;
                 }
@@ -837,11 +837,11 @@ void playerStart(int nPlayer, int bNewLevel)
     #ifdef NOONE_EXTENSIONS
     // let's check if there is positions of teams is specified
     // if no, pick position randomly, just like it works in vanilla.
-    else if (gModernMap && gGameOptions.nGameType == kGameTypeTeams && gTeamsSpawnUsed == true) {
+    else if (gModernMap && gGameOptions.nGameType == kGameTypeTeams && gTeamStartZoneCount[pPlayer->teamId != 0]) {
         int maxRetries = 5;
         while (maxRetries-- > 0) {
-            if (pPlayer->teamId == 0) pStartZone = &gStartZoneTeam1[Random(3)];
-            else pStartZone = &gStartZoneTeam2[Random(3)];
+            int const team = pPlayer->teamId != 0;
+            pStartZone = &gTeamStartZones[team][Random(gTeamStartZoneCount[team])];
 
             if (maxRetries != 0) {
                 // check if there is no spawned player in selected zone
@@ -861,7 +861,7 @@ void playerStart(int nPlayer, int bNewLevel)
     }
     #endif
     else {
-        pStartZone = &gStartZone[Random(8)];
+        pStartZone = &gStartZone[Random(gStartZoneCount)];
     }
 
     if (!VanillaMode())
@@ -873,7 +873,8 @@ void playerStart(int nPlayer, int bNewLevel)
     pPlayer->pSprite = pSprite;
     pPlayer->pXSprite = pXSprite;
     pPlayer->nSprite = pSprite->index;
-    DUDEINFO *pDudeInfo = &dudeInfo[kDudePlayer1 + nPlayer - kDudeBase];
+    int const playerType = playerSpriteType(nPlayer);
+    DUDEINFO *pDudeInfo = getDudeInfo(playerType);
     pPlayer->pDudeInfo = pDudeInfo;
     playerSetRace(pPlayer, kModeHuman);
     playerResetPosture(pPlayer);
@@ -886,7 +887,7 @@ void playerStart(int nPlayer, int bNewLevel)
     pSprite->pal = 11+(pPlayer->teamId&3);
     pPlayer->angold = pSprite->ang = pStartZone->ang;
     pPlayer->q16ang = fix16_from_int(pSprite->ang);
-    pSprite->type = kDudePlayer1+nPlayer;
+    pSprite->type = playerType;
     pSprite->clipdist = pDudeInfo->clipdist;
     pSprite->flags = 15;
     pXSprite->burnTime = 0;
@@ -2211,9 +2212,9 @@ void playerFrag(PLAYER *pKiller, PLAYER *pVictim)
     dassert(pVictim != NULL);
     
     char buffer[128] = "";
-    int nKiller = pKiller->pSprite->type-kDudePlayer1;
+    int nKiller = playerSlotFromSpriteType(pKiller->pSprite->type);
     dassert(nKiller >= 0 && nKiller < kMaxPlayers);
-    int nVictim = pVictim->pSprite->type-kDudePlayer1;
+    int nVictim = playerSlotFromSpriteType(pVictim->pSprite->type);
     dassert(nVictim >= 0 && nVictim < kMaxPlayers);
     if (myconnectindex == connecthead)
     {
@@ -2286,7 +2287,7 @@ void FragPlayer(PLAYER *pPlayer, int nSprite)
         pSprite = &sprite[nSprite];
     if (pSprite && IsPlayerSprite(pSprite))
     {
-        PLAYER *pKiller = &gPlayer[pSprite->type - kDudePlayer1];
+        PLAYER *pKiller = &gPlayer[playerSlotFromSpriteType(pSprite->type)];
         playerFrag(pKiller, pPlayer);
         int nTeam1 = pKiller->teamId&1;
         int nTeam2 = pPlayer->teamId&1;
@@ -2719,7 +2720,7 @@ void PlayerSurvive(int, int nXSprite)
         sfxPlay3DSound(pSprite, 3009, 0, 6);
         if (IsPlayerSprite(pSprite))
         {
-            PLAYER *pPlayer = &gPlayer[pSprite->type-kDudePlayer1];
+            PLAYER *pPlayer = &gPlayer[playerSlotFromSpriteType(pSprite->type)];
             if (netIsServer())
             {
                 sprintf(buffer, "%s lives again!", gProfile[pPlayer->nPlayer].name);
@@ -2768,20 +2769,47 @@ public:
     virtual void Save(void);
 };
 
+// Match the original PLAYER records, which have eight frag entries. Keep the
+// records in a single block to preserve the save file's compression framing.
+static constexpr size_t kSavedPlayerPrefix = offsetof(PLAYER, fragInfo) + sizeof(int) * kSavePlayerSlots;
+static constexpr size_t kPlayerSuffixOffset = offsetof(PLAYER, teamId);
+static constexpr size_t kSavedPlayerSuffix = sizeof(PLAYER) - kPlayerSuffixOffset;
+static constexpr size_t kSavedPlayerSize = kSavedPlayerPrefix + kSavedPlayerSuffix;
+static_assert(kSavePlayerSlots <= kMaxPlayers, "Save slots must fit in the player tables");
+static_assert(kSavedPlayerSize % alignof(PLAYER) == 0, "Save records must retain their original alignment");
+
 void PlayerLoadSave::Load(void)
 {
-
-    Read(gPlayerScores, sizeof(gPlayerScores));
+    Read(gPlayerScores, sizeof(gPlayerScores[0]) * kSavePlayerSlots);
     Read(&gNetPlayers, sizeof(gNetPlayers));
-    Read(&gProfile, sizeof(gProfile));
-    Read(&gPlayer, sizeof(gPlayer));
+    if (gNetPlayers < 1 || gNetPlayers > kSavePlayerSlots)
+        ThrowError("Invalid player count in saved game");
+    Read(gProfile, sizeof(gProfile[0]) * kSavePlayerSlots);
+    unsigned char savedPlayers[kSavePlayerSlots][kSavedPlayerSize];
+    Read(savedPlayers, sizeof(savedPlayers));
+    for (int i = 0; i < kSavePlayerSlots; ++i)
+    {
+        auto *player = reinterpret_cast<unsigned char *>(&gPlayer[i]);
+        memcpy(player, savedPlayers[i], kSavedPlayerPrefix);
+        memset(player + kSavedPlayerPrefix, 0, kPlayerSuffixOffset - kSavedPlayerPrefix);
+        memcpy(player + kPlayerSuffixOffset, savedPlayers[i] + kSavedPlayerPrefix, kSavedPlayerSuffix);
+    }
     #ifdef NOONE_EXTENSIONS
-        Read(&gPlayerCtrl, sizeof(gPlayerCtrl));
+        Read(gPlayerCtrl, sizeof(gPlayerCtrl[0]) * kSavePlayerSlots);
     #endif
+    for (int i = kSavePlayerSlots; i < kMaxPlayers; ++i)
+    {
+        gPlayerScores[i] = 0;
+        gProfile[i] = {};
+        gPlayer[i] = {};
+        #ifdef NOONE_EXTENSIONS
+            gPlayerCtrl[i] = {};
+        #endif
+    }
     for (int i = 0; i < gNetPlayers; i++) {
         gPlayer[i].pSprite = &sprite[gPlayer[i].nSprite];
         gPlayer[i].pXSprite = &xsprite[gPlayer[i].pSprite->extra];
-        gPlayer[i].pDudeInfo = &dudeInfo[gPlayer[i].pSprite->type-kDudeBase];
+        gPlayer[i].pDudeInfo = getDudeInfo(gPlayer[i].pSprite->type);
         
     #ifdef NOONE_EXTENSIONS
         // load qav scene
@@ -2806,13 +2834,19 @@ void PlayerLoadSave::Load(void)
 
 void PlayerLoadSave::Save(void)
 {
-    Write(gPlayerScores, sizeof(gPlayerScores));
+    Write(gPlayerScores, sizeof(gPlayerScores[0]) * kSavePlayerSlots);
     Write(&gNetPlayers, sizeof(gNetPlayers));
-    Write(&gProfile, sizeof(gProfile));
-    Write(&gPlayer, sizeof(gPlayer));
-    
+    Write(gProfile, sizeof(gProfile[0]) * kSavePlayerSlots);
+    unsigned char savedPlayers[kSavePlayerSlots][kSavedPlayerSize];
+    for (int i = 0; i < kSavePlayerSlots; ++i)
+    {
+        auto const *player = reinterpret_cast<unsigned char const *>(&gPlayer[i]);
+        memcpy(savedPlayers[i], player, kSavedPlayerPrefix);
+        memcpy(savedPlayers[i] + kSavedPlayerPrefix, player + kPlayerSuffixOffset, kSavedPlayerSuffix);
+    }
+    Write(savedPlayers, sizeof(savedPlayers));
     #ifdef NOONE_EXTENSIONS
-    Write(&gPlayerCtrl, sizeof(gPlayerCtrl));
+        Write(gPlayerCtrl, sizeof(gPlayerCtrl[0]) * kSavePlayerSlots);
     #endif
 }
 

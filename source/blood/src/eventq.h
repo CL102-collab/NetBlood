@@ -22,6 +22,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 //-------------------------------------------------------------------------
 #pragma once
 #include "callback.h"
+#include "playerlimits.h"
 enum {
 kChannelZero                        = 0,
 kChannelSetTotalSecrets             = 1,
@@ -50,6 +51,7 @@ kChannelPlayer4,
 kChannelPlayer5,
 kChannelPlayer6,
 kChannelPlayer7,
+kChannelPlayerLast                  = kChannelPlayer0 + kMaxPlayers - 1,
 // channel of event causer
 kChannelEventCauser                 = 50,
 // map requires modern features to work properly
@@ -58,6 +60,7 @@ kChannelMapModernRev2                = 61,
 /////////////////////////////
 kChannelTeamAFlagCaptured           = 80,
 kChannelTeamBFlagCaptured,
+kChannelRemoteBomb8                 = 82,
 kChannelRemoteBomb0                 = 90,
 kChannelRemoteBomb1,
 kChannelRemoteBomb2,
@@ -70,6 +73,11 @@ kChannelUser                        = 100,
 kChannelUserMax                     = 1024,
 kChannelMax                         = 4096,
 };
+
+constexpr int remoteBombChannel(int player)
+{
+    return player < kLegacyBloodPlayers ? kChannelRemoteBomb0 + player : kChannelRemoteBomb8 + player - kLegacyBloodPlayers;
+}
 
 struct RXBUCKET
 {
@@ -127,7 +135,7 @@ kCmdNumbericMax             = 255,
 };
 
 inline bool playerRXRngIsFine(int rx) {
-    return (rx >= kChannelPlayer0 && rx < kChannelPlayer7);
+    return (rx >= kChannelPlayer0 && rx <= kChannelPlayerLast);
 }
 
 inline bool channelRangeIsFine(int channel) {

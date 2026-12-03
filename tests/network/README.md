@@ -70,7 +70,7 @@ The checks include:
 - Player hitscan history and restoration, fractional rewind, the one-second
   limit, shooter exclusion, and history invalidation across lives and teleports.
   The synthetic map runs production Build hitscan with both plain and tracked
-  sprite fields, including a full eight-player sector-list restoration. It
+  sprite fields, including sector-list restoration with all 16 players. It
   requires no licensed game data or display. The sanitizer build excludes
   legacy negative fixed-point shifts in `engine.cpp` from shift-base checks;
   the new rewind code receives full ASan/UBSan instrumentation.
@@ -150,6 +150,18 @@ establish map-transition coverage. `--timeout` adjusts startup/join deadlines.
 (5) for graphical processes; that renderer must be enabled in the tested build.
 The input harness uses Linux `LD_PRELOAD` and a FIFO; it is not a Windows runtime
 test. Windows compilation and execution must be reported separately.
+
+Run the 16-player capacity test under the same X11 and game asset setup.
+
+```sh
+python3 tests/network/capacity.py --assets /path/to/blood-1.21
+```
+
+The harness checks that slot 15 spawns, moves, appears on the scoreboard, and
+can be reused after disconnect. It also checks that a 17th player receives a
+server-full rejection. Add `--listen` to count the graphical host toward the
+16 slots, or `--scoreboard-screenshot` to capture the roster with a 320×200
+rendering area.
 
 ## Public and team chat
 
@@ -265,7 +277,7 @@ exclusive.
 | --- | --- |
 | `-port` | UDP port 1–65535; default 23513 |
 | `-gametype` | `coop` (default), `bloodbath`, `teams` |
-| `-maxplayers` | 1–8; default 8; `-server N` remains an alias for the cap |
+| `-maxplayers` | 1–16; default 8; `-server N` remains an alias for the cap |
 | `-timelimit` | Integer minutes 0–10080; 0 (default) means unlimited |
 | `-scorelimit` | 0–2147483647; 0 (default) means unlimited; Bloodbath or teams only |
 | `-autoaim` | `on` (default) or `off`, applied to every player |
@@ -316,8 +328,9 @@ maps or restart games directly, start games, host another server, or change serv
 autoaim through their console or menus. Disconnecting explicitly returns to
 local play.
 
-The mandatory rule metadata, map-vote, cinematic, scoreboard and command view-time messages use wire protocol 9. Rebuild the server and all
-connected clients together; older network builds are incompatible. Legacy DOS
+The mandatory rule metadata, map-vote, cinematic, scoreboard and command
+view-time messages use wire protocol 10. Rebuild the server and all connected
+clients together. The game also plays version 9 packet demos, and legacy DOS
 input-demo recording and playback retain their original formats.
 
 Exercise CLI validation and live enforcement under the same X11/asset setup:
@@ -716,7 +729,7 @@ client receives a rejection explaining the mismatch; current clients keep the
 error and update guidance visible after disconnecting, including when an older
 server sends only its historical rejection packet.
 
-The harness checks real-server connections advertising protocols 7, 8 and 9,
+The harness checks real-server connections advertising protocols 9, 10 and 11,
 verifies the version/build advertisement arrives first, and confirms mismatched
 peers never enter gameplay. A normal current client must still join. Small ENet
 server fixtures then require older/newer protocols or send an old-format

@@ -321,7 +321,7 @@ void PlayerBubble(int nSprite) // 10
     spritetype *pSprite = &sprite[nSprite];
     if (IsPlayerSprite(pSprite))
     {
-        PLAYER *pPlayer = &gPlayer[pSprite->type-kDudePlayer1];
+        PLAYER *pPlayer = &gPlayer[playerSlotFromSpriteType(pSprite->type)];
         dassert(pPlayer != NULL);
         if (!pPlayer->bubbleTime)
             return;
@@ -399,7 +399,7 @@ void FinishHim(int nSprite) // 13
     if (nSprite < 0 || nSprite >= kMaxSprites) return;
     spritetype* pSprite = &sprite[nSprite];
     if (!IsPlayerSprite(pSprite) || pSprite->extra <= 0 || pSprite->extra >= kMaxXSprites
-        || !playerSeqPlaying(&gPlayer[pSprite->type - kDudePlayer1], 16)) return;
+        || !playerSeqPlaying(&gPlayer[playerSlotFromSpriteType(pSprite->type)], 16)) return;
     int const target = xsprite[pSprite->extra].target;
     if (target < 0 || target >= kMaxSprites) return;
     // The attacker may be a remote player, and dedicated servers have no gMe.
@@ -644,7 +644,7 @@ void DropVoodoo(int nSprite) // unused
     spritetype *pOwner = &sprite[nOwner];
     PLAYER *pPlayer;
     if (IsPlayerSprite(pOwner))
-        pPlayer = &gPlayer[pOwner->type-kDudePlayer1];
+        pPlayer = &gPlayer[playerSlotFromSpriteType(pOwner->type)];
     else
         pPlayer = NULL;
     if (!pPlayer)
@@ -675,7 +675,7 @@ void DropVoodoo(int nSprite) // unused
                 XSPRITE *pXSprite2 = &xsprite[nXSprite2];
                 PLAYER *pPlayer2;
                 if (IsPlayerSprite(pSprite2))
-                    pPlayer2 = &gPlayer[pSprite2->type-kDudePlayer1];
+                    pPlayer2 = &gPlayer[playerSlotFromSpriteType(pSprite2->type)];
                 else
                     pPlayer2 = NULL;
                 if (pXSprite2->health > 0 && (pPlayer2 || pXSprite2->key == 0))

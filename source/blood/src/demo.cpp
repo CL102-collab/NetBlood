@@ -86,6 +86,24 @@ static const DEMOVALIDATE *DemoValidationInfo(const char *name)
     return NULL;
 }
 
+static bool DemoValidPlayerList(const DEMOHEADER &header)
+{
+    if (header.nNetPlayers < 1 || header.nNetPlayers > kInputDemoPlayerSlots ||
+        unsigned(header.nMyConnectIndex) >= kInputDemoPlayerSlots)
+        return false;
+
+    bool seen[kInputDemoPlayerSlots] = {};
+    int playerCount = 0;
+    for (int player = header.nConnectHead; player != -1; player = header.connectPoints[player])
+    {
+        if (unsigned(player) >= kInputDemoPlayerSlots || seen[player])
+            return false;
+        seen[player] = true;
+        ++playerCount;
+    }
+    return playerCount == header.nNetPlayers && seen[header.nMyConnectIndex];
+}
+
 static void DemoValidationCheckHeader(const DEMOHEADER &header, int fileLength, const char *name)
 {
     auto const *info = DemoValidationInfo(name);
@@ -233,6 +251,12 @@ void CDemo::Write(GINPUT *pPlayerInputs)
         atf.nMyConnectIndex = myconnectindex;
         atf.nConnectHead = connecthead;
         memcpy(atf.connectPoints, connectpoint2, sizeof(atf.connectPoints));
+        if (!DemoValidPlayerList(atf))
+        {
+            LOG_F(WARNING, "Use packet demos to record multiplayer sessions with more than %d player slots", kInputDemoPlayerSlots);
+            Close();
+            return;
+        }
         memcpy(&m_gameOptions, &gGameOptions, sizeof(gGameOptions));
 #if B_BIG_ENDIAN == 1
         atf.signature = B_LITTLE32(atf.signature);
@@ -242,7 +266,7 @@ void CDemo::Write(GINPUT *pPlayerInputs)
         atf.nNetPlayers = B_LITTLE32(atf.nNetPlayers);
         atf.nMyConnectIndex = B_LITTLE16(atf.nMyConnectIndex);
         atf.nConnectHead = B_LITTLE16(atf.nConnectHead);
-        for (int i = 0; i < 8; i++)
+        for (int i = 0; i < kInputDemoPlayerSlots; ++i)
             atf.connectPoints[i] = B_LITTLE16(atf.connectPoints[i]);
 #endif
         fwrite(&atf, sizeof(DEMOHEADER), 1, hRFile);
@@ -273,7 +297,7 @@ void CDemo::Write(GINPUT *pPlayerInputs)
 
 void CDemo::Close(void)
 {
-    if (at0)
+    if (at0 && atb > 0)
     {
         if (atb&(kInputBufferSize-1))
             FlushInput(atb&(kInputBufferSize-1));
@@ -330,8 +354,13 @@ bool CDemo::SetupPlayback(const char *pzFile)
         }
     }
     int const headerBytes = kread(hPFile, &atf, sizeof(DEMOHEADER));
-    if (gDemoRunValidation && headerBytes != sizeof(DEMOHEADER))
-        DemoValidationError("Truncated demo header", demoName);
+    if (headerBytes != sizeof(DEMOHEADER))
+    {
+        if (gDemoRunValidation)
+            DemoValidationError("Truncated demo header", demoName);
+        Close();
+        return false;
+    }
 #if B_BIG_ENDIAN == 1
     atf.signature = B_LITTLE32(atf.signature);
     atf.nVersion = B_LITTLE16(atf.nVersion);
@@ -340,14 +369,16 @@ bool CDemo::SetupPlayback(const char *pzFile)
     atf.nNetPlayers = B_LITTLE32(atf.nNetPlayers);
     atf.nMyConnectIndex = B_LITTLE16(atf.nMyConnectIndex);
     atf.nConnectHead = B_LITTLE16(atf.nConnectHead);
-    for (int i = 0; i < 8; i++)
+    for (int i = 0; i < kInputDemoPlayerSlots; ++i)
         atf.connectPoints[i] = B_LITTLE16(atf.connectPoints[i]);
 #endif
     if (gDemoRunValidation)
         DemoValidationCheckHeader(atf, kfilelength(hPFile), demoName);
-    // if (aimHeight.signature != '\x1aMED' && aimHeight.signature != '\x1aMDE')
-    if (atf.signature != 0x1a4d4544 && atf.signature != 0x1a4d4445)
-        return 0;
+    if ((atf.signature != 0x1a4d4544 && atf.signature != 0x1a4d4445) || !DemoValidPlayerList(atf))
+    {
+        Close();
+        return false;
+    }
     m_bLegacy = atf.signature == 0x1a4d4544;
     if (m_bLegacy)
     {
@@ -496,25 +527,26 @@ _DEMOPLAYBACK:
                 atb = atf.nInputCount;
                 myconnectindex = atf.nMyConnectIndex;
                 connecthead = atf.nConnectHead;
-                for (int i = 0; i < 8; i++)
+                for (int i = 0; i < kInputDemoPlayerSlots; i++)
                     connectpoint2[i] = atf.connectPoints[i];
+                for (int i = kInputDemoPlayerSlots; i < kMaxPlayers; i++)
+                    connectpoint2[i] = -1;
                 memset(gNetFifoHead, 0, sizeof(gNetFifoHead));
                 gNetFifoTail = 0;
-                //memcpy(connectpoint2, aimHeight.connectPoints, sizeof(aimHeight.connectPoints));
                 memcpy(&gGameOptions, &m_gameOptions, sizeof(GAMEOPTIONS));
                 if (gDemoRunValidation)
                     gGameOptions.uGameFlags &= ~kGameFlagContinuing;
                 gGameOptions.nDifficultyQuantity = gGameOptions.nDifficulty;
                 gGameOptions.nDifficultyHealth = gGameOptions.nDifficulty;
                 gSkill = gGameOptions.nDifficulty;
-                for (int i = 0; i < 8; i++)
+                for (int i = 0; i < kInputDemoPlayerSlots; i++)
                     playerInit(i, 0);
                 // Legacy playback retains collision state across levels. Isolate
                 // validation cases without changing sprite allocation in gameplay.
                 if (gDemoRunValidation)
                     memset(gSpriteHit, 0, sizeof(gSpriteHit));
                 StartLevel(&gGameOptions);
-                for (int i = 0; i < 8; i++)
+                for (int i = 0; i < kInputDemoPlayerSlots; i++)
                 {
                     gProfile[i].nAutoAim = 1;
                     gProfile[i].nWeaponSwitch = 1;

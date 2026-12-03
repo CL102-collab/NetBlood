@@ -1,6 +1,7 @@
 // NBlood packet demos. Copyright (C) 2026 NBlood contributors.
 // SPDX-License-Identifier: GPL-2.0-only
 #include "netdemo.h"
+#include "playerlimits.h"
 
 #include <array>
 #include <cstdio>
@@ -161,7 +162,7 @@ bool netDemoStartRecording(const char *path, const NetDemoInfo &info, std::strin
     }
     gError.clear();
     if (!path || !*path || !info.protocolVersion || !info.tickRate || info.tickRate > 1000
-        || info.localSlot < -1 || info.localSlot >= 8 || info.mapName.empty()
+        || info.localSlot < -1 || info.localSlot >= kMaxPlayers || info.mapName.empty()
         || info.mapName.size() > kMaxMapNameBytes || info.mapName.find('\0') != std::string::npos)
     {
         error = gError = "Invalid packet demo metadata";
@@ -267,7 +268,7 @@ bool netDemoStartPlayback(const char *path, NetDemoInfo &info, std::string &erro
                 uint32_t const nameBytes = Get32(metadata.data() + 20);
                 parsed.mapName.assign(reinterpret_cast<const char *>(metadata.data() + kMetadataFixedBytes), size - kMetadataFixedBytes);
                 if (!parsed.protocolVersion || !parsed.tickRate || parsed.tickRate > 1000
-                    || (slot != 0xffffffffu && slot >= 8) || nameBytes != parsed.mapName.size()
+                    || (slot != 0xffffffffu && slot >= kMaxPlayers) || nameBytes != parsed.mapName.size()
                     || parsed.mapName.find('\0') != std::string::npos || Get32(metadata.data() + 24) != 0)
                     Fail(gPlayback, "Invalid packet demo metadata");
                 else

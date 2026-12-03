@@ -35,10 +35,10 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #endif
 
 ZONE gStartZone[kMaxPlayers];
+int gStartZoneCount = kLegacyBloodPlayers;
 #ifdef NOONE_EXTENSIONS
-    ZONE gStartZoneTeam1[kMaxPlayers];
-    ZONE gStartZoneTeam2[kMaxPlayers];
-    bool gTeamsSpawnUsed = false;
+ZONE gTeamStartZones[2][kMaxPlayers];
+int gTeamStartZoneCount[2];
 #endif
 void warpInit(void)
 {
@@ -47,8 +47,10 @@ void warpInit(void)
         gUpperLink[i] = -1;
         gLowerLink[i] = -1;
     }
+    unsigned markedStarts = 0;
+    gStartZoneCount = kLegacyBloodPlayers;
     #ifdef NOONE_EXTENSIONS
-    int team1 = 0; int team2 = 0; gTeamsSpawnUsed = false; // increment if team start positions specified.
+    gTeamStartZoneCount[0] = gTeamStartZoneCount[1] = 0;
     #endif
     for (int nSprite = 0; nSprite < kMaxSprites; nSprite++)
     {
@@ -59,55 +61,24 @@ void warpInit(void)
                 XSPRITE *pXSprite = &xsprite[nXSprite];
                 switch (pSprite->type) {
                     case kMarkerSPStart:
-                        if ((gGameOptions.nGameType <= kGameTypeCoop) && pXSprite->data1 >= 0 && pXSprite->data1 < kMaxPlayers) {
-                            ZONE *pZone = &gStartZone[pXSprite->data1];
-                            pZone->x = pSprite->x;
-                            pZone->y = pSprite->y;
-                            pZone->z = pSprite->z;
-                            pZone->sectnum = pSprite->sectnum;
-                            pZone->ang = pSprite->ang;
+                    case kMarkerMPStart: {
+                        bool const competition = gGameOptions.nGameType >= kGameTypeBloodBath;
+                        int const slot = pXSprite->data1;
+                        if ((pSprite->type == kMarkerMPStart) == competition && unsigned(slot) < kMaxPlayers) {
+                            ZONE const zone = { pSprite->x, pSprite->y, pSprite->z, pSprite->sectnum, pSprite->ang };
+                            gStartZone[slot] = zone;
+                            markedStarts |= 1u << slot;
+                            gStartZoneCount = max(gStartZoneCount, slot + 1);
+                            #ifdef NOONE_EXTENSIONS
+                            int const team = pXSprite->data2 - 1;
+                            if (gModernMap && gGameOptions.nGameType == kGameTypeTeams && unsigned(team) < 2 &&
+                                gTeamStartZoneCount[team] < kMaxPlayers)
+                                gTeamStartZones[team][gTeamStartZoneCount[team]++] = zone;
+                            #endif
                         }
                         DeleteSprite(nSprite);
                         break;
-                    case kMarkerMPStart:
-                        if (pXSprite->data1 >= 0 && pXSprite->data2 < kMaxPlayers) {
-                            if (gGameOptions.nGameType >= kGameTypeBloodBath) {
-                                // default if BB or teams without data2 specified
-                                ZONE* pZone = &gStartZone[pXSprite->data1];
-                                pZone->x = pSprite->x;
-                                pZone->y = pSprite->y;
-                                pZone->z = pSprite->z;
-                                pZone->sectnum = pSprite->sectnum;
-                                pZone->ang = pSprite->ang;
-                            
-                                #ifdef NOONE_EXTENSIONS
-                                    // fill player spawn position according team of player in TEAMS mode.
-                                    if (gModernMap && gGameOptions.nGameType == kGameTypeTeams) {
-                                        if (pXSprite->data2 == 1) {
-                                            pZone = &gStartZoneTeam1[team1];
-                                            pZone->x = pSprite->x;
-                                            pZone->y = pSprite->y;
-                                            pZone->z = pSprite->z;
-                                            pZone->sectnum = pSprite->sectnum;
-                                            pZone->ang = pSprite->ang;
-                                            team1++;
-
-                                        } else if (pXSprite->data2 == 2) {
-                                            pZone = &gStartZoneTeam2[team2];
-                                            pZone->x = pSprite->x;
-                                            pZone->y = pSprite->y;
-                                            pZone->z = pSprite->z;
-                                            pZone->sectnum = pSprite->sectnum;
-                                            pZone->ang = pSprite->ang;
-                                            team2++;
-                                        }
-                                    }
-                                #endif
-
-                            }
-                            DeleteSprite(nSprite);
-                        }
-                        break;
+                    }
                     case kMarkerUpLink:
                         gUpperLink[pSprite->sectnum] = nSprite;
                         pSprite->cstat |= 32768;
@@ -139,16 +110,10 @@ void warpInit(void)
         }
     }
     
-    #ifdef NOONE_EXTENSIONS
-    // check if there is enough start positions for teams, if any used
-    if (team1 > 0 || team2 > 0) {
-        gTeamsSpawnUsed = true;
-        if (team1 < kMaxPlayers / 2 || team2 < kMaxPlayers / 2) {
-            viewSetSystemMessage("At least 4 spawn positions for each team is recommended.");
-            viewSetSystemMessage("Team A positions: %d, Team B positions: %d.", team1, team2);
-        }
-    }
-    #endif
+    // Older maps only define positions for the original eight slots.
+    for (int slot = kLegacyBloodPlayers; slot < kMaxPlayers; ++slot)
+        if (!(markedStarts & (1u << slot)))
+            gStartZone[slot] = gStartZone[slot - kLegacyBloodPlayers];
 
     for (int i = 0; i < kMaxSectors; i++)
     {
@@ -318,14 +283,16 @@ public:
 
 void WarpLoadSave::Load()
 {
-    Read(gStartZone, sizeof(gStartZone));
+    Read(gStartZone, sizeof(gStartZone[0]) * kSavePlayerSlots);
+    for (int i = kSavePlayerSlots; i < kMaxPlayers; ++i)
+        gStartZone[i] = {};
     Read(gUpperLink, sizeof(gUpperLink));
     Read(gLowerLink, sizeof(gLowerLink));
 }
 
 void WarpLoadSave::Save()
 {
-    Write(gStartZone, sizeof(gStartZone));
+    Write(gStartZone, sizeof(gStartZone[0]) * kSavePlayerSlots);
     Write(gUpperLink, sizeof(gUpperLink));
     Write(gLowerLink, sizeof(gLowerLink));
 }

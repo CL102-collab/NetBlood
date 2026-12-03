@@ -399,7 +399,7 @@ static void thinkChase(spritetype *pSprite, XSPRITE *pXSprite)
         return;
     }
 
-    if (IsPlayerSprite(pTarget) && powerupCheck(&gPlayer[pTarget->type-kDudePlayer1], kPwUpShadowCloak) > 0) {
+    if (IsPlayerSprite(pTarget) && powerupCheck(&gPlayer[playerSlotFromSpriteType(pTarget->type)], kPwUpShadowCloak) > 0) {
         switch (pSprite->type) {
             case kDudeCerberusTwoHead:
                 aiNewState(pSprite, pXSprite, &cerberusSearch);

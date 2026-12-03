@@ -372,6 +372,24 @@ void evSend(int nIndex, int nType, int rxId, COMMAND_ID command, int causerID)
         event.causer = kCauserGame;
     #endif
 
+    if (rxId >= kChannelRemoteBomb8 && rxId <= kChannelRemoteBomb7)
+    {
+        for (int nSprite = headspritestat[kStatThing]; nSprite >= 0; nSprite = nextspritestat[nSprite])
+        {
+            spritetype* pSprite = &sprite[nSprite];
+            if (pSprite->flags & 32)
+                continue;
+            int nXSprite = pSprite->extra;
+            if (nXSprite > 0)
+            {
+                XSPRITE* pXSprite = &xsprite[nXSprite];
+                if (pXSprite->rxID == rxId)
+                    trMessageSprite(nSprite, event);
+            }
+        }
+        return;
+    }
+
     switch (rxId) {
     case kChannelTextOver:
         if (command >= kCmdNumberic) trTextOver(command - kCmdNumberic);
@@ -398,28 +416,6 @@ void evSend(int nIndex, int nType, int rxId, COMMAND_ID command, int causerID)
         if (command >= kCmdNumberic) levelTriggerSecret(command - kCmdNumberic);
         else viewSetSystemMessage("Invalid Trigger-Secret command by xobject #%d (object type %d)", nIndex, nType);
         break;
-    case kChannelRemoteBomb0:
-    case kChannelRemoteBomb1:
-    case kChannelRemoteBomb2:
-    case kChannelRemoteBomb3:
-    case kChannelRemoteBomb4:
-    case kChannelRemoteBomb5:
-    case kChannelRemoteBomb6:
-    case kChannelRemoteBomb7:
-        for (int nSprite = headspritestat[kStatThing]; nSprite >= 0; nSprite = nextspritestat[nSprite])
-        {
-            spritetype* pSprite = &sprite[nSprite];
-            if (pSprite->flags & 32)
-                continue;
-            int nXSprite = pSprite->extra;
-            if (nXSprite > 0)
-            {
-                XSPRITE* pXSprite = &xsprite[nXSprite];
-                if (pXSprite->rxID == rxId)
-                    trMessageSprite(nSprite, event);
-            }
-        }
-        return;
     case kChannelTeamAFlagCaptured:
     case kChannelTeamBFlagCaptured:
         for (int nSprite = headspritestat[kStatItem]; nSprite >= 0; nSprite = nextspritestat[nSprite])
@@ -447,7 +443,7 @@ void evSend(int nIndex, int nType, int rxId, COMMAND_ID command, int causerID)
         PLAYER* pPlayer = NULL;
         if (playerRXRngIsFine(rxId))
         {
-            if ((pPlayer = getPlayerById((rxId - kChannelPlayer7) + kMaxPlayers)) != NULL)
+            if ((pPlayer = getPlayerById(rxId - kChannelPlayer0 + 1)) != NULL)
             {
                 if (command == kCmdEventKillFull)
                     evKill(pPlayer->nSprite, OBJ_SPRITE);
@@ -460,7 +456,7 @@ void evSend(int nIndex, int nType, int rxId, COMMAND_ID command, int causerID)
         }
         else if (rxId == kChannelAllPlayers)
         {
-            for (int i = 0; i < kMaxPlayers; i++)
+            for (int i = 1; i <= kMaxPlayers; ++i)
             {
                 if ((pPlayer = getPlayerById(i)) != NULL)
                 {

@@ -19,7 +19,6 @@
 namespace
 {
 constexpr unsigned HistorySize = kTicsPerSec + 1;
-static_assert(kMaxPlayers == 8, "Update the rewind scope's fixed player storage");
 struct Sample
 {
     uspritetype value = {};
@@ -44,7 +43,7 @@ bool playerValid(int player)
     if (unsigned(p.nSprite) >= kMaxSprites || p.pSprite != &sprite[p.nSprite] || !p.pXSprite || p.pXSprite->health <= 0)
         return false;
     auto const &s = *p.pSprite;
-    return s.index == p.nSprite && s.type == kDudePlayer1 + player && s.statnum == kStatDude &&
+    return s.index == p.nSprite && s.type == playerSpriteType(player) && s.statnum == kStatDude &&
         unsigned(s.sectnum) < unsigned(numsectors);
 }
 bool matches(Sample const &sample, int player)
@@ -196,7 +195,7 @@ void NetLagCompensationScope::moveSector(int index, int target)
 NetLagCompensationScope::NetLagCompensationScope(spritetype *shooter)
 {
     if (!shooter || !netIsServer() || !netInServerTick() || rewinding || !frameCount) return;
-    int const player = shooter->type - kDudePlayer1;
+    int const player = playerSlotFromSpriteType(shooter->type);
     if (unsigned(player) >= kMaxPlayers || !playerValid(player) || shooter != gPlayer[player].pSprite) return;
     NetLagCompensationTime time;
     if (!netGetLagCompensationTime(player, time)) return;

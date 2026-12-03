@@ -22,7 +22,7 @@ struct State
 {
     uint32_t id = 0;
     bool active = false;
-    uint8_t participants = 0, done = 0;
+    uint16_t participants = 0, done = 0;
     Descriptor descriptor;
 };
 
@@ -82,8 +82,8 @@ inline bool writeState(netwire::Writer& writer, const State& state)
         return false;
     writer.u32(state.id);
     writer.u8(state.active ? 1 : 0);
-    writer.u8(state.participants);
-    writer.u8(state.done);
+    writer.u16(state.participants);
+    writer.u16(state.done);
     if (state.active)
     {
         writer.u8(static_cast<uint8_t>(state.descriptor.kind));
@@ -100,8 +100,8 @@ inline bool readState(netwire::Reader& reader, State& state)
     candidate.id = reader.u32();
     const uint8_t active = reader.u8();
     candidate.active = active != 0;
-    candidate.participants = reader.u8();
-    candidate.done = reader.u8();
+    candidate.participants = reader.u16();
+    candidate.done = reader.u16();
     if (active > 1)
         return false;
     if (candidate.active)
@@ -140,7 +140,7 @@ inline bool readDone(netwire::Reader& reader, Done& done)
 class Barrier
 {
 public:
-    bool start(uint32_t id, uint8_t participants)
+    bool start(uint32_t id, uint16_t participants)
     {
         if (!id)
             return false;
@@ -160,7 +160,7 @@ public:
 
     // Disconnects must remove a slot before a new connection reuses it. This
     // clears that slot's acknowledgement even if it rejoins the same scene.
-    void updateParticipants(uint8_t participants)
+    void updateParticipants(uint16_t participants)
     {
         if (!id_)
             return;
@@ -171,9 +171,9 @@ public:
 
     bool markDone(uint32_t id, unsigned slot)
     {
-        if (!id_ || id != id_ || slot >= 8)
+        if (!id_ || id != id_ || slot >= kMaxPlayers)
             return false;
-        const uint8_t bit = static_cast<uint8_t>(1u << slot);
+        const uint16_t bit = uint16_t(1u << slot);
         if (!(participants_ & bit) || (done_ & bit))
             return false;
         done_ |= bit;
@@ -186,12 +186,12 @@ public:
     }
 
     uint32_t id() const { return id_; }
-    uint8_t participants() const { return participants_; }
-    uint8_t done() const { return done_; }
+    uint16_t participants() const { return participants_; }
+    uint16_t done() const { return done_; }
 
 private:
     uint32_t id_ = 0;
-    uint8_t participants_ = 0, done_ = 0;
+    uint16_t participants_ = 0, done_ = 0;
     bool everHadParticipants_ = false;
 };
 

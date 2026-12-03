@@ -164,6 +164,8 @@ THINGINFO_EXTRA gThingInfoExtra[] = {
     true,
 };
 
+static constexpr DUDEINFO_EXTRA kPlayerDudeInfoExtra = { false, false, 0, 6, 9, 9, 10, 11 };
+
 DUDEINFO_EXTRA gDudeInfoExtra[] = {
     
     { false,  false,  -1, -1, -1, -1, -1, -1 },     // 200
@@ -197,14 +199,14 @@ DUDEINFO_EXTRA gDudeInfoExtra[] = {
     { false,  false,  0, 7, 0, 7, -1, -1 },         // 228
     { false,  false,  0, 8, 0, 8, -1, -1 },         // 229
     { false,  false,  0, 9, 13, 13, 17, 14 },       // 230
-    { false,  false,  0, 6, 9, 9, 10, 11 },         // 231
-    { false,  false,  0, 6, 9, 9, 10, 11 },         // 232
-    { false,  false,  0, 6, 9, 9, 10, 11 },         // 233
-    { false,  false,  0, 6, 9, 9, 10, 11 },         // 234
-    { false,  false,  0, 6, 9, 9, 10, 11 },         // 235
-    { false,  false,  0, 6, 9, 9, 10, 11 },         // 236
-    { false,  false,  0, 6, 9, 9, 10, 11 },         // 237
-    { false,  false,  0, 6, 9, 9, 10, 11 },         // 238
+    kPlayerDudeInfoExtra,  // 231
+    kPlayerDudeInfoExtra,  // 232
+    kPlayerDudeInfoExtra,  // 233
+    kPlayerDudeInfoExtra,  // 234
+    kPlayerDudeInfoExtra,  // 235
+    kPlayerDudeInfoExtra,  // 236
+    kPlayerDudeInfoExtra,  // 237
+    kPlayerDudeInfoExtra,  // 238
     { false,  false,  3, 3, 3, 3, -1, -1 },         // 239
     { false,  false,  3, 3, 3, 3, -1, -1 },         // 240
     { false,  false,  3, 3, 3, 3, -1, -1 },         // 241
@@ -221,7 +223,17 @@ DUDEINFO_EXTRA gDudeInfoExtra[] = {
     { false,  false,  -1, -1, -1, -1, -1, -1 },     // 252
     { false,  false,  -1, -1, -1, -1, -1, -1 },     // 253
     { false,  false,  0, 4, 0, 4, 0, 4 },           // 254 (seq offsets is dude AI state offsets here!)
-    { false,  false,  -1, -1, -1, -1, -1, -1 },     // 255
+
+    // Players 9 through 16 use the same animation offsets.
+    kPlayerDudeInfoExtra,
+    kPlayerDudeInfoExtra,
+    kPlayerDudeInfoExtra,
+    kPlayerDudeInfoExtra,
+    kPlayerDudeInfoExtra,
+    kPlayerDudeInfoExtra,
+    kPlayerDudeInfoExtra,
+    kPlayerDudeInfoExtra,
+
 
 };
 
@@ -518,8 +530,7 @@ int nnExtGetStartHealth(spritetype* pSpr)
     if (IsDudeSprite(pSpr))
     {
         XSPRITE* pXSpr = xspriRangeIsFine(pSpr->extra) ? &xsprite[pSpr->extra] : NULL;
-        if (IsPlayerSprite(pSpr))       nRetn = gPlayerTemplate[pSpr->type - kDudePlayer1].startHealth;
-        else if (pXSpr && pXSpr->data4) nRetn = pXSpr->data4;
+        if (!IsPlayerSprite(pSpr) && pXSpr && pXSpr->data4) nRetn = pXSpr->data4;
         else                            nRetn = getDudeInfo(pSpr->type)->startHealth;
     }
 
@@ -579,7 +590,7 @@ char idListProcessFollowSprite(int32_t nSpr)
         {
             if (IsPlayerSprite(pTarg))
             {
-                PLAYER* pPlayer = &gPlayer[pTarg->type - kDudePlayer1];
+                PLAYER* pPlayer = &gPlayer[playerSlotFromSpriteType(pTarg->type)];
                 if (powerupCheck(pPlayer, kPwUpShadowCloak) > 0)
                     return kListSKIP;
             }
@@ -600,7 +611,7 @@ spritetype* nnExtSpawnDude(XSPRITE* pXSource, spritetype* pSprite, short nType, 
 
     spritetype* pDude = NULL;
     spritetype* pSource = &sprite[pXSource->reference];
-    if (nType < kDudeBase || nType >= kDudeMax || (pDude = actSpawnSprite(pSprite, kStatDude)) == NULL)
+    if (nType < kDudeBase || nType >= kDudeMapMax || (pDude = actSpawnSprite(pSprite, kStatDude)) == NULL)
         return NULL;
 
     XSPRITE* pXDude = &xsprite[pDude->extra];
@@ -782,7 +793,7 @@ bool nnExtIsImmune(spritetype* pSprite, int dmgType, int minScale) {
             return (thingInfo[pSprite->type - kThingBase].dmgControl[dmgType] <= minScale);
         else if (IsDudeSprite(pSprite))
         {
-            if (IsPlayerSprite(pSprite)) return (gPlayer[pSprite->type - kDudePlayer1].damageControl[dmgType]);
+            if (IsPlayerSprite(pSprite)) return (gPlayer[playerSlotFromSpriteType(pSprite->type)].damageControl[dmgType]);
             else if (pSprite->type == kDudeModernCustom) return (cdudeGet(pSprite->index)->GetDamage(-1, dmgType) <= minScale);
             else return (getDudeInfo(pSprite->type)->curDamage[dmgType] <= minScale);
         }
@@ -1472,7 +1483,7 @@ int randomGetDataValue(XSPRITE* pXSprite, int randType) {
             else bad++;
             break;
         case kRandomizeDude:
-            if (rData[i] >= kDudeBase && rData[i] < kDudeMax) break;
+            if (rData[i] >= kDudeBase && rData[i] < kDudeMapMax) break;
             else bad++;
             break;
         case kRandomizeTX:
@@ -4681,7 +4692,7 @@ PLAYER* helperOperateCheckPlayer(XSPRITE* pXSpr, EVENT* pEvn, int* nCompare)
 
     if ((pXSpr->txID == kChannelEventCauser || pXSpr->data1 == 0) && pEvn->causer < kCauserGame && IsPlayerSprite(&sprite[pEvn->causer]))
         nID = sprite[pEvn->causer].type;
-    else if (irngok(pXSpr->txID, kChannelPlayer0, kChannelPlayer7))
+    else if (playerRXRngIsFine(pXSpr->txID))
         nID = pXSpr->txID - kChannelPlayer0 + 1;
     else if (pXSpr->data1 > 0)      nID = pXSpr->data1;
     else if (gViewCam.active)       nID = gViewCam.nPlayer+1, anyPlayer = 1;
@@ -5326,7 +5337,7 @@ bool modernTypeOperateSprite(int nSprite, spritetype* pSprite, XSPRITE* pXSprite
                     pCSpr = pSprite;
                     pTSpr = pPlayer->pSprite;
 
-                    if (irngok(pXSprite->txID, kChannelPlayer0, kChannelPlayer7))
+                    if (playerRXRngIsFine(pXSprite->txID))
                     {
                         PLAYER* pPlayer2;
                         t = pXSprite->txID - kChannelPlayer0 + 1;
@@ -6790,7 +6801,7 @@ PLAYER* getPlayerById(short id) {
         }
 
     // absolute sprite type
-    } else if (id >= kDudePlayer1 && id <= kDudePlayer8) {
+    } else if (playerSlotFromSpriteType(id) >= 0) {
         for (int i = connecthead; i >= 0; i = connectpoint2[i]) {
             if (gPlayer[i].pSprite && id == gPlayer[i].pSprite->type)
                 return &gPlayer[i];
@@ -6832,13 +6843,13 @@ bool IsKillableDude(spritetype* pSprite) {
 }
 
 bool isGrown(spritetype* pSprite) {
-    if (powerupCheck(&gPlayer[pSprite->type - kDudePlayer1], kPwUpGrowShroom) > 0) return true;
+    if (powerupCheck(&gPlayer[playerSlotFromSpriteType(pSprite->type)], kPwUpGrowShroom) > 0) return true;
     else if (pSprite->extra >= 0 && xsprite[pSprite->extra].scale >= 512) return true;
     else return false;
 }
 
 bool isShrinked(spritetype* pSprite) {
-    if (powerupCheck(&gPlayer[pSprite->type - kDudePlayer1], kPwUpShrinkShroom) > 0) return true;
+    if (powerupCheck(&gPlayer[playerSlotFromSpriteType(pSprite->type)], kPwUpShrinkShroom) > 0) return true;
     else if (pSprite->extra >= 0 && xsprite[pSprite->extra].scale > 0 && xsprite[pSprite->extra].scale <= 128) return true;
     else return false;
 }
@@ -7274,10 +7285,10 @@ void killEffectGenCallbacks(XSPRITE* pXSource)
                         killEffectGenCallbacks(rxBucket[i].index);
                 }
             }
-            else if (rngok(pXSource->txID, kChannelPlayer0, kChannelPlayer0 + kMaxPlayers - 1))
+            else if (playerRXRngIsFine(pXSource->txID))
             {
                 // player sprites
-                PLAYER* pPlayer = getPlayerById(pXSource->txID - kChannelPlayer0);
+                PLAYER* pPlayer = getPlayerById(pXSource->txID - kChannelPlayer0 + 1);
                 if (pPlayer && pPlayer->nSprite >= 0)
                     killEffectGenCallbacks(pPlayer->nSprite);
             }

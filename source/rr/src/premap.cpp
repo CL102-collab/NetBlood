@@ -29,6 +29,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "demo.h"
 #include "savegame.h"
 #include "cmdline.h"
+#include "sbar.h"
 
 static int32_t g_whichPalForPlayer = 9;
 
@@ -710,7 +711,7 @@ void G_CacheMapData(void)
 
 extern int32_t fragbarheight(void)
 {
-    if (ud.screen_size > 0 && !(ud.statusbarflags & STATUSBAR_NOFRAGBAR)
+    if (gShowPlayerFrags && ud.screen_size >= 4 && !(ud.statusbarflags & STATUSBAR_NOFRAGBAR)
 #ifdef SPLITSCREEN_MOD_HACKS
         && !g_fakeMultiMode
 #endif
@@ -722,7 +723,7 @@ extern int32_t fragbarheight(void)
             if (i > j)
                 j = i;
 
-        return ((j + 3) >> 2) << 3;
+        return ((j >> 2) + 1) << 3;
     }
 
     return 0;

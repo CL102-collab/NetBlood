@@ -58,7 +58,7 @@ static void exhaustiveRosters()
     // zero through eight, including holes after disconnects. Exercise forward,
     // reversed, tied and non-slot-ordered 64-bit join chronology for each one.
     unsigned permutations = 1;
-    for (size_t slot = 0; slot < netteams::MaxPlayers; ++slot)
+    for (size_t slot = 0; slot < kLegacyBloodPlayers; ++slot)
         permutations *= 3;
     for (unsigned pattern = 0; pattern < permutations; ++pattern)
     {
@@ -193,7 +193,7 @@ static void exhaustiveShuffles()
     // Every absent/team-zero/team-one roster includes empty games, all eight
     // population sizes, unbalanced teams and disconnected holes in the roster.
     unsigned permutations = 1;
-    for (size_t slot = 0; slot < netteams::MaxPlayers; ++slot)
+    for (size_t slot = 0; slot < kLegacyBloodPlayers; ++slot)
         permutations *= 3;
     const uint32_t seeds[] = {0, 1, UINT32_C(0x12345678), UINT32_MAX};
     for (unsigned pattern = 0; pattern < permutations; ++pattern)

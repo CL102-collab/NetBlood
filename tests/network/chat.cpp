@@ -61,7 +61,7 @@ void roundtrip(const std::string& text)
     extra.push_back('!');
     rejectedRequest(extra);
 
-    for (uint32_t sender = 0; sender < 8; ++sender)
+    for (uint32_t sender = 0; sender < kMaxPlayers; ++sender)
     {
         netchat::Message message;
         message.sender = sender;
@@ -95,7 +95,7 @@ void roundtrip(const std::string& text)
 
 void validMessages()
 {
-    static_assert(netwire::Version == 9 && netwire::Chat == 7 && netwire::Intermission == 23 &&
+    static_assert(netwire::Version == 10 && netwire::Chat == 7 && netwire::Intermission == 23 &&
                   netwire::TeamChat == 24, "Public and recorded chat retain their protocol identifiers");
     netchat::Request request;
     request.text = "hello";
@@ -173,7 +173,7 @@ void invalidMessages()
         netchat::Request request;
         request.text.assign(length, 'a');
         netchat::Message message;
-        message.sender = 7;
+        message.sender = kMaxPlayers - 1;
         message.text = request.text;
         netwire::Writer writer;
         writer.data = {42};
@@ -184,10 +184,10 @@ void invalidMessages()
         writer.data.clear();
         writer.text(request.text, length);
         rejectedRequest(writer.data);
-        writer.data.insert(writer.data.begin(), 7);
+        writer.data.insert(writer.data.begin(), kMaxPlayers - 1);
         rejectedMessage(writer.data);
     }
-    for (uint32_t sender : {8u, 255u, 256u, std::numeric_limits<uint32_t>::max()})
+    for (uint32_t sender : {uint32_t(kMaxPlayers), 255u, 256u, std::numeric_limits<uint32_t>::max()})
     {
         netchat::Message message;
         message.sender = sender;
@@ -197,7 +197,7 @@ void invalidMessages()
         CHECK(!netchat::writeMessage(writer, message));
         CHECK(writer.data == std::vector<uint8_t>({42}));
     }
-    for (unsigned sender = 8; sender <= 255; ++sender)
+    for (unsigned sender = kMaxPlayers; sender <= 255; ++sender)
         rejectedMessage({uint8_t(sender), 1, 0, 'a'});
     rejectedRequest({0xff, 0xff});
     rejectedMessage({1, 0xff, 0xff});

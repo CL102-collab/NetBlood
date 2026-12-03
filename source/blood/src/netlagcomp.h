@@ -4,6 +4,7 @@
 
 #include "build.h"
 #include "netcommandtime.h"
+#include "playerlimits.h"
 
 // Samples are simulation boundaries, independent of snapshot transmission.
 // 31 boundaries cover the entire preceding second at Blood's 30 Hz tick rate.
@@ -25,11 +26,11 @@ private:
     struct LinkChange { int16_t *address; int16_t value; };
     // Local poses must be untracked: SpriteTracker assignments are valid only
     // for the global sprite array in OpenGL/Polymer builds.
-    uspritetype saved_[8];
-    int indices_[8] = {};
+    uspritetype saved_[kMaxPlayers];
+    int indices_[kMaxPlayers] = {};
     unsigned count_ = 0;
     // Removing and appending a sprite changes at most six list entries.
-    LinkChange links_[8 * 8];
+    LinkChange links_[kMaxPlayers * 8];
     unsigned linkCount_ = 0;
     bool active_ = false;
 

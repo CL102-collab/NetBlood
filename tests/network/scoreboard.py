@@ -63,7 +63,7 @@ def wire_rows(payload):
     """Read the independently encoded scoreboard payload from a packet demo."""
     require(payload, "empty scoreboard payload")
     count, offset, rows = payload[0], 1, []
-    require(count <= 8, "too many recorded scoreboard rows")
+    require(count <= 16, "too many recorded scoreboard rows")
     for _ in range(count):
         require(offset + 24 <= len(payload), "truncated scoreboard row")
         slot, team, generation, ping, minutes, score, lives, downed, giveup = struct.unpack_from("<BBIIIiiBB", payload, offset)

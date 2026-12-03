@@ -770,7 +770,7 @@ static int weaponShotSpecialBeastStomp(CUSTOMDUDE* pDude, CUSTOMDUDE_WEAPON* pWe
                     
                     if (IsPlayerSprite(pSpr2))
                     {
-                        PLAYER* pPlayer = &gPlayer[pSpr2->type - kDudePlayer1];
+                        PLAYER* pPlayer = &gPlayer[playerSlotFromSpriteType(pSpr2->type)];
                         pPlayer->quakeEffect = ClipHigh(pPlayer->quakeEffect + (nDamage << 2), 1280);
                     }
 
@@ -1329,7 +1329,7 @@ static int checkTarget(CUSTOMDUDE* pDude, spritetype* pTarget, TARGET_INFO* pOut
 
     if (IsPlayerSprite(pTarget))
     {
-        PLAYER* pPlayer = &gPlayer[pTarget->type - kDudePlayer1];
+        PLAYER* pPlayer = &gPlayer[playerSlotFromSpriteType(pTarget->type)];
         if (powerupCheck(pPlayer, kPwUpShadowCloak) > 0)
             return -3;
     }
@@ -1599,7 +1599,7 @@ static void thinkChase(spritetype* pSpr, XSPRITE* pXSpr)
 
     if (IsPlayerSprite(pTarget))
     {
-        PLAYER* pPlayer = &gPlayer[pTarget->type - kDudePlayer1];
+        PLAYER* pPlayer = &gPlayer[playerSlotFromSpriteType(pTarget->type)];
         if (powerupCheck(pPlayer, kPwUpShadowCloak) > 0)
         {
             pDude->NewState(kCdudeStateSearch);

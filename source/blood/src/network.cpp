@@ -52,21 +52,21 @@ bool         gStartNewGame = 0;
 PACKETMODE   gPacketMode   = PACKETMODE_1;
 ClockTicks   gNetFifoClock = 0;
 int          gNetFifoTail  = 0;
-int          gNetFifoHead[8];
+int          gNetFifoHead[kMaxPlayers];
 int          gPredictTail       = 0;
 int          gNetFifoMasterTail = 0;
-GINPUT       gFifoInput[256][8];
-int          myMinLag[8];
+GINPUT       gFifoInput[256][kMaxPlayers];
+int          myMinLag[kMaxPlayers];
 int          otherMinLag = 0;
 int          myMaxLag    = 0;
 unsigned int gChecksum[4];
-unsigned int gCheckFifo[256][8][4];
-int          gCheckHead[8];
+unsigned int gCheckFifo[256][kMaxPlayers][4];
+int          gCheckHead[kMaxPlayers];
 int          gSendCheckTail     = 0;
 int          gCheckTail         = 0;
 int          gInitialNetPlayers = 0;
 int          gBufferJitter      = 1;
-int          gPlayerReady[8];
+int          gPlayerReady[kMaxPlayers];
 bool         bNoResend  = true;
 bool         gRobust    = false;
 bool         bOutOfSync = false;
@@ -195,7 +195,7 @@ struct ClientSlot
     uint8_t               coopGiveUpTicks = 0;
     uint32_t              voteRequestWindow = 0, voteRequests = 0;
 };
-ClientSlot                   slots[8];
+ClientSlot                   slots[kMaxPlayers];
 struct CoopReconnect { std::string identity; netcoop::LifeState lives; bool downed; };
 std::deque<CoopReconnect>     coopReconnects;
 uint64_t                     nextJoinOrder = 0;
@@ -504,12 +504,12 @@ void updateStun()
 }
 constexpr int ControlChannel = 0, CommandChannel = 1, SnapshotChannel = 2;
 #endif
-uint8_t playerMask()
+uint16_t playerMask()
 {
-    uint8_t mask = 0;
-    for (int p = 0; p < 8; p++)
+    uint16_t mask = 0;
+    for (int p = 0; p < kMaxPlayers; p++)
         if (slots[p].active)
-            mask |= uint8_t(1 << p);
+            mask |= uint16_t(1u << p);
     return mask;
 }
 void rebuildRoster()
@@ -517,7 +517,7 @@ void rebuildRoster()
     connecthead  = -1;
     numplayers   = 0;
     int previous = -1;
-    for (int p = 0; p < 8; p++)
+    for (int p = 0; p < kMaxPlayers; p++)
     {
         connectpoint2[p] = -1;
         if (!slots[p].active)
@@ -694,7 +694,7 @@ netscoreboard::State collectScoreboard()
     if (intermission.active) return intermission.scoreboard;
     netscoreboard::State state;
     uint64_t const now = static_cast<uint64_t>(timerGetFractionalTicks());
-    for (int p = 0; p < 8; ++p)
+    for (int p = 0; p < kMaxPlayers; ++p)
     {
         auto const& client = slots[p];
         if ((!client.active && !client.admitted) || client.pendingDrop) continue;
@@ -726,7 +726,7 @@ void sendScoreboard(int p)
 {
     scoreboard = collectScoreboard();
 #ifndef NETCODE_DISABLE
-    if (p >= 0 && p < 8 && slots[p].peer)
+    if (p >= 0 && p < kMaxPlayers && slots[p].peer)
     {
         netwire::Writer writer;
         if (netscoreboard::writeState(writer, scoreboard)) sendTo(slots[p].peer, netwire::Scoreboard, writer.data);
@@ -774,7 +774,7 @@ netintermission::State currentIntermission()
 void sendIntermission(int p)
 {
 #ifndef NETCODE_DISABLE
-    if (p >= 0 && p < 8 && slots[p].peer)
+    if (p >= 0 && p < kMaxPlayers && slots[p].peer)
     {
         netwire::Writer writer;
         if (netintermission::writeState(writer, currentIntermission()))
@@ -789,7 +789,7 @@ void publishIntermission(bool force = false)
     if (!netIsServer() || !intermission.active || gStartNewGame || !mapGeneration) return;
     uint32_t const now = timerGetTicks();
     if (!force && uint32_t(now - intermissionHeartbeat) < 1000) return;
-    for (int p = 0; p < 8; ++p)
+    for (int p = 0; p < kMaxPlayers; ++p)
         if (slots[p].admitted && !slots[p].pendingDrop) sendIntermission(p);
     if (netDemoIsRecording() && !recordNeedsWelcome && recordSlot >= 0 && slots[recordSlot].active)
     {
@@ -848,10 +848,10 @@ void showCinematicState(const netcinematic::State& state)
         stopLocalCinematic(!state.active);
     clientCinematic = state;
 }
-uint8_t cinematicParticipants()
+uint16_t cinematicParticipants()
 {
-    uint8_t mask = 0;
-    for (int p = 0; p < 8; ++p)
+    uint16_t mask = 0;
+    for (int p = 0; p < kMaxPlayers; ++p)
         if (!slots[p].pendingDrop && (slots[p].active || slots[p].admitted)) mask |= 1u << p;
     return mask;
 }
@@ -874,10 +874,10 @@ void publishCinematicState()
     LOG_F(INFO, "NET cinematic id=%u state=%s kind=%s participants=%u done=%u remaining=%d",
           serverCinematic.id, serverCinematic.active ? "active" : "end", cinematicKind(serverCinematic.descriptor.kind),
           unsigned(serverCinematic.participants), unsigned(serverCinematic.done), cinematicRemaining(serverCinematic));
-    for (int p = 0; p < 8; ++p)
+    for (int p = 0; p < kMaxPlayers; ++p)
         if (slots[p].active || slots[p].admitted) sendCinematicState(p);
 }
-void startQueuedCinematic(uint8_t participants)
+void startQueuedCinematic(uint16_t participants)
 {
     serverCinematic = {};
     if (!++nextCinematicId) ++nextCinematicId;
@@ -891,7 +891,7 @@ void startQueuedCinematic(uint8_t participants)
 void updateServerCinematic()
 {
     if (!netIsServer() || !serverCinematic.active || gStartNewGame) return;
-    uint8_t const participants = cinematicParticipants();
+    uint16_t const participants = cinematicParticipants();
     cinematicBarrier.updateParticipants(participants);
     bool changed = serverCinematic.participants != participants || serverCinematic.done != cinematicBarrier.done();
     serverCinematic.participants = participants;
@@ -1003,7 +1003,7 @@ void balanceTeams()
     if (!netIsServer() || gGameOptions.nGameType != kGameTypeTeams || !ready2send || gStartNewGame)
         return;
     netteams::Roster roster{};
-    for (int p = 0; p < 8; ++p)
+    for (int p = 0; p < kMaxPlayers; ++p)
     {
         if (!slots[p].active || slots[p].pendingDrop) continue;
         roster[p].active = true;
@@ -1058,7 +1058,7 @@ const char* voteActionName(uint32_t action)
 }
 bool readyVoter(int p)
 {
-    if (!gGameStarted || !ready2send || p < 0 || p >= 8 || !slots[p].active || !slots[p].ready || slots[p].pendingDrop) return false;
+    if (!gGameStarted || !ready2send || p < 0 || p >= kMaxPlayers || !slots[p].active || !slots[p].ready || slots[p].pendingDrop) return false;
     if (!gDedicated && p == myconnectindex) return true;
 #ifndef NETCODE_DISABLE
     return slots[p].peer != nullptr;
@@ -1133,14 +1133,14 @@ netwire::VoteStatusPayload voteStatus(int recipient)
         status.yes = mapVote.yesCount();
         status.no = mapVote.noCount();
         status.required = mapVote.requiredCount();
-        if (recipient >= 0 && recipient < 8)
+        if (recipient >= 0 && recipient < kMaxPlayers)
         {
             status.voted = mapVote.hasVoted(recipient, slots[recipient].generation);
             status.canVote = mapVote.active() && readyVoter(recipient) && !status.voted
                 && mapVote.eligible(recipient, slots[recipient].generation) && status.remainingMs;
         }
     }
-    if (recipient >= 0 && recipient < 8) status.cooldownMs = slots[recipient].voteCooldown.remaining(now);
+    if (recipient >= 0 && recipient < kMaxPlayers) status.cooldownMs = slots[recipient].voteCooldown.remaining(now);
     return status;
 }
 netwire::VoteOptionsPayload voteOptions(bool requested)
@@ -1215,7 +1215,7 @@ void sendVoteStatus(int p, const std::string& notice = {}, bool rejected = false
     status.rejected = rejected;
     if (!gDedicated && p == myconnectindex) showVoteStatus(status);
 #ifndef NETCODE_DISABLE
-    else if (p >= 0 && p < 8 && slots[p].peer)
+    else if (p >= 0 && p < kMaxPlayers && slots[p].peer)
     {
         netwire::Writer w;
         if (netwire::writeVoteStatus(w, status)) sendTo(slots[p].peer, netwire::VoteStatus, w.data);
@@ -1227,7 +1227,7 @@ void sendVoteOptions(int p, bool requested = false)
     auto options = voteOptions(requested);
     if (!gDedicated && p == myconnectindex) showVoteOptions(options);
 #ifndef NETCODE_DISABLE
-    else if (p >= 0 && p < 8 && slots[p].peer)
+    else if (p >= 0 && p < kMaxPlayers && slots[p].peer)
     {
         netwire::Writer w;
         if (netwire::writeVoteOptions(w, options)) sendTo(slots[p].peer, netwire::VoteOptions, w.data);
@@ -1237,7 +1237,7 @@ void sendVoteOptions(int p, bool requested = false)
 void broadcastVote(const std::string& notice = {})
 {
     logVoteStatus(voteStatus(-1));
-    for (int p = 0; p < 8; ++p) if (readyVoter(p)) sendVoteStatus(p, notice);
+    for (int p = 0; p < kMaxPlayers; ++p) if (readyVoter(p)) sendVoteStatus(p, notice);
     if (netDemoIsRecording() && !recordNeedsWelcome && recordSlot >= 0 && slots[recordSlot].active)
     {
         auto status = voteStatus(recordSlot);
@@ -1339,7 +1339,7 @@ void handleVoteRequest(int p, const netwire::VoteRequestPayload& request)
     std::string error;
     if (!netServerResolveVote(action, request.map, index, error)) { rejectVote(p, error); return; }
     netvote::Roster roster{};
-    for (int n = 0; n < 8; ++n) if (readyVoter(n)) roster[n] = slots[n].generation;
+    for (int n = 0; n < kMaxPlayers; ++n) if (readyVoter(n)) roster[n] = slots[n].generation;
     if (!mapVote.start(now, roster, p, slots[p].generation)) { rejectVote(p, "Could not start vote"); return; }
     voteAction = action;
     voteMapIndex = index;
@@ -1508,7 +1508,7 @@ void rememberCoopLives(int p)
 }
 void removePlayer(int p)
 {
-    if (p < 0 || p >= 8)
+    if (p < 0 || p >= kMaxPlayers)
         return;
     netLagCompensationInvalidatePlayer(p);
     rememberCoopLives(p);
@@ -1642,8 +1642,8 @@ Bytes snapshotBody(const Bytes &canonical, uint32_t id, uint32_t baseline, const
     w.u32(serverTick);
     w.u32(id);
     w.u32(delta ? baseline : 0);
-    for (int p = 0; p < 8; p++) w.u32(slots[p].commands.acknowledged);
-    w.u8(playerMask());
+    for (int p = 0; p < kMaxPlayers; p++) w.u32(slots[p].commands.acknowledged);
+    w.u16(playerMask());
     w.u32(uint32_t(packed.size()));
     w.bytes(packed.data(), packed.size());
     return w.data;
@@ -1833,7 +1833,9 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
     }
     netwire::Header h;
     netwire::Reader r(nullptr, 0);
-    if (!netwire::decode(data, size, h, r))
+    const bool legacyReplay = replay && replayInfo.protocolVersion == netwire::LegacyDemoVersion;
+    const int playerCount = legacyReplay ? kLegacyBloodPlayers : kMaxPlayers;
+    if (!netwire::decode(data, size, h, r, legacyReplay ? netwire::LegacyDemoVersion : netwire::Version))
     {
         malformedMessages++;
         return false;
@@ -1992,7 +1994,7 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
             LOG_F(ERROR, "NET game content mismatch local=%08x remote=%08x", contentCRC, fingerprint);
             return false;
         }
-        if (!r.ok || slot < 0 || slot >= 8 || length > r.size - r.pos || r.size - r.pos - length != netwire::ServerRulesBytes)
+        if (!r.ok || slot < 0 || slot >= playerCount || length > r.size - r.pos || r.size - r.pos - length != netwire::ServerRulesBytes)
         {
             malformedMessages++;
             return false;
@@ -2002,9 +2004,9 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
         r.bytes(packed.data(), length);
         netwire::ServerRules rules;
         GAMEOPTIONS options = {};
-        uint8_t     mask    = 0;
+        uint16_t    mask    = 0;
         if (!netwire::readServerRules(r, rules) || !r.end() || !netSnapshotUnpack(packed, nullptr, canonical, error)
-            || !netSnapshotGetOptions(canonical, options, mask, error))
+            || !netSnapshotGetOptions(canonical, options, mask, error, legacyReplay))
         {
             LOG_F(ERROR, "NET invalid bootstrap: %s", error.c_str());
             return false;
@@ -2043,7 +2045,7 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
         gViewIndex  = slot;
         connecthead = slot;
         numplayers = gNetPlayers = 1;
-        for (int p = 0; p < 8; p++) connectpoint2[p] = -1;
+        for (int p = 0; p < kMaxPlayers; p++) connectpoint2[p] = -1;
         clientLoaded        = false;
         clientSnapshotReady = false;
         clientSnapshot      = 0;
@@ -2147,11 +2149,11 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
     {
         if (!clientLoaded)
             return false;
-        uint32_t tick = r.u32(), id = r.u32(), baseline = r.u32(), ack[8];
-        for (auto &a : ack) a = r.u32();
-        uint8_t  mask   = r.u8();
+        uint32_t tick = r.u32(), id = r.u32(), baseline = r.u32(), ack[kMaxPlayers] = {};
+        for (int p = 0; p < playerCount; ++p) ack[p] = r.u32();
+        uint16_t mask   = legacyReplay ? r.u8() : r.u16();
         uint32_t length = r.u32();
-        if (!r.ok || !(mask & (1 << myconnectindex)) || !id || length != r.size - r.pos)
+        if (!r.ok || !(mask & (1u << myconnectindex)) || !id || length != r.size - r.pos)
         {
             malformedMessages++;
             return false;
@@ -2183,19 +2185,19 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
             LOG_F(WARNING, "NET rejected snapshot: %s", error.c_str());
             return false;
         }
-        if (!netSnapshotValidate(canonical, error))
+        if (!netSnapshotValidate(canonical, error, legacyReplay))
         {
             malformedMessages++;
             return false;
         }
         netPredictBeforeSnapshot();
-        if (!netSnapshotApply(canonical, myconnectindex, error))
+        if (!netSnapshotApply(canonical, myconnectindex, error, legacyReplay))
         {
             malformedMessages++;
             LOG_F(ERROR, "NET apply snapshot: %s", error.c_str());
             return false;
         }
-        if (Bgetenv("NBLOOD_NET_VERIFY_SNAPSHOTS"))
+        if (!legacyReplay && Bgetenv("NBLOOD_NET_VERIFY_SNAPSHOTS"))
         {
             Bytes roundtrip;
             bool  equal = netSnapshotCapture(roundtrip, mask, error) && roundtrip == canonical;
@@ -2229,18 +2231,18 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
         // Packet demos store independent full snapshots, including ones received as deltas.
         Bytes fullPacked;
         bool  delta = false;
-        if (netSnapshotPack(canonical, nullptr, fullPacked, delta, error))
+        if (!replay && netSnapshotPack(canonical, nullptr, fullPacked, delta, error))
         {
             netwire::Writer w;
             w.u32(tick);
             w.u32(id);
             w.u32(0);
             for (auto a : ack) w.u32(a);
-            w.u8(mask);
+            w.u16(mask);
             w.u32(fullPacked.size());
             w.bytes(fullPacked.data(), fullPacked.size());
             lastRecordedSnapshot = netwire::encode(h, w.data);
-            if (netDemoIsRecording() && !replay)
+            if (netDemoIsRecording())
                 netDemoRecordPacket(tick, lastRecordedSnapshot);
         }
         if (initial || id % 30 == 0)
@@ -2374,7 +2376,7 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
 void serverReceive(ENetPeer *peer, const uint8_t *data, size_t size)
 {
     int slot = -1;
-    for (int p = 0; p < 8; p++)
+    for (int p = 0; p < kMaxPlayers; p++)
         if (slots[p].peer == peer)
         {
             slot = p;
@@ -2708,10 +2710,10 @@ void CalcGameChecksum(void)
 bool netIsLive()
 { return gNetMode != NETWORK_NONE || demoPlayback; }
 uint32_t netAppliedCommandSequence(int player)
-{ return netIsServer() && player >= 0 && player < 8 ? slots[player].commands.acknowledged : 0; }
+{ return netIsServer() && player >= 0 && player < kMaxPlayers ? slots[player].commands.acknowledged : 0; }
 bool netGetLagCompensationTime(int player, NetLagCompensationTime &time)
 {
-    if (!netIsServer() || !serverInTick || player < 0 || player >= 8 || player == myconnectindex)
+    if (!netIsServer() || !serverInTick || player < 0 || player >= kMaxPlayers || player == myconnectindex)
         return false;
     auto const &client = slots[player];
     if (!client.active || !client.ready || !client.lastViewValid) return false;
@@ -2957,7 +2959,7 @@ const netscoreboard::State& netGetScoreboard()
 { return intermission.active ? intermission.scoreboard : scoreboard; }
 bool netScoreboardRowIsLocal(const netscoreboard::Row& row)
 {
-    if (myconnectindex < 0 || myconnectindex >= 8 || row.slot != myconnectindex) return false;
+    if (myconnectindex < 0 || myconnectindex >= kMaxPlayers || row.slot != myconnectindex) return false;
     return row.generation == (netIsServer() ? slots[myconnectindex].generation : clientSlotGeneration);
 }
 bool netIntermissionActive()
@@ -2988,7 +2990,7 @@ void netResetToSinglePlayer(void)
 {
     myconnectindex = connecthead = 0;
     gInitialNetPlayers = gNetPlayers = numplayers = 1;
-    for (int p = 0; p < 8; p++) connectpoint2[p] = -1;
+    for (int p = 0; p < kMaxPlayers; p++) connectpoint2[p] = -1;
     gGameOptions.nGameType = kGameTypeSinglePlayer;
     gNetMode               = NETWORK_NONE;
     gMe = gView = &gPlayer[0];
@@ -3008,7 +3010,7 @@ void netInitialize(bool bConsole)
         if (gDemo.at0)
             gDemo.Close();
     }
-    int maxPlayers = ClipRange(gNetPlayers, 1, 8);
+    int maxPlayers = ClipRange(gNetPlayers, 1, kMaxPlayers);
     netDeinitialize();
     gNetMode           = mode;
     gInitialNetPlayers = maxPlayers;
@@ -3052,7 +3054,7 @@ void netInitialize(bool bConsole)
     {
         address.host = ENET_HOST_ANY;
         address.port = gNetPort;
-        host         = enet_host_create(&address, 8, 3, 0, 0);
+        host         = enet_host_create(&address, kMaxPlayers + 1, 3, 0, 0);
         session      = timerGetTicks() ^ uint32_t(timerGetFractionalTicks() * 1000.0) ^ 0x4e424c44u;
         if (!session)
             session = 1;
@@ -3238,8 +3240,8 @@ void netUpdate(void)
                 for (auto &c : slots)
                     if (c.peer || c.active)
                         occupied++;
-                if (occupied < ClipRange(gInitialNetPlayers, 1, 8))
-                    for (int p = 0; p < 8; p++)
+                if (occupied < ClipRange(gInitialNetPlayers, 1, kMaxPlayers))
+                    for (int p = 0; p < kMaxPlayers; p++)
                         if (!slots[p].peer && !slots[p].active && !slots[p].pendingDrop)
                         {
                             slot = p;
@@ -3546,7 +3548,7 @@ void netOnLevelChanging()
 void netOnPlayerStarting(int p)
 {
     netLagCompensationInvalidatePlayer(p);
-    if (!netIsServer() || p < 0 || p >= 8 || !slots[p].active) return;
+    if (!netIsServer() || p < 0 || p >= kMaxPlayers || !slots[p].active) return;
     if (gGameOptions.nGameType != kGameTypeTeams)
     {
         slots[p].team = -1;
@@ -3634,7 +3636,7 @@ void netOnLevelStarted()
             if (!cinematicQueue.empty()) startQueuedCinematic(cinematicParticipants());
         }
         pendingOutros.clear();
-        for (int p = 0; p < 8; p++)
+        for (int p = 0; p < kMaxPlayers; p++)
         {
             slots[p].commands         = netwire::CommandQueue();
             slots[p].snapshotAck      = 0;
@@ -3688,7 +3690,7 @@ bool netServerBeginTick()
     nextTickTime += 33 + (serverTick % 3 == 2);
     uint32_t const tickInterval = nextTickTime - tickTime;
     enforceServerProfiles();
-    for (int p = 0; p < 8; p++)
+    for (int p = 0; p < kMaxPlayers; p++)
     {
         auto &c = slots[p];
         if (c.pendingDrop)
@@ -3959,7 +3961,7 @@ void netBroadcastNewGame(void)
 }
 void netBroadcastPlayerInfo(int p)
 {
-    if (p < 0 || p >= 8)
+    if (p < 0 || p >= kMaxPlayers)
         return;
     // A connected client's assigned name comes from the server. Clearing the
     // local name field must not blank it between authoritative snapshots.
@@ -4018,7 +4020,7 @@ void netBroadcastMessage(int p, const char *text)
         return;
     netwire::Writer w;
     if (netIsServer())
-        w.u8(ClipRange(p, 0, 7));
+        w.u8(ClipRange(p, 0, kMaxPlayers - 1));
     w.text(text, 240);
     if (netIsServer())
     {
@@ -4057,7 +4059,7 @@ void netBroadcastFrag(const char *text)
 { netBroadcastMessage(myconnectindex, text); }
 void netPlayerQuit(int p)
 {
-    if (netIsServer() && p >= 0 && p < 8)
+    if (netIsServer() && p >= 0 && p < kMaxPlayers)
         slots[p].pendingDrop = true;
 }
 void netBroadcastPlayerLogoff(int p)
@@ -4320,7 +4322,8 @@ bool netStartPacketPlayback(const char *path)
         return false;
     }
     contentCRC = netContentCRC();
-    if (info.protocolVersion != netwire::Version || info.tickRate != 30 || info.contentCrc != contentCRC)
+    if ((info.protocolVersion != netwire::Version && info.protocolVersion != netwire::LegacyDemoVersion)
+        || info.tickRate != 30 || info.contentCrc != contentCRC)
     {
         LOG_F(ERROR, "NET unsupported packet demo protocol/tick rate");
         netDemoStopPlayback();
@@ -4342,7 +4345,7 @@ bool netDemoReplayPacket(const uint8_t *data, size_t size)
 {
     netwire::Header h;
     netwire::Reader body(nullptr, 0);
-    if (!netwire::decode(data, size, h, body)
+    if (!netwire::decode(data, size, h, body, replayInfo.protocolVersion)
         || (h.type != netwire::Welcome && h.type != netwire::Snapshot && h.type != netwire::Event && h.type != netwire::Chat && h.type != netwire::TeamChat && h.type != netwire::Taunt
             && h.type != netwire::VoteStatus && h.type != netwire::VoteOptions && h.type != netwire::Scoreboard && h.type != netwire::Intermission))
         return false;

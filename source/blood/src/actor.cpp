@@ -2414,7 +2414,7 @@ void actPropagateSpriteOwner(spritetype *pTarget, spritetype *pSource)
 {
     dassert(pTarget != NULL && pSource != NULL);
     if (IsPlayerSprite(pSource))
-        pTarget->owner = (pSource->type - kDudePlayer1) | kMaxSprites;
+        pTarget->owner = playerSlotFromSpriteType(pSource->type) | kMaxSprites;
     else
         pTarget->owner = pSource->index;
 }
@@ -2426,7 +2426,7 @@ int actSpriteIdToOwnerId(int nSprite)
     dassert(nSprite >= 0 && nSprite < kMaxSprites);
     spritetype *pSprite = &sprite[nSprite];
     if (IsPlayerSprite(pSprite))
-        nSprite = (pSprite->type - kDudePlayer1) | kMaxSprites;
+        nSprite = playerSlotFromSpriteType(pSprite->type) | kMaxSprites;
     return nSprite;
 }
 
@@ -2949,8 +2949,8 @@ bool actHealDude(XSPRITE *pXDude, int a2, int a3)
     // Modern-map healing commands must not bypass co-op elimination/revival.
     spritetype *pSprite = &sprite[pXDude->reference];
     if (IsPlayerSprite(pSprite) && netCoopLifeLimit()
-        && (!pXDude->health || netCoopPlayerIsSpectator(pSprite->type - kDudePlayer1)
-            || netCoopPlayerIsDowned(pSprite->type - kDudePlayer1)))
+        && (!pXDude->health || netCoopPlayerIsSpectator(playerSlotFromSpriteType(pSprite->type))
+            || netCoopPlayerIsDowned(playerSlotFromSpriteType(pSprite->type))))
         return false;
     a2 <<= 4;
     a3 <<= 4;
@@ -3037,7 +3037,7 @@ void actKillDude(int nKillerSprite, spritetype *pSprite, DAMAGE_TYPE damageType,
     pSprite->flags |= 7;
     if (VanillaMode()) {
         if (IsPlayerSprite(pKillerSprite)) {
-            PLAYER *pPlayer = &gPlayer[pKillerSprite->type - kDudePlayer1];
+            PLAYER *pPlayer = &gPlayer[playerSlotFromSpriteType(pKillerSprite->type)];
             if (gGameOptions.nGameType == kGameTypeCoop)
                 pPlayer->fragCount++;
         }
@@ -3049,7 +3049,7 @@ void actKillDude(int nKillerSprite, spritetype *pSprite, DAMAGE_TYPE damageType,
                 case kDudeBurningInnocent:
                     break;
                 default:
-                    PLAYER* pKillerPlayer = &gPlayer[pKillerSprite->type - kDudePlayer1];
+                    PLAYER* pKillerPlayer = &gPlayer[playerSlotFromSpriteType(pKillerSprite->type)];
                     pKillerPlayer->fragCount++;
                     break;
             }
@@ -3440,7 +3440,7 @@ int actDamageSprite(int nSource, spritetype *pSprite, DAMAGE_TYPE damageType, in
         nSource = pSprite->index;
     
     PLAYER *pSourcePlayer = NULL;
-    if (IsPlayerSprite(&sprite[nSource])) pSourcePlayer = &gPlayer[sprite[nSource].type - kDudePlayer1];
+    if (IsPlayerSprite(&sprite[nSource])) pSourcePlayer = &gPlayer[playerSlotFromSpriteType(sprite[nSource].type)];
     if (!gGameOptions.bFriendlyFire && IsTargetTeammate(pSourcePlayer, pSprite)) return 0;
     
     switch (pSprite->statnum) {
@@ -3474,7 +3474,7 @@ int actDamageSprite(int nSource, spritetype *pSprite, DAMAGE_TYPE damageType, in
         
             } else {
             
-                PLAYER *pPlayer = &gPlayer[pSprite->type - kDudePlayer1];
+                PLAYER *pPlayer = &gPlayer[playerSlotFromSpriteType(pSprite->type)];
                 if (pXSprite->health > 0 || playerSeqPlaying(pPlayer, 16))
                     damage = playerDamageSprite(nSource, pPlayer, damageType, damage);
 
@@ -3980,7 +3980,7 @@ void ProcessTouchObjects(spritetype *pSprite, int nXSprite)
     SPRITEHIT *pSpriteHit = &gSpriteHit[nXSprite];
     PLAYER *pPlayer = NULL;
     if (IsPlayerSprite(pSprite))
-        pPlayer = &gPlayer[pSprite->type-kDudePlayer1];
+        pPlayer = &gPlayer[playerSlotFromSpriteType(pSprite->type)];
     int nHitSprite = pSpriteHit->ceilhit & 0x3fff;
     switch (pSpriteHit->ceilhit&0xc000)
     {
@@ -4034,7 +4034,7 @@ void ProcessTouchObjects(spritetype *pSprite, int nXSprite)
                         }
                     }
                     #endif
-                    if (!IsPlayerSprite(pSprite) || gPlayer[pSprite->type - kDudePlayer1].godMode == 0) {
+                    if (!IsPlayerSprite(pSprite) || gPlayer[playerSlotFromSpriteType(pSprite->type)].godMode == 0) {
                         switch (pSprite2->type) {
                             case kDudeTchernobog:
                                 actDamageSprite(pSprite2->index, pSprite, kDamageExplode, pXSprite->health << 2);
@@ -4201,6 +4201,14 @@ void ProcessTouchObjects(spritetype *pSprite, int nXSprite)
             case kDudePlayer6:
             case kDudePlayer7:
             case kDudePlayer8:
+            case kDudePlayer9:
+            case kDudePlayer10:
+            case kDudePlayer11:
+            case kDudePlayer12:
+            case kDudePlayer13:
+            case kDudePlayer14:
+            case kDudePlayer15:
+            case kDudePlayer16:
             #ifdef NOONE_EXTENSIONS
                 if (pPlayer && !isShrinked(pSprite))
             #else
@@ -4445,7 +4453,7 @@ void MoveDude(spritetype *pSprite)
     int nSprite = pSprite->index;
     PLAYER *pPlayer = NULL;
     if (IsPlayerSprite(pSprite))
-        pPlayer = &gPlayer[pSprite->type-kDudePlayer1];
+        pPlayer = &gPlayer[playerSlotFromSpriteType(pSprite->type)];
     if (!(pSprite->type >= kDudeBase && pSprite->type < kDudeMax)) {
         consoleSysMsg("pSprite->type >= kDudeBase && pSprite->type < kDudeMax");
         return;
@@ -5353,7 +5361,7 @@ void actProcessSprites(void)
                         if (pSprite->type == kThingDroppedLifeLeech && pXSprite->target == -1) {
                             PLAYER *pPlayer2 = NULL;
                             if (IsPlayerSprite(pSprite2))
-                                pPlayer2 = &gPlayer[pSprite2->type - kDudePlayer1];
+                                pPlayer2 = &gPlayer[playerSlotFromSpriteType(pSprite2->type)];
                             int nOwner = actOwnerIdToSpriteId(pSprite->owner);
                             if (nSprite2 == nOwner || pSprite2->type == kDudeZombieAxeBuried || pSprite2->type == kDudeRat || pSprite2->type == kDudeBat)
                                 continue;
@@ -5362,7 +5370,7 @@ void actProcessSprites(void)
                             if (spriRangeIsFine(nOwner)) {
                                 spritetype *pOwner = &sprite[nOwner];
                                 if (IsPlayerSprite(pOwner)) {
-                                    PLAYER *pPlayer = &gPlayer[pOwner->type - kDudePlayer1];
+                                    PLAYER *pPlayer = &gPlayer[playerSlotFromSpriteType(pOwner->type)];
                                     if (gGameOptions.nGameType == kGameTypeTeams && pPlayer2 && pPlayer->teamId == pPlayer2->teamId)
                                         continue;
                                 }
@@ -5822,7 +5830,7 @@ void actProcessSprites(void)
             }
             if (IsPlayerSprite(pSprite))
             {
-                PLAYER *pPlayer = &gPlayer[pSprite->type-kDudePlayer1];
+                PLAYER *pPlayer = &gPlayer[playerSlotFromSpriteType(pSprite->type)];
                 if (pPlayer->voodooTargets)
                     voodooTarget(pPlayer);
                 if (pPlayer->hand && Chance(0x8000))
@@ -6447,7 +6455,7 @@ void actFireVector(spritetype *pShooter, int a2, int a3, int a4, int a5, int a6,
         spritetype *pSprite = &sprite[nSprite];
         if (!gGameOptions.bFriendlyFire && IsTargetTeammate(pShooter, pSprite)) return;
         if (IsPlayerSprite(pSprite)) {
-            PLAYER *pPlayer = &gPlayer[pSprite->type-kDudePlayer1];
+            PLAYER *pPlayer = &gPlayer[playerSlotFromSpriteType(pSprite->type)];
             if (powerupCheck(pPlayer, kPwUpReflectShots))
             {
                 gHitInfo.hitsprite = nShooter;

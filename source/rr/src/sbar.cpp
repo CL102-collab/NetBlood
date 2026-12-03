@@ -27,6 +27,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 int32_t althud_flashing = 1;
 int32_t althud_numbertile = 2930;
 int32_t althud_numberpal = 0;
+int32_t gShowPlayerFrags = 0;
 
 #ifdef EDUKE32_TOUCH_DEVICES
 int32_t althud_shadows = 0;
@@ -529,7 +530,7 @@ void G_DrawInventory(const DukePlayer_t *p)
 
 void G_DrawFrags(void)
 {
-    if (ud.statusbarflags & STATUSBAR_NOFRAGBAR)
+    if (!gShowPlayerFrags || (ud.statusbarflags & STATUSBAR_NOFRAGBAR))
         return;
 
     int32_t i, j = 0;
@@ -672,7 +673,7 @@ void G_DrawStatusBar(int32_t snum)
 
     if (videoGetRenderMode() >= REND_POLYMOST) pus = NUMPAGES;   // JBF 20040101: always redraw in GL
 
-    if ((g_netServer || ud.multimode > 1) && ((g_gametypeFlags[ud.coop] & GAMETYPE_FRAGBAR)))
+    if (gShowPlayerFrags && (g_netServer || ud.multimode > 1) && (g_gametypeFlags[ud.coop] & GAMETYPE_FRAGBAR))
     {
         if (pus)
             G_DrawFrags();

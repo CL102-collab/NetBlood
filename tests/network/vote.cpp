@@ -20,7 +20,7 @@ static void ballots()
     // Exhaust all yes/no/abstention combinations for one through eight players.
     // The caller's automatically recorded yes is fixed; other ballots vary.
     unsigned permutations = 1;
-    for (unsigned players = 1; players <= netvote::MaxPlayers; ++players)
+    for (unsigned players = 1; players <= kLegacyBloodPlayers; ++players)
     {
         auto members = roster(players);
         for (unsigned pattern = 0; pattern < permutations; ++pattern)
@@ -67,6 +67,20 @@ static void ballots()
         }
         permutations *= 3;
     }
+}
+
+static void fullRoster()
+{
+    auto members = roster(netvote::MaxPlayers);
+    auto caller = netvote::MaxPlayers - 1;
+    netvote::Vote vote;
+    CHECK(vote.start(0, members, caller, members[caller]));
+    CHECK(vote.eligibleCount() == netvote::MaxPlayers);
+    CHECK(vote.requiredCount() == 9);
+    for (unsigned slot = 0; slot < caller; ++slot)
+        CHECK(vote.cast(1, slot, members[slot], slot < 8));
+    CHECK(vote.yesCount() == 9 && vote.noCount() == 7);
+    CHECK(vote.poll(netvote::DurationMs) == netvote::Result::Passed);
 }
 
 static void membershipAndLifetime()
@@ -167,7 +181,8 @@ static void cooldownAndClockWrap()
 int main()
 {
     ballots();
+    fullRoster();
     membershipAndLifetime();
     cooldownAndClockWrap();
-    std::printf("PASS: %u vote checks; 1-8 players, ballots, quorum, timing, roster generations, cancellation and cooldown\n", checks);
+    std::printf("PASS: %u vote checks; up to 16 players, ballots, quorum, timing, roster generations, cancellation and cooldown\n", checks);
 }

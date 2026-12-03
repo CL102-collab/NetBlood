@@ -58,12 +58,12 @@ std::unique_ptr<ClientWorld> initialWorld()
     return w;
 }
 
-std::vector<uint8_t> encode(ClientWorld& world)
+std::vector<uint8_t> encode(ClientWorld& world, uint32_t version = kStateVersion)
 {
     std::vector<uint8_t> bytes;
     std::string error;
     Archive writer(bytes, error);
-    require(stateFields(writer, world), error.c_str());
+    require(stateFields(writer, world, version), error.c_str());
     return bytes;
 }
 
@@ -135,10 +135,33 @@ int main()
     require(decode(good, *decoded, error), error.c_str());
     require(encode(*decoded) == good, "field codec roundtrip is byte exact");
     GAMEOPTIONS options = {};
-    uint8_t mask = 0;
+    uint16_t mask = 0;
     require(netSnapshotGetOptions(good, options, mask, error), error.c_str());
     require(mask == 1 && options.uMapCRC == 0x12345678 && !strcmp(options.zLevelName, "E1M1"), "bootstrap metadata");
     require(decoded->players[0].ammoCount[3] == 17 && decoded->sprites[0].generation == 41, "HUD and generation fields");
+
+    auto const legacy = encode(*w, kLegacyStateVersion);
+    require(!netSnapshotValidate(legacy, error), "live snapshots require the current state version");
+    require(netSnapshotGetOptions(legacy, options, mask, error, true) && mask == 1, "legacy bootstrap metadata");
+    decoded = std::unique_ptr<ClientWorld>(new ClientWorld());
+    require(decode(legacy, *decoded, error, true), "legacy eight-slot world decodes");
+    require(encode(*decoded, kLegacyStateVersion) == legacy, "legacy canonical fields survive decoding");
+
+    auto highSlot = initialWorld();
+    int const slot = kMaxPlayers - 1;
+    highSlot->mask = uint16_t(1u << slot);
+    highSlot->sprites[0].value.type = playerSpriteType(slot);
+    highSlot->players[slot] = highSlot->players[0];
+    highSlot->players[slot].nPlayer = slot;
+    highSlot->players[slot].fragInfo[slot] = 5;
+    strcpy(highSlot->profiles[slot].name, "Last player");
+    auto const highSnapshot = encode(*highSlot);
+    require(netSnapshotGetOptions(highSnapshot, options, mask, error) &&
+        mask == highSlot->mask, "highest player slot survives the roster mask");
+    decoded = std::unique_ptr<ClientWorld>(new ClientWorld());
+    require(decode(highSnapshot, *decoded, error), "highest player slot decodes");
+    require(decoded->players[slot].fragInfo[slot] == 5 && !strcmp(decoded->profiles[slot].name, "Last player"),
+        "highest player's frag and profile data survive decoding");
 
     visualAiTypeBounds();
 

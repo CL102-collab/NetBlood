@@ -69,7 +69,7 @@ static char SpidPoisonPlayer(XSPRITE *pXDude, int nBlind, int max)
     {
         nBlind <<= 4;
         max <<= 4;
-        PLAYER *pPlayer = &gPlayer[pDude->type-kDudePlayer1];
+        PLAYER *pPlayer = &gPlayer[playerSlotFromSpriteType(pDude->type)];
         if (pPlayer->blindEffect < max)
         {
             pPlayer->blindEffect = ClipHigh(pPlayer->blindEffect+nBlind, max);
@@ -98,7 +98,7 @@ static void SpidBiteSeqCallback(int, int nXSprite)
         int hit = HitScan(pSprite, pSprite->z, dx, dy, 0, CLIPMASK1, 0);
         if (hit == 3 && IsPlayerSprite(&sprite[gHitInfo.hitsprite])) {
             dz += pTarget->z - pSprite->z;
-            PLAYER *pPlayer = &gPlayer[pTarget->type - kDudePlayer1];
+            PLAYER *pPlayer = &gPlayer[playerSlotFromSpriteType(pTarget->type)];
             switch (pSprite->type) {
                 case kDudeSpiderBrown:
                     actFireVector(pSprite, 0, 0, dx, dy, dz, kVectorSpiderBite);
@@ -230,7 +230,7 @@ static void thinkChase(spritetype *pSprite, XSPRITE *pXSprite)
         aiNewState(pSprite, pXSprite, &spidSearch);
         return;
     }
-    if (IsPlayerSprite(pTarget) && powerupCheck(&gPlayer[pTarget->type-kDudePlayer1], kPwUpShadowCloak) > 0)
+    if (IsPlayerSprite(pTarget) && powerupCheck(&gPlayer[playerSlotFromSpriteType(pTarget->type)], kPwUpShadowCloak) > 0)
     {
         aiNewState(pSprite, pXSprite, &spidSearch);
         return;

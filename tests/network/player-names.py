@@ -17,7 +17,7 @@ import tempfile
 
 from cinematics import free_port
 from relay import Relay
-from run import build_driver, require
+from run import build_driver, records, require
 from scoreboard import Game, expect
 
 
@@ -62,12 +62,12 @@ def main():
         return expect(game, lambda rows: sorted(row["name"] for row in rows) == sorted(names),
                       f"names {names!r}", args.timeout)
 
-    def pending_client(name, port):
+    def pending_client(name, port, protocol):
         relay = Relay(("127.0.0.1", port)).start()
         relays.append(relay)
         # Drop ContentReady, including reliable retransmissions, while allowing
         # Hello, the manifest and transport acknowledgements through unchanged.
-        relay.block_client_payload = struct.pack("<III", 0x314e424e, 9, 15)
+        relay.block_client_payload = struct.pack("<III", 0x314e424e, protocol, 15)
         game = client(name, relay.port, "", wait=False)
         game.wait(lambda text: "NET content verified" in text
                   and relay.counters["client_to_server_filtered"] > 0,
@@ -88,8 +88,9 @@ def main():
         original = ["cAlEb00", "CALEB01"]
         result["phases"]["explicit-names-preserved"] = roster(server, original)
 
-        two, relay_two = pending_client("pending-2", port)
-        three, relay_three = pending_client("pending-3", port)
+        protocol = int(records(server.text(), "NET status ")[-1]["protocol"])
+        two, relay_two = pending_client("pending-2", port, protocol)
+        three, relay_three = pending_client("pending-3", port, protocol)
         result["phases"]["two-pending-joins"] = dict(
             admitted=roster(server, original),
             filtered=[relay_two.counters["client_to_server_filtered"],

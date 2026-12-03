@@ -14,11 +14,11 @@ struct GAMEOPTIONS;
 constexpr size_t kNetSnapshotMaxBytes = 16u * 1024u * 1024u;
 constexpr uint16_t kNetSnapshotVersion = 1;
 
-bool netSnapshotCapture(std::vector<uint8_t>& state, uint8_t playerMask, std::string& error);
-bool netSnapshotValidate(const std::vector<uint8_t>& state, std::string& error);
-bool netSnapshotApply(const std::vector<uint8_t>& state, int localSlot, std::string& error);
+bool netSnapshotCapture(std::vector<uint8_t>& state, uint16_t playerMask, std::string& error);
+bool netSnapshotValidate(const std::vector<uint8_t>& state, std::string& error, bool legacy = false);
+bool netSnapshotApply(const std::vector<uint8_t>& state, int localSlot, std::string& error, bool legacy = false);
 bool netSnapshotGetOptions(const std::vector<uint8_t>& state, GAMEOPTIONS& options,
-                           uint8_t& playerMask, std::string& error);
+                           uint16_t& playerMask, std::string& error, bool legacy = false);
 
 // The full and delta forms both carry an output checksum. Deltas additionally
 // verify baseline length/checksum and cannot silently use a different baseline.

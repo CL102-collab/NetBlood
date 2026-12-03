@@ -100,7 +100,7 @@ static void addPlayer(int player, int x, int y, int sectorIndex = 0)
     s = {};
     s.index = player;
     s.x = x; s.y = y; s.z = 0;
-    s.type = kDudePlayer1 + player;
+    s.type = playerSpriteType(player);
     s.statnum = kStatDude;
     s.sectnum = sectorIndex;
     s.extra = player + 1;
@@ -407,6 +407,12 @@ static void fullRosterSectorRestore()
         for (int p = 1; p < kMaxPlayers; ++p)
             check(sprite[p].sectnum == 0 && sprite[p].x == 512 + p * 64,
                   "full-roster rewind restores every target while emptying its current sector");
+    }
+    before.checkRestored();
+    {
+        NetLagCompensationScope scope(&sprite[kMaxPlayers - 1]);
+        check(sprite[1].sectnum == 0 && sprite[kMaxPlayers - 1].sectnum == 1,
+              "the highest-slot shooter rewinds other players and remains at its current position");
     }
     before.checkRestored();
 }

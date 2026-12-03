@@ -62,7 +62,7 @@ static void HandJumpSeqCallback(int, int nXSprite)
     spritetype *pTarget = &sprite[pXSprite->target];
     if (IsPlayerSprite(pTarget))
     {
-        PLAYER *pPlayer = &gPlayer[pTarget->type-kDudePlayer1];
+        PLAYER *pPlayer = &gPlayer[playerSlotFromSpriteType(pTarget->type)];
         if (!pPlayer->hand)
         {
             pPlayer->hand = 1;
@@ -111,7 +111,7 @@ static void thinkChase(spritetype *pSprite, XSPRITE *pXSprite)
         aiNewState(pSprite, pXSprite, &handSearch);
         return;
     }
-    if (IsPlayerSprite(pTarget) && powerupCheck(&gPlayer[pTarget->type-kDudePlayer1], kPwUpShadowCloak) > 0)
+    if (IsPlayerSprite(pTarget) && powerupCheck(&gPlayer[playerSlotFromSpriteType(pTarget->type)], kPwUpShadowCloak) > 0)
     {
         aiNewState(pSprite, pXSprite, &handSearch);
         return;

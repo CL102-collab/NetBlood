@@ -24,6 +24,9 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include <stdio.h>
 #include "levels.h"
 
+// Version 109 single-player saves store eight player slots on disk.
+constexpr int kSavePlayerSlots = 8;
+
 class LoadSave {
 public:
     static LoadSave head;

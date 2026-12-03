@@ -4,9 +4,11 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "playerlimits.h"
+
 namespace netteams
 {
-constexpr size_t MaxPlayers = 8;
+constexpr size_t MaxPlayers = kMaxPlayers;
 
 struct Member
 {

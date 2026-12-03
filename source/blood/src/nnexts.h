@@ -489,10 +489,7 @@ public:
 
 // - VARIABLES ------------------------------------------------------------------
 extern signed char gCustomMusicStatus;
-extern bool gTeamsSpawnUsed;
 extern bool gEventRedirectsUsed;
-extern ZONE gStartZoneTeam1[kMaxPlayers];
-extern ZONE gStartZoneTeam2[kMaxPlayers];
 extern THINGINFO_EXTRA gThingInfoExtra[kThingMax];
 extern VECTORINFO_EXTRA gVectorInfoExtra[kVectorMax];
 extern MISSILEINFO_EXTRA gMissileInfoExtra[kMissileMax];

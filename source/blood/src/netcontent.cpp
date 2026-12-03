@@ -9,7 +9,6 @@
 #include "sound.h"
 #include "tile.h"
 #include "netcontent.h"
-#include "netprotocol.h"
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -17,6 +16,7 @@
 extern char *pUserRFF, *pUserSoundRFF, *pUserTiles;
 
 namespace {
+constexpr uint32_t kContentFingerprintVersion = 9;
 bool contentFrozen = false;
 std::vector<netassets::Asset> contentManifest;
 
@@ -280,7 +280,9 @@ uint32_t netContentCRC()
         }), contentManifest.end());
     uint32_t crc = 0;
     addText(crc, "NBlood authoritative content v2");
-    addNumber(crc, netwire::Version);
+    // Keep the content fingerprint stable across player-capacity protocol changes
+    // so old packet demos can still verify their gameplay assets.
+    addNumber(crc, kContentFingerprintVersion);
     // The INI selects episode progression, map names and cinematics. Matching
     // resource archives alone must not allow clients to use another campaign.
     addFile(crc, BloodIniFile, "ini:episode");

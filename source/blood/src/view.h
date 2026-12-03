@@ -110,6 +110,7 @@ extern char gInterpolatePanningCeiling[];
 extern char gInterpolatePanningFloor[];
 extern LOCATION gPrevSpriteLoc[kMaxSprites];
 extern int gViewSize;
+extern int32_t gShowPlayerFrags;
 extern CGameMessageMgr gGameMessageMgr;
 extern int gViewXCenter, gViewYCenter;
 extern int gViewX0, gViewY0, gViewX1, gViewY1;

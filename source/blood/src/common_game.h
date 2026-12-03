@@ -32,6 +32,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "pragmas.h"
 #include "misc.h"
 #include "network.h"
+#include "playerlimits.h"
 #include "discord_presence.h"
 
 extern int g_useCwd;
@@ -76,7 +77,6 @@ void _consoleSysMsg(const char* pMessage, ...);
 
 #define kMaxTiles MAXTILES
 #define kMaxStatus MAXSTATUS
-#define kMaxPlayers 8
 #define kMaxViewSprites maxspritesonscreen
 
 #define kMaxVoxels MAXVOXELS
@@ -375,6 +375,16 @@ enum {
     kDudeBurningTinyCaleb = 252,
     kDudeBurningBeast = 253,
     kDudeVanillaMax = 254,
+    kDudeMapMax = 255,
+    // Keep the original eight player IDs and all map enemy IDs stable.
+    kDudePlayer9 = kDudeMapMax,
+    kDudePlayer10,
+    kDudePlayer11,
+    kDudePlayer12,
+    kDudePlayer13,
+    kDudePlayer14,
+    kDudePlayer15,
+    kDudePlayer16,
     kDudeMax,
     
     kMissileBase = 300,
@@ -478,6 +488,22 @@ enum {
     kSectorCounter = 619,
     kSectorMax = 620,
 };
+
+constexpr int playerSpriteType(int slot)
+{
+    return slot < kLegacyBloodPlayers ? kDudePlayer1 + slot : kDudePlayer9 + slot - kLegacyBloodPlayers;
+}
+
+constexpr int playerSlotFromSpriteType(int type)
+{
+    if (type >= kDudePlayer1 && type <= kDudePlayer8)
+        return type - kDudePlayer1;
+    if (type >= kDudePlayer9 && type <= kDudePlayer16)
+        return type - kDudePlayer9 + kLegacyBloodPlayers;
+    return -1;
+}
+
+static_assert(playerSpriteType(kMaxPlayers - 1) == kDudePlayer16);
 
 // ai state types
 enum {

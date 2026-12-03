@@ -6,7 +6,7 @@
 
 namespace netscoreboard
 {
-constexpr size_t MaxPlayers = 8;
+constexpr size_t MaxPlayers = kMaxPlayers;
 constexpr size_t MaxName = 15;
 constexpr uint8_t NoTeam = 255;
 constexpr uint32_t MaxPingMs = 60000;

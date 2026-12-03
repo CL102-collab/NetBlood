@@ -39,6 +39,7 @@ extern QAV* weaponQAV[126];
 namespace
 {
 constexpr uint32_t kStateMagic = 0x3153434e; // NCS1
+constexpr uint32_t kLegacyStateVersion = 1, kStateVersion = 2;
 uint32_t spriteGeneration[kMaxSprites] = {};
 AISTATE visualAiState[kMaxXSprites] = {};
 
@@ -426,7 +427,7 @@ void postureFields(Archive& io, POSTURE& v)
     I(xOffset) I(zOffset) I(normalJumpZ) I(pwupJumpZ)
 }
 
-void playerFields(Archive& io, PLAYER& v)
+void playerFields(Archive& io, PLAYER& v, int playerCount)
 {
     inputFields(io, v.input);
     I(used1)
@@ -479,7 +480,7 @@ void playerFields(Archive& io, PLAYER& v)
     I(deathTime)
     for (int i0 = 0; i0 < kMaxPowerUps; ++i0) I(pwUpTime[i0])
     I(fragCount)
-    for (int i0 = 0; i0 < kMaxPlayers; ++i0) I(fragInfo[i0])
+    for (int i0 = 0; i0 < playerCount; ++i0) I(fragInfo[i0])
     I(teamId)
     I(fraggerId)
     I(underwaterTime)
@@ -595,7 +596,7 @@ struct LaserState
 struct ClientWorld
 {
     GAMEOPTIONS options = {};
-    uint8_t mask = 0;
+    uint16_t mask = 0;
     int32_t frame = 0, clock = 0, levelTime = 0, visibility = 0, engineVisibility = 0;
     int32_t fog = 0, paused = 0, modern = 0;
     int32_t killsTotal = 0, killsDone = 0, secretsTotal = 0, secretsDone = 0, superSecrets = 0;
@@ -613,12 +614,13 @@ struct ClientWorld
 #endif
 };
 
-bool stateFields(Archive& io, ClientWorld& v)
+bool stateFields(Archive& io, ClientWorld& v, uint32_t version = kStateVersion)
 {
-    uint32_t magic = kStateMagic, version = kNetSnapshotVersion;
-    magic = uint32_t(io.number(magic, 0, UINT32_MAX));
-    version = uint32_t(io.number(version, 0, UINT32_MAX));
-    if (magic != kStateMagic || version != kNetSnapshotVersion) io.fail("unsupported client snapshot version");
+    const uint32_t magic = uint32_t(io.number(kStateMagic, 0, UINT32_MAX));
+    const uint32_t encodedVersion = uint32_t(io.number(version, 0, UINT32_MAX));
+    if (magic != kStateMagic || encodedVersion != version)
+        io.fail("unsupported client snapshot version");
+    const int playerCount = version == kLegacyStateVersion ? kLegacyBloodPlayers : kMaxPlayers;
     uint32_t features = 0;
 #ifdef NOONE_EXTENSIONS
     features |= 1;
@@ -627,7 +629,7 @@ bool stateFields(Archive& io, ClientWorld& v)
     features |= 2;
 #endif
     if (io.number(features, 0, 3) != features) io.fail("snapshot build feature mismatch");
-    F(mask, 0, 255)
+    F(mask, 0, (1u << playerCount) - 1)
     optionsFields(io, v.options);
     I(frame) I(clock) I(levelTime) I(visibility) I(engineVisibility)
     F(fog, 0, 1) B(paused) F(modern, 0, 2) B(blueFlag) B(redFlag)
@@ -680,13 +682,13 @@ bool stateFields(Archive& io, ClientWorld& v)
         }
     }
     for (int i = 0; i < kMaxStatus; ++i) F(statusHeads[i], -1, kMaxSprites-1)
-    for (int i = 0; i < kMaxPlayers; ++i)
+    for (int i = 0; i < playerCount; ++i)
     {
         profileFields(io, v.profiles[i]);
         I(scores[i]) I(scoreTicks[i])
         if (v.mask & (1u << i))
         {
-            playerFields(io, v.players[i]);
+            playerFields(io, v.players[i], playerCount);
 #ifdef NOONE_EXTENSIONS
             F(qavControllers[i], -1, kMaxSprites-1)
 #endif
@@ -837,7 +839,7 @@ bool validateWorld(const ClientWorld& world, std::string& error)
         if (p.nPlayer != i || p.nSprite < 0 || p.nSprite >= kMaxSprites || spriteIndex[p.nSprite] < 0)
             return fail("invalid snapshot player sprite");
         auto const& s = world.sprites[spriteIndex[p.nSprite]];
-        if (s.value.type != kDudePlayer1+i || s.value.extra <= 0)
+        if (s.value.type != playerSpriteType(i) || s.value.extra <= 0)
             return fail("snapshot player identity disagrees with sprite");
         if (unsigned(p.posture) >= kPostureMax || unsigned(p.lifeMode) >= kModeMax ||
             p.weaponQav < -1 || p.weaponQav >= 126 || p.sceneQav < -1 ||
@@ -870,11 +872,11 @@ bool validateWorld(const ClientWorld& world, std::string& error)
     return true;
 }
 
-bool decode(const std::vector<uint8_t>& state, ClientWorld& world, std::string& error)
+bool decode(const std::vector<uint8_t>& state, ClientWorld& world, std::string& error, bool legacy = false)
 {
     if (state.empty() || state.size() > kNetSnapshotMaxBytes) { error = "invalid snapshot state length"; return false; }
     Archive reader(state, error);
-    if (!stateFields(reader, world)) return false;
+    if (!stateFields(reader, world, legacy ? kLegacyStateVersion : kStateVersion)) return false;
     if (reader.position != state.size()) { error = "trailing bytes in snapshot state"; return false; }
     if (!validateWorld(world, error)) return false;
     error.clear();
@@ -897,7 +899,7 @@ uint32_t netSnapshotSpriteGeneration(int index)
     return unsigned(index) < kMaxSprites ? spriteGeneration[index] : 0;
 }
 
-bool netSnapshotCapture(std::vector<uint8_t>& state, uint8_t playerMask, std::string& error)
+bool netSnapshotCapture(std::vector<uint8_t>& state, uint16_t playerMask, std::string& error)
 {
     auto world = std::unique_ptr<ClientWorld>(new ClientWorld());
     world->mask = playerMask;
@@ -985,28 +987,28 @@ bool netSnapshotCapture(std::vector<uint8_t>& state, uint8_t playerMask, std::st
     return true;
 }
 
-bool netSnapshotValidate(const std::vector<uint8_t>& state, std::string& error)
+bool netSnapshotValidate(const std::vector<uint8_t>& state, std::string& error, bool legacy)
 {
     auto world = std::unique_ptr<ClientWorld>(new ClientWorld());
-    return decode(state, *world, error);
+    return decode(state, *world, error, legacy);
 }
 
 bool netSnapshotGetOptions(const std::vector<uint8_t>& state, GAMEOPTIONS& options,
-                           uint8_t& playerMask, std::string& error)
+                           uint16_t& playerMask, std::string& error, bool legacy)
 {
     auto world = std::unique_ptr<ClientWorld>(new ClientWorld());
-    if (!decode(state, *world, error)) return false;
+    if (!decode(state, *world, error, legacy)) return false;
     options = world->options;
     playerMask = world->mask;
     return true;
 }
 
-bool netSnapshotApply(const std::vector<uint8_t>& state, int localSlot, std::string& error)
+bool netSnapshotApply(const std::vector<uint8_t>& state, int localSlot, std::string& error, bool legacy)
 {
     int const previousLocal = myconnectindex;
     int const previousView = gViewIndex;
     auto world = std::unique_ptr<ClientWorld>(new ClientWorld());
-    if (!decode(state, *world, error)) return false;
+    if (!decode(state, *world, error, legacy)) return false;
     if (unsigned(localSlot) >= kMaxPlayers || !(world->mask & (1u << localSlot)))
     { error = "local player is absent from snapshot roster"; return false; }
     // StartLevel loads resources/mirror structures first. Snapshots install only

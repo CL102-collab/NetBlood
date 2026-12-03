@@ -152,6 +152,33 @@ void reset()
     std::fill(std::begin(gPlayerScores), std::end(gPlayerScores), 0);
 }
 
+void playerCapacityRules()
+{
+    reset();
+    netServerValidateOptions(kGameTypeCoop, false);
+    CHECK(settings.maxPlayers == 8 && gNetPlayers == 8);
+
+    for (const char* option : {"server", "maxplayers"})
+    {
+        reset();
+        netServerParseOption(option, "16");
+        netServerValidateOptions(kGameTypeCoop, false);
+        CHECK(settings.maxPlayers == 16 && gNetPlayers == 16);
+
+        reset();
+        bool rejected = false;
+        try { netServerParseOption(option, "17"); }
+        catch (const std::runtime_error&) { rejected = true; }
+        CHECK(rejected);
+    }
+
+    reset();
+    gDedicated = false;
+    netServerParseOption("server", "16");
+    netServerValidateOptions(kGameTypeBloodBath, false);
+    CHECK(gNetPlayers == 16);
+}
+
 void pickupAndMonsterRules()
 {
     const char* weapons[] = {"norespawn", "permanent", "respawn", "markers"};
@@ -884,6 +911,7 @@ void listenCoopNextCinematic()
 
 int main()
 {
+    playerCapacityRules();
     pickupAndMonsterRules(); limitBoundaries(); authoritativeScores(); joiningPlayerScoreReset(); clockAndGuards(); intermissionRotation(); coopRoutes(); mapVotePolicy(); listenCustomRestart(); restartVotePolicy(); teamShufflePolicy(); listenCoopNextCinematic();
-    std::printf("PASS: dedicated pickup/monster rules, limits, timed intermissions, hot-join scores, map/shuffle vote policy, cinematic guards and coop exits (%u assertions)\n", assertions);
+    std::printf("PASS: player capacity, dedicated rules, limits, timed intermissions, hot-join scores, map/shuffle vote policy, cinematic guards and coop exits (%u assertions)\n", assertions);
 }

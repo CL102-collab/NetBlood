@@ -26,6 +26,7 @@ extern int32_t althud_flashing;
 extern int32_t althud_numberpal;
 extern int32_t althud_numbertile;
 extern int32_t althud_shadows;
+extern int32_t gShowPlayerFrags;
 
 static FORCE_INLINE int32_t sbarsc(int32_t sc)
 {

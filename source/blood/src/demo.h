@@ -27,6 +27,9 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 
 #define kInputBufferSize 1024
 
+// DOS and NBlood input demos have a fixed-size connection list.
+constexpr int kInputDemoPlayerSlots = 8;
+
 #pragma pack(push, 1)
 
 struct GAMEOPTIONSLEGACY {
@@ -64,7 +67,7 @@ struct DEMOHEADER
     int nNetPlayers;
     short nMyConnectIndex;
     short nConnectHead;
-    short connectPoints[8];
+    short connectPoints[kInputDemoPlayerSlots];
 };
 
 #pragma pack(pop)

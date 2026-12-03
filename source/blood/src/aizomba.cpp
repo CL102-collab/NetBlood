@@ -140,7 +140,7 @@ static void thinkChase(spritetype *pSprite, XSPRITE *pXSprite)
         aiNewState(pSprite, pXSprite, &zombieASearch);
         return;
     }
-    if (IsPlayerSprite(pTarget) && (powerupCheck(&gPlayer[pTarget->type-kDudePlayer1], kPwUpShadowCloak) > 0 || powerupCheck(&gPlayer[pTarget->type-kDudePlayer1], kPwUpDeathMaskUseless) > 0))
+    if (IsPlayerSprite(pTarget) && (powerupCheck(&gPlayer[playerSlotFromSpriteType(pTarget->type)], kPwUpShadowCloak) > 0 || powerupCheck(&gPlayer[playerSlotFromSpriteType(pTarget->type)], kPwUpDeathMaskUseless) > 0))
     {
         aiNewState(pSprite, pXSprite, &zombieAGoto);
         return;
@@ -191,7 +191,7 @@ static void thinkPonder(spritetype *pSprite, XSPRITE *pXSprite)
         aiNewState(pSprite, pXSprite, &zombieASearch);
         return;
     }
-    if (IsPlayerSprite(pTarget) && (powerupCheck(&gPlayer[pTarget->type-kDudePlayer1], kPwUpShadowCloak) > 0 || powerupCheck(&gPlayer[pTarget->type-kDudePlayer1], kPwUpDeathMaskUseless) > 0))
+    if (IsPlayerSprite(pTarget) && (powerupCheck(&gPlayer[playerSlotFromSpriteType(pTarget->type)], kPwUpShadowCloak) > 0 || powerupCheck(&gPlayer[playerSlotFromSpriteType(pTarget->type)], kPwUpDeathMaskUseless) > 0))
     {
         aiNewState(pSprite, pXSprite, &zombieAGoto);
         return;

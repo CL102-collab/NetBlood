@@ -1676,7 +1676,7 @@ void adjustSprites()
                         if (pSprite->type < kThingBase || pSprite->type >= kThingMax) gCorrectedSprites++;
                         break;
                     case 6:
-                        if (pSprite->type < kDudeBase || pSprite->type >= kDudeMax) gCorrectedSprites++;
+                        if (pSprite->type < kDudeBase || pSprite->type >= kDudeMapMax) gCorrectedSprites++;
                         break;
                     }
                     ChangeSpriteStat(i, 0);
@@ -1697,7 +1697,7 @@ void adjustSprites()
                 ChangeSpriteStat(i, 3);
                 getXSprite(i);
             }
-            else if (type >= kDudeBase && type < kDudeMax)
+            else if (type >= kDudeBase && type < kDudeMapMax)
             {
                 if ((pSprite->cstat & CSTAT_SPRITE_ALIGNMENT_MASK) != CSTAT_SPRITE_ALIGNMENT_FACING) continue; // why?
                 pSprite->cstat &= ~CSTAT_SPRITE_BLOCK;

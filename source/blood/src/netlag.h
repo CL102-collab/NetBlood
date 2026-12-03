@@ -31,5 +31,5 @@ void netLagFrame(int timingOffsetMs);
 void netLagometerSnapshot(int pingMs, int dropped, bool rateDelayed = false);
 void netLagometerCommandAck(unsigned pending);
 void netLagometerDisconnect(bool interrupted);
-void netLagDraw();
+void netLagDraw(int playerHudHeight = 0);
 const NetLagHistory &netLagHistory();

@@ -32,7 +32,7 @@ int main(int argc, char** argv)
     const std::string mutated = std::string(argv[1])+"/mutated.nbpd";
     NetDemoInfo source; source.protocolVersion = netwire::Version;
     source.mapCrc = 0x10203040; source.contentCrc = 0xfedcba98;
-    source.localSlot = 7; source.mapName = "E1M1.MAP";
+    source.localSlot = kMaxPlayers - 1; source.mapName = "E1M1.MAP";
     std::string error;
     netwire::Header header; header.type = netwire::Welcome;
     const auto welcome = netwire::encode(header, {1,2,3});
@@ -95,7 +95,7 @@ int main(int argc, char** argv)
     CHECK(!netDemoRecordPacket(1, {}) && !netDemoIsRecording());
     CHECK(netDemoStartRecording(mutated.c_str(), source, error));
     CHECK(!netDemoRecordPacket(1, std::vector<uint8_t>(kNetDemoMaxPacketBytes+1)) && !netDemoIsRecording());
-    for (int slot : {-2, 8}) { info = source; info.localSlot = slot; CHECK(!netDemoStartRecording(mutated.c_str(), info, error)); }
+    for (int slot : {-2, kMaxPlayers}) { info = source; info.localSlot = slot; CHECK(!netDemoStartRecording(mutated.c_str(), info, error)); }
     info = source; info.mapName = ""; CHECK(!netDemoStartRecording(mutated.c_str(), info, error));
     info = source; info.mapName = std::string("bad\0map", 7); CHECK(!netDemoStartRecording(mutated.c_str(), info, error));
     info = source; info.tickRate = 1001; CHECK(!netDemoStartRecording(mutated.c_str(), info, error));

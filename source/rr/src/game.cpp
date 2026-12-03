@@ -1245,6 +1245,23 @@ void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
 
     if (rnet::dedicated() || numsectors <= 0 || (rnet::active() && !rnet::inGame())) return;
 
+    static int32_t previousFragBarHeight = 0;
+    static int32_t fragBarRedrawFrames = 0;
+    int32_t const fragBarHeight = fragbarheight();
+    if (fragBarHeight != previousFragBarHeight && in3dmode())
+    {
+        G_UpdateScreenArea();
+        // Clear both OpenGL buffers after uncovering the old frag bar.
+        if (fragBarHeight < previousFragBarHeight)
+            fragBarRedrawFrames = videoGetRenderMode() >= REND_POLYMOST ? 2 : 1;
+        previousFragBarHeight = fragBarHeight;
+    }
+    if (fragBarRedrawFrames > 0)
+    {
+        videoClearScreen(0);
+        --fragBarRedrawFrames;
+    }
+
     totalclocklock = totalclock;
 
     if (pub > 0 || videoGetRenderMode() >= REND_POLYMOST) // JBF 20040101: redraw background always

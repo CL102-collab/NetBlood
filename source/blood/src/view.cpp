@@ -133,7 +133,7 @@ bool coopSpectatorTargetValid(int slot)
     auto const &player = gPlayer[slot];
     return connected && unsigned(player.nSprite) < kMaxSprites
         && player.pSprite == &sprite[player.nSprite] && player.pSprite->statnum == kStatDude
-        && player.pSprite->type == kDudePlayer1 + slot && unsigned(player.pSprite->sectnum) < unsigned(numsectors)
+        && player.pSprite->type == playerSpriteType(slot) && unsigned(player.pSprite->sectnum) < unsigned(numsectors)
         && player.pSprite->extra > 0 && player.pSprite->extra < kMaxXSprites
         && player.pXSprite == &xsprite[player.pSprite->extra] && player.pXSprite->health > 0
         && !netCoopPlayerIsSpectator(slot) && !netCoopPlayerIsDowned(slot);
@@ -193,6 +193,7 @@ struct INTERPOLATE {
 int pcBackground;
 int gViewMode = 3;
 int gViewSize = 2;
+int32_t gShowPlayerFrags = 0;
 
 bool gPrediction = true;
 
@@ -768,7 +769,7 @@ void fakeMoveDude(spritetype *pSprite)
     PLAYER *pPlayer = NULL;
     int bottom, top;
     if (IsPlayerSprite(pSprite))
-        pPlayer = &gPlayer[pSprite->type-kDudePlayer1];
+        pPlayer = &gPlayer[playerSlotFromSpriteType(pSprite->type)];
     dassert(pSprite->type >= kDudeBase && pSprite->type < kDudeMax);
     GetSpriteExtents(pSprite, &top, &bottom);
     top += predict.at58 - pSprite->z;
@@ -1655,7 +1656,7 @@ void viewDrawAimedPlayerName(void)
         spritetype* pSprite = &sprite[gHitInfo.hitsprite];
         if (!IsPlayerSprite(pSprite))
             return;
-        char nPlayer = pSprite->type-kDudePlayer1;
+        int const nPlayer = playerSlotFromSpriteType(pSprite->type);
         char *szName = gProfile[nPlayer].name;
         int nPalette = (gPlayer[nPlayer].teamId&3)+11;
         viewDrawText(4, szName, 160, 125, -128, nPalette, 1, 1);
@@ -1716,6 +1717,22 @@ void DrawPackItemInStatusBar2(PLAYER *pPlayer, int x, int y, int x2, int y2, int
 
     DrawStatMaskedSprite(gPackIcons2[pPlayer->packItemId].nTile, x, y+gPackIcons2[pPlayer->packItemId].nYOffs, 0, 0, nStat, gPackIcons2[pPlayer->packItemId].nScale);
     DrawStatNumber("%3d", pPlayer->packSlots[pPlayer->packItemId].curAmount, kSBarNumberInv, x2, y2, 4, 0, nStat, nScale);
+}
+
+namespace
+{
+int playerHudHeight = 0;
+
+bool viewHasPlayerSlots()
+{
+    return gShowPlayerFrags && gGameOptions.nGameType != kGameTypeSinglePlayer
+        && (!VanillaMode() || gGameOptions.nGameType != kGameTypeTeams);
+}
+
+int viewPlayerSlotHeight()
+{
+    return viewHasPlayerSlots() ? tilesiz[2229].y * ydim * ((gNetPlayers + 3) / 4) / 200 : 0;
+}
 }
 
 void viewDrawPlayerSlots(void)
@@ -1843,18 +1860,25 @@ void scoreboardText(const char *text, int x, int y, int scale, uint32_t rgb, boo
                     scoreboardRect(x + col * scale, y + row * scale, scale, scale, rgb);
 }
 
-void scoreboardFlag(const char *country, int x, int y, int scale)
+void scoreboardFlag(const char *country, int x, int y, int scale, bool compact)
 {
     auto const flag = netCountryFlag(country);
-    scoreboardRect(x - scale, y - scale, (kNetCountryFlagWidth + 2) * scale,
-                   (kNetCountryFlagHeight + 2) * scale, 0x000000);
-    for (int row = 0; row < kNetCountryFlagHeight; ++row)
-        for (int col = 0; col < kNetCountryFlagWidth;)
+    int const width = compact ? 12 : kNetCountryFlagWidth;
+    int const height = compact ? 7 : kNetCountryFlagHeight;
+    auto pixelAt = [=](int row, int col)
+    {
+        int const sourceRow = (2 * row + 1) * kNetCountryFlagHeight / (2 * height);
+        int const sourceCol = (2 * col + 1) * kNetCountryFlagWidth / (2 * width);
+        return flag + (sourceRow * kNetCountryFlagWidth + sourceCol) * 3;
+    };
+    scoreboardRect(x - scale, y - scale, (width + 2) * scale, (height + 2) * scale, 0x000000);
+    for (int row = 0; row < height; ++row)
+        for (int col = 0; col < width;)
         {
-            auto const pixel = flag + (row * kNetCountryFlagWidth + col) * 3;
+            auto const pixel = pixelAt(row, col);
             uint32_t const rgb = uint32_t(pixel[0]) << 16 | uint32_t(pixel[1]) << 8 | pixel[2];
             int end = col + 1;
-            while (end < kNetCountryFlagWidth && !Bmemcmp(pixel, flag + (row * kNetCountryFlagWidth + end) * 3, 3)) ++end;
+            while (end < width && !Bmemcmp(pixel, pixelAt(row, end), 3)) ++end;
             scoreboardRect(x + col * scale, y + row * scale, (end - col) * scale, scale, rgb);
             col = end;
         }
@@ -1886,17 +1910,19 @@ void viewDrawScoreboard()
     for (size_t index = 0; index < count; ++index)
         ++teamCounts[rows[index].team < 2 ? rows[index].team : 2];
     int const groups = teamCounts[2] ? 3 : 2;
-    int const scale = std::max(1, std::min(xdim / 320, ydim / 200));
+    int const preferredScale = std::max(1, std::min(xdim / 320, ydim / 200));
     int const width = 304;
-    // During intermission reserve space below the panel for the countdown.
-    // Compact team headers and omit the ordinary footer so eight players plus
-    // a joining section still fit at 320x200, without shrinking flags or names.
     int const teamHeaderHeight = intermission ? 12 : 14;
-    int const height = (teams ? 38 + groups * teamHeaderHeight + (groups - 1) * 2 : 54)
-        - (intermission ? 12 : 0)
-        + int(std::max(count, size_t(1))) * 14;
-    int const footerHeight = intermission ? 20 * scale : 0;
-    int const x = (xdim - width * scale) / 2, y = (ydim - footerHeight - height * scale) / 2;
+    int const rowCount = int(std::max(count, size_t(1)));
+    int const regularHeight = (teams ? 38 + groups * teamHeaderHeight + (groups - 1) * 2 : 54)
+        - (intermission ? 12 : 0) + rowCount * 14;
+    int const footerHeight = intermission ? 20 : 0;
+    // Keep every row and the intermission countdown visible at 320x200.
+    bool const compact = (regularHeight + footerHeight + 2) * preferredScale > ydim;
+    int const rowHeight = compact ? 9 : 14;
+    int const height = compact ? 33 + rowCount * rowHeight + (intermission ? 0 : 11) : regularHeight;
+    int const scale = std::max(1, std::min(preferredScale, ydim / (height + footerHeight + 2)));
+    int const x = (xdim - width * scale) / 2, y = (ydim - (footerHeight + height) * scale) / 2;
     auto rect = [&](int left, int top, int w, int h, uint32_t color)
     {
         scoreboardRect(x + left * scale, y + top * scale, w * scale, h * scale, color);
@@ -1909,8 +1935,14 @@ void viewDrawScoreboard()
     rect(-1, -1, width + 2, height + 2, 0x716454);
     rect(0, 0, width, height, 0x141416);
     text(intermission ? "FINAL SCOREBOARD" : "SCOREBOARD", 8, 7, 0xf3e5c8, false);
-    text(teams ? "TEAMS" : gGameOptions.nGameType == kGameTypeCoop ? "CO-OP" : "BLOODBATH",
-         width - 8, 8, 0xc0b6a2, true, true);
+    char teamSummary[48];
+    const char *mode = teams ? "TEAMS" : gGameOptions.nGameType == kGameTypeCoop ? "CO-OP" : "BLOODBATH";
+    if (compact && teams)
+    {
+        Bsnprintf(teamSummary, sizeof(teamSummary), "BLUE %d   RED %d   JOINING %d", teamCounts[0], teamCounts[1], teamCounts[2]);
+        mode = teamSummary;
+    }
+    text(mode, width - 8, 8, 0xc0b6a2, true, true);
     rect(8, 20, width - 16, 1, 0x645848);
     auto columns = [&](int top)
     {
@@ -1922,9 +1954,11 @@ void viewDrawScoreboard()
     {
         bool const local = netScoreboardRowIsLocal(row);
         uint32_t const color = teams && row.team < 2 ? (row.team ? 0xff8585 : 0x8ab7ff) : 0xededed;
-        rect(4, top - 2, width - 8, 14, local ? 0x38332b : (index & 1) ? 0x202023 : 0x19191c);
-        if (local) rect(4, top - 2, 1, 14, 0xf3cf82);
-        scoreboardFlag(row.country.c_str(), x + 9 * scale, y + (top - 1) * scale, scale);
+        int const rowTop = top - (compact ? 0 : 2);
+        int const textTop = top + (compact ? 0 : 1);
+        rect(4, rowTop, width - 8, rowHeight, local ? 0x38332b : (index & 1) ? 0x202023 : 0x19191c);
+        if (local) rect(4, rowTop, 1, rowHeight, 0xf3cf82);
+        scoreboardFlag(row.country.c_str(), x + 9 * scale, y + (rowTop + 1) * scale, scale, compact);
         // Names are untrusted text: keep glyphs printable and within the name column.
         char name[MAXPLAYERNAME]{};
         size_t const length = std::min(row.name.size(), sizeof(name) - 1);
@@ -1933,7 +1967,9 @@ void viewDrawScoreboard()
             unsigned char const glyph = static_cast<unsigned char>(row.name[c]);
             name[c] = glyph >= 32 && glyph != 127 ? row.name[c] : '?';
         }
-        text(name, 35, top + 1, color, false);
+        text(name, 35, textTop, color, false);
+        if (compact && teams)
+            text(row.team == 0 ? "B" : row.team == 1 ? "R" : "J", 160, textTop, color);
         char value[32];
         int const lives = coopLives ? (intermission ? row.livesRemaining : netCoopLivesRemaining(row.slot)) : -1;
         bool const downed = coopLives && (intermission ? row.downed : netCoopPlayerIsDowned(row.slot));
@@ -1943,14 +1979,14 @@ void viewDrawScoreboard()
         else if (coopLives && lives == 0) Bstrcpy(value, "0 OUT");
         else if (coopLives && lives < 0) Bstrcpy(value, "-");
         else Bsnprintf(value, sizeof(value), "%d", coopLives ? lives : row.score);
-        text(value, 212, top + 1, downed ? 0xf3cf82 : color, true, true);
+        text(value, 212, textTop, downed ? 0xf3cf82 : color, true, true);
         Bsnprintf(value, sizeof(value), "%u", row.pingMs);
-        text(value, 253, top + 1, 0xd8d8d8, true, true);
+        text(value, 253, textTop, 0xd8d8d8, true, true);
         if (row.elapsedMinutes > 99999) Bstrcpy(value, "99999+");
         else Bsnprintf(value, sizeof(value), "%u", row.elapsedMinutes);
-        text(value, 292, top + 1, 0xd8d8d8, true, true);
+        text(value, 292, textTop, 0xd8d8d8, true, true);
     };
-    if (teams)
+    if (teams && !compact)
     {
         int top = 24;
         for (int team = 0; team < groups; ++team)
@@ -1970,7 +2006,7 @@ void viewDrawScoreboard()
                 if ((rows[index].team < 2 ? rows[index].team : 2) == team)
                 {
                     drawRow(rows[index], top, teamIndex++);
-                    top += 14;
+                    top += rowHeight;
                 }
             if (team + 1 < groups) top += 2;
         }
@@ -1978,11 +2014,14 @@ void viewDrawScoreboard()
     }
     else
     {
-        text("NAME", 35, 24, 0xb4b4b4);
-        columns(24);
+        int const columnTop = compact ? 22 : 24;
+        int const firstRow = compact ? 31 : 36;
+        text("NAME", 35, columnTop, 0xb4b4b4);
+        if (teams) text("TEAM", 156, columnTop, 0xb4b4b4);
+        columns(columnTop);
         for (size_t index = 0; index < count; ++index)
-            drawRow(rows[index], 36 + int(index) * 14, index);
-        if (!count) text("Waiting for server player information...", 12, 38, 0xb4b4b4);
+            drawRow(rows[index], firstRow + int(index) * rowHeight, index);
+        if (!count) text("Waiting for server player information...", 12, firstRow + 2, 0xb4b4b4);
     }
     if (intermission)
     {
@@ -2000,6 +2039,8 @@ void viewDrawScoreboard()
     else
         text("Ping: server RTT (ms)   Time: minutes connected", 8, height - 11, 0xaaa59b);
     scoreboardCanvasEnd();
+    // The scoreboard can cover the frame border outside the 3D viewport.
+    viewUpdatePages();
 }
 
 const char *viewCoopControlKey(int control)
@@ -2416,10 +2457,10 @@ void UpdateStatusBar(ClockTicks arg)
         else
         {
             viewDrawCtfHud(arg);
-            viewDrawPlayerFlags();
+            if (viewHasPlayerSlots()) viewDrawPlayerFlags();
         }
     }
-    else
+    else if (viewHasPlayerSlots())
     {
         viewDrawPlayerFrags();
     }
@@ -2526,7 +2567,7 @@ void viewInit(void)
 
 void viewResizeView(int size)
 {
-    const char bDrawFragsBg = (gGameOptions.nGameType != kGameTypeSinglePlayer) && (!VanillaMode() || gGameOptions.nGameType != kGameTypeTeams);
+    playerHudHeight = viewPlayerSlotHeight();
     int xdimcorrect = ClipHigh(scale(ydim, 4, 3), xdim);
     gViewXCenter = xdim-xdim/2;
     gViewYCenter = ydim-ydim/2;
@@ -2540,12 +2581,8 @@ void viewResizeView(int size)
     {
         gViewX0 = 0;
         gViewX1 = xdim-1;
-        gViewY0 = 0;
+        gViewY0 = playerHudHeight;
         gViewY1 = ydim-1;
-        if (bDrawFragsBg)
-        {
-            gViewY0 = (tilesiz[2229].y*ydim*((gNetPlayers+3)/4))/200;
-        }
         gViewX0S = divscale16(gViewX0, xscalecorrect);
         gViewY0S = divscale16(gViewY0, yscale);
         gViewX1S = divscale16(gViewX1, xscalecorrect);
@@ -2554,13 +2591,9 @@ void viewResizeView(int size)
     else
     {
         gViewX0 = 0;
-        gViewY0 = 0;
+        gViewY0 = playerHudHeight;
         gViewX1 = xdim-1;
         gViewY1 = ydim-1-(25*ydim)/200;
-        if (bDrawFragsBg)
-        {
-            gViewY0 = (tilesiz[2229].y*ydim*((gNetPlayers+3)/4))/200;
-        }
 
         int height = gViewY1-gViewY0;
         gViewX0 += mulscale16(xdim*(gViewSize-3),4096);
@@ -2575,7 +2608,7 @@ void viewResizeView(int size)
     videoSetViewableArea(gViewX0, gViewY0, gViewX1, gViewY1);
     if (gViewMode == 4) // 2D map view
     {
-        int nOffset = bDrawFragsBg && !VanillaMode() ? (tilesiz[2229].y*ydim*((gNetPlayers+3)/4))/200 : 0;
+        int nOffset = !VanillaMode() ? playerHudHeight : 0;
         nOffset = divscale16(nOffset, yscale);
         nOffset += gGameOptions.nGameType == kGameTypeSinglePlayer && !VanillaMode() ? 6 : 1;
         gGameMessageMgr.SetCoordinates(1, nOffset);
@@ -2611,8 +2644,7 @@ void UpdateFrame(void)
 
 void viewDrawInterface(ClockTicks arg)
 {
-    const char bDrawFragsBg = (gGameOptions.nGameType != kGameTypeSinglePlayer) && (!VanillaMode() || gGameOptions.nGameType != kGameTypeTeams);
-    if (gViewMode == 3 && (gViewSize >= 3 || bDrawFragsBg) && (pcBackground != 0 || videoGetRenderMode() >= REND_POLYMOST))
+    if (gViewMode == 3 && (gViewSize >= 3 || viewHasPlayerSlots()) && (pcBackground != 0 || videoGetRenderMode() >= REND_POLYMOST))
     {
         UpdateFrame();
         pcBackground--;
@@ -3048,8 +3080,8 @@ tspritetype *viewAddEffect(int nTSprite, VIEW_EFFECT nViewEffect)
     }
     case kViewEffectShowWeapon:
     {
-        dassert(pTSprite->type >= kDudePlayer1 && pTSprite->type <= kDudePlayer8);
-        PLAYER *pPlayer = &gPlayer[pTSprite->type-kDudePlayer1];
+        dassert(IsPlayerSprite(pTSprite));
+        PLAYER *pPlayer = &gPlayer[playerSlotFromSpriteType(pTSprite->type)];
         if (powerupCheck(pPlayer, kPwUpShadowCloak) > 0)
             break;
         WEAPONICON weaponIcon = gWeaponIcon[pPlayer->curWeapon];
@@ -3186,7 +3218,7 @@ static unsigned viewCollectRealtimeLights(RealtimeLight *lights, int32_t cX, int
                 intensity = ClipRange(pXSprite->burnTime / 60.f, .1f, 1.f);
                 atCenter = true;
             }
-            else if (IsPlayerSprite(&source) && gPlayer[source.type - kDudePlayer1].flashEffect)
+            else if (IsPlayerSprite(&source) && gPlayer[playerSlotFromSpriteType(source.type)].flashEffect)
             {
                 radius = 1800.f;
                 intensity = 1.4f;
@@ -3250,7 +3282,7 @@ static unsigned viewCollectRealtimeLights(RealtimeLight *lights, int32_t cX, int
         }
         if (muzzleFlash)
         {
-            PLAYER const &player = gPlayer[source.type - kDudePlayer1];
+            PLAYER const &player = gPlayer[playerSlotFromSpriteType(source.type)];
             POSTURE const &posture = player.pPosture[player.lifeMode][player.posture];
             lightSprite.x += mulscale28(posture.zOffset, Cos(lightSprite.ang));
             lightSprite.y += mulscale28(posture.zOffset, Sin(lightSprite.ang));
@@ -3663,7 +3695,7 @@ void viewProcessSprites(int32_t cX, int32_t cY, int32_t cZ, int32_t cA, int32_t 
             if (powerupCheck(gView, kPwUpBeastVision) > 0) pTSprite->shade = -128;
 
             if (IsPlayerSprite(pTSprite)) {
-                PLAYER *pPlayer = &gPlayer[pTSprite->type-kDudePlayer1];
+                PLAYER *pPlayer = &gPlayer[playerSlotFromSpriteType(pTSprite->type)];
                 if (powerupCheck(pPlayer, kPwUpShadowCloak) && !powerupCheck(gView, kPwUpBeastVision)) {
                     pTSprite->cstat |= 2;
                     pTSprite->pal = 5;
@@ -4165,6 +4197,8 @@ int32_t g_frameRate;
 
 void viewDrawScreen(bool worldOnly)
 {
+    if (!worldOnly && playerHudHeight != viewPlayerSlotHeight())
+        viewResizeView(gViewSize);
     viewUpdateCoopSpectator();
     bool const intermission = netIntermissionActive();
     int nPalette = 0;
@@ -4796,7 +4830,7 @@ RORHACK:
     if (!worldOnly)
     {
         viewDrawInterface(delta);
-        netLagDraw();
+        netLagDraw(playerHudHeight);
         netDrawMapVote();
         viewDrawCoopStatus();
         if (IsPlayerSprite(gView->pSprite) && (gView->hand == 1))

@@ -6111,7 +6111,7 @@ void CUSTOMDUDEV1_SETUP::WeaponConvert(int nWeaponID)
 
     pW1->Clear();
     if (rngok(nWeaponID, 1, kVectorMax))                                       pW1->type = kCdudeWeaponHitscan,     pW1->clipMask = CLIPMASK1;
-    else if (rngok(nWeaponID, kDudeBase, kDudeMax))                            pW1->type = kCdudeWeaponSummon,      pW1->clipMask = CLIPMASK0;
+    else if (rngok(nWeaponID, kDudeBase, kDudeMapMax))                         pW1->type = kCdudeWeaponSummon,      pW1->clipMask = CLIPMASK0;
     else if (rngok(nWeaponID, kMissileBase, kMissileMax))                      pW1->type = kCdudeWeaponMissile,     pW1->clipMask = CLIPMASK0;
     else if (rngok(nWeaponID, kThingBase, kThingMax))                          pW1->type = kCdudeWeaponThrow,       pW1->clipMask = CLIPMASK0;
     else if (rngok(nWeaponID, kTrapExploder, kTrapExploder + kExplodeMax))     pW1->type = kCdudeWeaponKamikaze,    pW1->clipMask = CLIPMASK0;
@@ -6647,7 +6647,7 @@ void cdudeLeechOperate(spritetype* pSpr, XSPRITE* pXSpr)
         {
             if (IsPlayerSprite(pTarg))
             {
-                PLAYER* pPlayer = &gPlayer[pTarg->type - kDudePlayer1];
+                PLAYER* pPlayer = &gPlayer[playerSlotFromSpriteType(pTarg->type)];
                 if (powerupCheck(pPlayer, kPwUpShadowCloak) > 0)
                     return;
             }

@@ -125,7 +125,7 @@ bool isImmune(spritetype* pSprite, int dmgType, int minScale) {
         if (pSprite->type >= kThingBase && pSprite->type < kThingMax)
             return (thingInfo[pSprite->type - kThingBase].dmgControl[dmgType] <= minScale);
         else if (IsDudeSprite(pSprite)) {
-            if (IsPlayerSprite(pSprite)) return (gPlayer[pSprite->type - kDudePlayer1].damageControl[dmgType] <= minScale);
+            if (IsPlayerSprite(pSprite)) return (gPlayer[playerSlotFromSpriteType(pSprite->type)].damageControl[dmgType] <= minScale);
             else return (dudeInfo[pSprite->type - kDudeBase].curDamage[dmgType] <= minScale);
         }
     }

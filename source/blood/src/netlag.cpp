@@ -74,9 +74,11 @@ void netLagometerCommandAck(unsigned pending) { gHistory.pendingCommands = pendi
 void netLagometerDisconnect(bool interrupted) { gHistory.interrupted = interrupted; }
 const NetLagHistory &netLagHistory() { return gHistory; }
 
-void netLagDraw()
+void netLagDraw(int playerHudHeight)
 {
-#ifndef NETLAG_NO_DRAW
+#ifdef NETLAG_NO_DRAW
+    (void)playerHudHeight;
+#else
     if (!gHistory.active || xdim < 160 || ydim < 100) return;
     if (gNetLagometer)
     {
@@ -85,9 +87,9 @@ void netLagDraw()
         // The blue team flag starts near y=70 in the 320x200 HUD. Anchor
         // the graph above it, independently of the size of the 3D viewport.
         int const bottom = ydim * 66 / 200;
-        // Leave room for two rows of player names and the ping label even
-        // at low resolutions, where the graph cannot retain its full height.
-        int const height = std::min(48 * scale, std::max(4, bottom - ydim / 10 - 10));
+        // Fit the graph and its label below the player-name rows.
+        int const top = std::max(ydim / 10, playerHudHeight);
+        int const height = std::min(48 * scale, std::max(4, bottom - top - 10));
         int const x = std::max(2, xdim - width - 8 * scale);
         int const y = bottom - height;
         int const mid = y + height / 4;

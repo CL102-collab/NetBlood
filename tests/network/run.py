@@ -217,6 +217,9 @@ def inspect_demo(path):
     require(version == 1 and 29 <= size <= 1052, "packet demo header is invalid")
     metadata = data[20:20+size]
     require(zlib.crc32(metadata) == checksum, "packet demo metadata checksum mismatch")
+    protocol_version, = struct.unpack_from("<I", metadata)
+    require(protocol_version in (9, 10), "unsupported packet demo protocol")
+    players = 8 if protocol_version == 9 else 16
     offset = 20+size
     packets = []
     while offset < len(data):
@@ -233,15 +236,15 @@ def inspect_demo(path):
             break
         require(marker in (0x31544b50, 0x31545352) and length >= 28, "unexpected packet demo record")
         magic, protocol, kind, session, generation, sequence, payload_length = struct.unpack_from("<7I", body)
-        require(magic == 0x314e424e and protocol == 9 and payload_length == len(body)-28, "bad recorded envelope")
+        require(magic == 0x314e424e and protocol == protocol_version and payload_length == len(body)-28, "bad recorded envelope")
         record = {"type": kind, "session": session, "generation": generation,
                   "sequence": sequence, "elapsed_ticks": elapsed, "tick": tick,
                   "sha256": hashlib.sha256(body).hexdigest()}
         if kind == 5:
             state_tick, snapshot, baseline = struct.unpack_from("<III", body, 28)
             require(baseline == 0, "recorded snapshot depends on live network baseline")
-            # Tick/id/base + 8 command ACKs + roster byte + packed length.
-            compression = 28+12+32+1+4
+            # Envelope + tick/id/base + command ACKs + roster mask + packed length.
+            compression = 28 + 12 + 4*players + players//8 + 4
             require(len(body) >= compression+28, "recorded snapshot header is truncated")
             require(body[compression:compression+4] == b"NSZ1", "recorded snapshot has wrong codec")
             flags = struct.unpack_from("<I", body, compression+8)[0]
@@ -261,7 +264,7 @@ def inspect_demo(path):
         elif kind in (7, 24):
             require(len(body) >= 31, "recorded chat is truncated")
             sender, length = struct.unpack_from("<BH", body, 28)
-            require(sender < 8 and length <= 240 and len(body) == 31+length,
+            require(sender < players and length <= 240 and len(body) == 31+length,
                     "recorded chat has invalid sender or text length")
             text = body[31:]
             require(b"\0" not in text, "recorded chat contains a null byte")

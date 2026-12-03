@@ -499,7 +499,7 @@ void OperateSprite(int nSprite, XSPRITE *pXSprite, const EVENT &event)
 
         break;
     case kMarkerDudeSpawn:
-        if (gGameOptions.nMonsterSettings && pXSprite->data1 >= kDudeBase && pXSprite->data1 < kDudeMax) {
+        if (gGameOptions.nMonsterSettings && pXSprite->data1 >= kDudeBase && pXSprite->data1 < kDudeMapMax) {
             spritetype* pSpawn = actSpawnDude(pSprite, pXSprite->data1, -1, 0);
             if (pSpawn) {
                 XSPRITE *pXSpawn = &xsprite[pSpawn->extra];
@@ -1564,7 +1564,7 @@ void OperateTeleport(unsigned int nSector, XSECTOR *pXSector)
             PLAYER *pPlayer;
             char bPlayer = IsPlayerSprite(pSprite);
             if (bPlayer)
-                pPlayer = &gPlayer[pSprite->type-kDudePlayer1];
+                pPlayer = &gPlayer[playerSlotFromSpriteType(pSprite->type)];
             else
                 pPlayer = NULL;
             if (bPlayer || !SectorContainsDudes(pDest->sectnum))

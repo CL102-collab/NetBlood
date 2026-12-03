@@ -142,6 +142,10 @@ connection time, and country flags. Country lookup uses the bundled offline
 database; private and unknown addresses have no country flag. Empty names are
 assigned an available **Duke00–Duke99** name.
 
+The frag grid at the top of the screen is hidden by default. Enter
+`r_playerfrags 1` in the console to show it in deathmatch or team deathmatch.
+Enter `r_playerfrags 0` to hide it again.
+
 `cl_lagometer 1` (alias `net_lagometer 1`) enables the network graph. It displays
 snapshot timing, round-trip latency, missing updates, and connection trouble.
 `net_socialstatus` prints scoreboard and voting information to the console.
