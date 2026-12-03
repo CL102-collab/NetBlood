@@ -347,6 +347,15 @@ void APIENTRY vkfVertex2f(GLfloat x, GLfloat y) { vkfVertex4f(x, y, 0.f, 1.f); }
 void APIENTRY vkfVertex2i(GLint x, GLint y) { vkfVertex2f(float(x), float(y)); }
 void APIENTRY vkfVertex3fv(const GLfloat *v) { vkfVertex3f(v[0], v[1], v[2]); }
 void APIENTRY vkfVertex2fv(const GLfloat *v) { vkfVertex2f(v[0], v[1]); }
+void APIENTRY vkfRecti(GLint x1, GLint y1, GLint x2, GLint y2)
+{
+    vkfBegin(GL_QUADS);
+    vkfVertex2i(x1, y1);
+    vkfVertex2i(x2, y1);
+    vkfVertex2i(x2, y2);
+    vkfVertex2i(x1, y2);
+    vkfEnd();
+}
 void APIENTRY vkfColor4f(GLfloat r, GLfloat g, GLfloat b, GLfloat a) { state.color[0] = r; state.color[1] = g; state.color[2] = b; state.color[3] = a; }
 void APIENTRY vkfColor3f(GLfloat r, GLfloat g, GLfloat b) { vkfColor4f(r, g, b, 1.f); }
 void APIENTRY vkfColor4fv(const GLfloat *v) { vkfColor4f(v[0], v[1], v[2], v[3]); }
@@ -1183,6 +1192,7 @@ void APIENTRY vkfSamplerParameteri(GLuint, GLenum, GLint) { fail("sampler object
     X(Vertex2i) \
     X(Vertex3fv) \
     X(Vertex2fv) \
+    X(Recti) \
     X(Color4f) \
     X(Color3f) \
     X(Color4fv) \
