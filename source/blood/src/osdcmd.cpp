@@ -28,7 +28,6 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "osd.h"
 #include "compat.h"
 #include "mmulti.h"
-#include "sndcards.h"
 #include "fx_man.h"
 #include "common_game.h"
 #include "config.h"
@@ -1282,7 +1281,8 @@ int32_t registerosdcommands(void)
         { "mus_enabled", "enables/disables music", (void *)&MusicToggle, CVAR_BOOL, 0, 1 },
         { "mus_restartonload", "restart the music when loading a saved game with the same map or not", (void *)&MusicRestartsOnLoadToggle, CVAR_BOOL, 0, 1 },
         { "mus_volume", "controls music volume", (void *)&MusicVolume, CVAR_INT, 0, 255 },
-        { "mus_device", "music device", (void *)&MusicDevice, CVAR_INT, 0, ASS_NumSoundCards },
+        { "mus_device", "music device", (void *)&MusicDevice, CVAR_INT, 0, kMusicDeviceOgg },
+        { "mus_ogg_folder", "folder containing OGG music for the OGG driver", gOggMusicFolder, CVAR_STRING, 0, sizeof(gOggMusicFolder) },
         { "mus_redbook", "enables/disables redbook audio", (void *)&CDAudioToggle, CVAR_BOOL, 0, 1 },
         { "net_packetcopies", "total identical UDP datagrams per send (default 3)", (void *)&gNetPacketCopies, CVAR_INT, 1, 8 },
         { "net_snapshotrate", "server snapshots per second (simulation remains 30 Hz)", (void *)&gNetSnapshotRate, CVAR_INT, 1, 30 },

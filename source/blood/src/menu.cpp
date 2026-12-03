@@ -30,6 +30,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "config.h"
 #include "gamemenu.h"
 #include "globals.h"
+#include "levels.h"
 #include "loadsave.h"
 #include "menu.h"
 #include "messages.h"
@@ -670,12 +671,13 @@ int nSoundRateValues[] = {
     48000
 };
 
-int nMusicDeviceValues[] = {
+constexpr int32_t nMusicDeviceValues[] = {
     ASS_OPL3,
 #ifdef _WIN32
     ASS_WinMM,
 #endif
     ASS_SF2,
+    kMusicDeviceOgg,
 };
 
 const char *pzMusicDeviceStrings[] = {
@@ -684,13 +686,45 @@ const char *pzMusicDeviceStrings[] = {
     "SYSTEM MIDI",
 #endif
     ".SF2 SYNTH",
+    "OGG",
 };
 static char sf2bankfile[BMAX_PATH];
+static char oggMusicFolder[BMAX_PATH];
+static char oggMusicStartFolder[BMAX_PATH];
+
+static void SetupOggMusicFolder(CGameMenuItemChain *)
+{
+    Bstrcpy(oggMusicStartFolder, "./");
+    char *iniPath = nullptr;
+    int32_t const previousPathSearchMode = pathsearchmode;
+    pathsearchmode = 1;
+    int32_t const result = findfrompath(BloodIniFile, &iniPath);
+    pathsearchmode = previousPathSearchMode;
+    if (result != 0)
+        return;
+
+    auto separator = Bstrrchr(iniPath, '/');
+#ifdef _WIN32
+    auto const backslash = Bstrrchr(iniPath, '\\');
+    if (backslash && (!separator || backslash > separator))
+        separator = backslash;
+#endif
+    if (separator && separator - iniPath < BMAX_PATH - 1)
+    {
+        separator[1] = '\0';
+        Bstrcpy(oggMusicStartFolder, iniPath);
+    }
+    Xfree(iniPath);
+}
 
 CGameMenu menuOptionsSoundSF2;
+CGameMenu menuOptionsSoundOgg;
 
 CGameMenuItemTitle itemOptionsSoundSF2Title("SELECT SF2 BANK", 1, 160, 20, 2038);
 CGameMenuFileSelect itemOptionsSoundSF2FS("", 3, 0, 0, 0, "./", "*.sf2", sf2bankfile);
+
+CGameMenuItemTitle itemOptionsSoundOggTitle("SELECT MUSIC FOLDER", 1, 160, 20, 2038);
+CGameMenuFileSelect itemOptionsSoundOggFS("", 3, 0, 0, 0, oggMusicStartFolder, nullptr, oggMusicFolder);
 
 CGameMenuItemTitle itemOptionsSoundTitle("SOUND SETUP", 1, 160, 20, 2038);
 CGameMenuItemZBool itemOptionsSoundSoundToggle("SOUND:", 3, 66, 60, 180, false, UpdateSoundToggle, NULL, NULL);
@@ -702,7 +736,9 @@ CGameMenuItemZCycle itemOptionsSoundSampleRate("SAMPLE RATE:", 3, 66, 110, 180, 
 CGameMenuItemSlider itemOptionsSoundNumVoices("VOICES:", 3, 66, 120, 180, NumVoices, 16, 255, 16, UpdateNumVoices, -1, -1, kMenuSliderValue);
 CGameMenuItemZBool itemOptionsSoundCDToggle("REDBOOK AUDIO:", 3, 66, 130, 180, false, UpdateCDToggle, NULL, NULL);
 CGameMenuItemZCycle itemOptionsSoundMusicDevice("MIDI DRIVER:", 3, 66, 140, 180, 0, UpdateMusicDevice, pzMusicDeviceStrings, ARRAY_SIZE(pzMusicDeviceStrings), 0);
-CGameMenuItemChain itemOptionsSoundSF2Bank("SF2 BANK", 3, 66, 150, 180, 0, &menuOptionsSoundSF2, 0, NULL, 0);
+constexpr int32_t kMusicDeviceOptionY = 150;
+CGameMenuItemChain itemOptionsSoundSF2Bank("SF2 BANK", 3, 66, kMusicDeviceOptionY, 180, 0, &menuOptionsSoundSF2, 0, NULL, 0);
+CGameMenuItemChain itemOptionsSoundOggFolder("SELECT FOLDER", 3, 66, kMusicDeviceOptionY, 180, 0, &menuOptionsSoundOgg, 0, SetupOggMusicFolder, 0);
 CGameMenuItemChain itemOptionsSoundApplyChanges("APPLY CHANGES", 3, 66, 160, 180, 0, NULL, 0, SetSound, 0);
 
 
@@ -1496,12 +1532,16 @@ void SetupOptionsMenu(void)
     menuOptionsSound.Add(&itemOptionsSoundCDToggle, false);
     menuOptionsSound.Add(&itemOptionsSoundMusicDevice, false);
     menuOptionsSound.Add(&itemOptionsSoundSF2Bank, false);
+    menuOptionsSound.Add(&itemOptionsSoundOggFolder, false);
 
     menuOptionsSound.Add(&itemOptionsSoundApplyChanges, false);
     menuOptionsSound.Add(&itemBloodQAV, false);
 
     menuOptionsSoundSF2.Add(&itemOptionsSoundSF2Title, true);
     menuOptionsSoundSF2.Add(&itemOptionsSoundSF2FS, true);
+
+    menuOptionsSoundOgg.Add(&itemOptionsSoundOggTitle, false);
+    menuOptionsSoundOgg.Add(&itemOptionsSoundOggFS, true);
 
     menuOptionsPlayer.Add(&itemOptionsPlayerTitle, false);
     menuOptionsPlayer.Add(&itemOptionsPlayerName, true);
@@ -2412,26 +2452,24 @@ void UpdateNumVoices(CGameMenuItemSlider *pItem)
 void UpdateMusicDevice(CGameMenuItemZCycle *pItem)
 {
     UNREFERENCED_PARAMETER(pItem);
-    itemOptionsSoundSF2Bank.bEnable = 0;
-    itemOptionsSoundSF2Bank.bNoDraw = 1;
-    switch (nMusicDeviceValues[itemOptionsSoundMusicDevice.m_nFocus])
-    {
-    case ASS_SF2:
-        itemOptionsSoundSF2Bank.bEnable = 1;
-        itemOptionsSoundSF2Bank.bNoDraw = 0;
-        break;
-    }
+    auto const device = nMusicDeviceValues[itemOptionsSoundMusicDevice.m_nFocus];
+    itemOptionsSoundSF2Bank.bEnable = device == ASS_SF2;
+    itemOptionsSoundSF2Bank.bNoDraw = !itemOptionsSoundSF2Bank.bEnable;
+    itemOptionsSoundOggFolder.bEnable = device == kMusicDeviceOgg;
+    itemOptionsSoundOggFolder.bNoDraw = !itemOptionsSoundOggFolder.bEnable;
 }
 
 void SetSound(CGameMenuItemChain *pItem)
 {
     UNREFERENCED_PARAMETER(pItem);
+    sfxTerm();
+    sndTerm();
+
     MixRate = nSoundRateValues[itemOptionsSoundSampleRate.m_nFocus];
     NumVoices = itemOptionsSoundNumVoices.nValue;
     MusicDevice = nMusicDeviceValues[itemOptionsSoundMusicDevice.m_nFocus];
     Bstrcpy(SF2_BankFile, sf2bankfile);
-    sfxTerm();
-    sndTerm();
+    Bstrcpy(gOggMusicFolder, oggMusicFolder);
 
     sndInit();
     sfxInit();
@@ -2462,6 +2500,8 @@ void SetupOptionsSound(CGameMenuItemChain *pItem)
         }
     }
     itemOptionsSoundNumVoices.nValue = NumVoices;
+    Bstrcpy(sf2bankfile, SF2_BankFile);
+    Bstrcpy(oggMusicFolder, gOggMusicFolder);
     itemOptionsSoundMusicDevice.m_nFocus = 0;
     for (int i = 0; i < (int)ARRAY_SIZE(nMusicDeviceValues); i++)
     {

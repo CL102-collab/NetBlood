@@ -450,6 +450,8 @@ private:
     const char *startdir;
     const char *pattern;
     char *destination;
+    char *selectedDirectory = nullptr;
+    char browseDirectory[BMAX_PATH];
     void (*onFileSelectedEventHandler)();
     char doPop;
     BUILDVFS_FIND_REC *findhigh[2];
@@ -457,11 +459,14 @@ private:
     fnlist_t fnlist;
     int32_t currentList;
     bool Select(void);
+    bool SelectDirectory(void);
+    bool SetBrowseDirectory(const char *path);
     void FileSelectInit(void);
     void MovementVerify(void);
     void RemoveFilenameFromDestination(void);
     void SetDestinationToParentDir(void);
 public:
+    // A null pattern selects a directory instead of a file.
     CGameMenuFileSelect(const char *_pzText, int _nFont, int _x, int _y, int _nWidth, const char *_startdir, const char *_pattern, char *_destination, void(*)() = nullptr, const char doPop = 1);
     virtual void Draw(void);
     virtual bool Event(CGameMenuEvent&);

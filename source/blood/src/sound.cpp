@@ -48,6 +48,8 @@ int32_t MixRate;
 int32_t ReverseStereo;
 #endif
 int32_t MusicDevice;
+char gOggMusicFolder[BMAX_PATH];
+static bool gMidiDeviceInitialized;
 
 Resource gSoundRes;
 
@@ -94,24 +96,151 @@ int nSongSize;
 bool bWaveMusic;
 int nWaveMusicHandle;
 
+static constexpr size_t kSongBufferAlignment = 16;
+static constexpr char kMidiHeader[] = "MThd";
+static constexpr char kOggHeader[] = "OggS";
+static constexpr char kOggExtension[] = ".ogg";
+
+enum SongPlaybackResult
+{
+    kSongPlayed,
+    kSongUnspecified,
+    kSongOpenError,
+    kSongInvalidSize,
+    kSongReadError,
+    kSongPlaybackError,
+};
+
+static int32_t sndPlayDigitalSong(char *song, int32_t songSize, bool loop)
+{
+    const int32_t handle = FX_Play(song, songSize, loop ? FX_LOOP : FX_ONESHOT, 0, 0,
+                                   MusicVolume, MusicVolume, MusicVolume, FX_MUSIC_PRIORITY, fix16_one,
+                                   (intptr_t)&nWaveMusicHandle);
+    if (handle <= FX_Ok)
+    {
+        ALIGNED_FREE_AND_NULL(song);
+        return kSongPlaybackError;
+    }
+
+    sndStopSong();
+    nWaveMusicHandle = handle;
+    bWaveMusic = true;
+    pSongPtr = song;
+    nSongSize = songSize;
+    return kSongPlayed;
+}
+
+static buildvfs_FILE sndOpenOggSong(const char *songName, size_t stemLength)
+{
+    if (!gOggMusicFolder[0] || stemLength == 0 || stemLength + sizeof(kOggExtension) > BMAX_PATH)
+        return nullptr;
+
+    char filename[BMAX_PATH];
+    Bmemcpy(filename, songName, stemLength);
+    Bmemcpy(filename + stemLength, kOggExtension, sizeof(kOggExtension));
+    char path[BMAX_PATH * 2];
+
+#ifndef USE_PHYSFS
+    auto directory = Bopendir(gOggMusicFolder);
+    if (!directory)
+        return nullptr;
+
+    // Keep the actual case of the recording on case-sensitive filesystems.
+    path[0] = '\0';
+    while (const auto entry = Breaddir(directory))
+    {
+        if ((entry->mode & S_IFMT) != BS_IFREG || Bstrcasecmp(entry->name, filename) != 0)
+            continue;
+
+        const bool exact = Bstrcmp(entry->name, filename) == 0;
+        if (exact || !path[0])
+            Bsnprintf(path, sizeof(path), "%s/%s", gOggMusicFolder, entry->name);
+        if (exact)
+            break;
+    }
+    Bclosedir(directory);
+    if (!path[0])
+        return nullptr;
+#else
+    Bsnprintf(path, sizeof(path), "%s/%s", gOggMusicFolder, filename);
+#endif
+
+    return buildvfs_fopen_read(path);
+}
+
+static int32_t sndPlayOggSong(const char *songName, size_t stemLength, bool loop)
+{
+    auto const file = sndOpenOggSong(songName, stemLength);
+    if (!file)
+    {
+        OSD_Printf(OSD_ERROR "sndPlaySong(): can't find an OGG recording for \"%s\" in \"%s\".\n",
+                   songName, gOggMusicFolder);
+        return kSongOpenError;
+    }
+
+    const auto length = buildvfs_flength(file);
+    if (length < static_cast<int64_t>(sizeof(kOggHeader) - 1) || length > INT32_MAX)
+    {
+        buildvfs_fclose(file);
+        OSD_Printf(OSD_ERROR "sndPlaySong(): invalid OGG file length for \"%s\".\n", songName);
+        return kSongInvalidSize;
+    }
+
+    const auto songSize = static_cast<int32_t>(length);
+    auto song = static_cast<char *>(Xaligned_alloc(kSongBufferAlignment, songSize));
+    const auto bytesRead = buildvfs_fread(song, 1, songSize, file);
+    buildvfs_fclose(file);
+    if (bytesRead != static_cast<size_t>(songSize) || Bmemcmp(song, kOggHeader, sizeof(kOggHeader) - 1) != 0)
+    {
+        ALIGNED_FREE_AND_NULL(song);
+        OSD_Printf(OSD_ERROR "sndPlaySong(): invalid OGG recording for \"%s\".\n", songName);
+        return kSongReadError;
+    }
+
+    const auto result = sndPlayDigitalSong(song, songSize, loop);
+    if (result != kSongPlayed)
+        OSD_Printf(OSD_ERROR "sndPlaySong(): can't play OGG recording for \"%s\": %s\n",
+                   songName, FX_ErrorString(FX_ErrorCode));
+    return result;
+}
+
 int sndPlaySong(const char *songName, bool bLoop)
 {
     if (!MusicToggle)
-        return 0;
+        return kSongPlayed;
     if (!songName || strlen(songName) == 0)
-        return 1;
+        return kSongUnspecified;
+
+    const bool useOgg = MusicDevice == kMusicDeviceOgg;
+    if (useOgg)
+    {
+        const char *baseName = songName;
+        for (auto current = songName; *current; ++current)
+            if (*current == '/' || *current == '\\')
+                baseName = current + 1;
+
+        const char *extension = Bstrrchr(baseName, '.');
+        if (!extension || !Bstrcasecmp(extension, ".mid") || !Bstrcasecmp(extension, ".midi"))
+        {
+            const auto stemLength = extension ? static_cast<size_t>(extension - baseName) : Bstrlen(baseName);
+            return sndPlayOggSong(baseName, stemLength, bLoop);
+        }
+    }
 
     int32_t fp = S_OpenAudio(songName, 0, 1);
     if (EDUKE32_PREDICT_FALSE(fp < 0))
     {
+        if (useOgg || !gMidiDeviceInitialized)
+            return kSongOpenError;
+
         hSong = gSoundRes.Lookup(songName, "MID");
         if (!hSong)
         {
             OSD_Printf(OSD_ERROR "sndPlaySong(): error: can't open \"%s\" for playback!\n", songName);
-            return 2;
+            return kSongOpenError;
         }
         int nNewSongSize = hSong->size;
-        char *pNewSongPtr = (char *)Xaligned_alloc(16, nNewSongSize);
+        char *pNewSongPtr = (char *)Xaligned_alloc(kSongBufferAlignment, nNewSongSize);
         gSoundRes.Load(hSong, pNewSongPtr);
         MUSIC_SetVolume(MusicVolume);
         int32_t retval = MUSIC_PlaySong(pNewSongPtr, nNewSongSize, bLoop);
@@ -119,7 +248,7 @@ int sndPlaySong(const char *songName, bool bLoop)
         if (retval != MUSIC_Ok)
         {
             ALIGNED_FREE_AND_NULL(pNewSongPtr);
-            return 5;
+            return kSongPlaybackError;
         }
 
         if (bWaveMusic && nWaveMusicHandle >= 0)
@@ -132,19 +261,19 @@ int sndPlaySong(const char *songName, bool bLoop)
         ALIGNED_FREE_AND_NULL(pSongPtr);
         pSongPtr = pNewSongPtr;
         nSongSize = nNewSongSize;
-        return 0;
+        return kSongPlayed;
     }
 
     int32_t nSongLen = kfilelength(fp);
 
-    if (EDUKE32_PREDICT_FALSE(nSongLen < 4))
+    if (EDUKE32_PREDICT_FALSE(nSongLen < static_cast<int32_t>(sizeof(kMidiHeader) - 1)))
     {
         OSD_Printf(OSD_ERROR "sndPlaySong(): error: empty music file \"%s\"\n", songName);
         kclose(fp);
-        return 3;
+        return kSongInvalidSize;
     }
 
-    char * pNewSongPtr = (char *)Xaligned_alloc(16, nSongLen);
+    char * pNewSongPtr = (char *)Xaligned_alloc(kSongBufferAlignment, nSongLen);
     int nNewSongSize = kread(fp, pNewSongPtr, nSongLen);
 
     if (EDUKE32_PREDICT_FALSE(nNewSongSize != nSongLen))
@@ -153,56 +282,31 @@ int sndPlaySong(const char *songName, bool bLoop)
             nNewSongSize, songName, nSongLen);
         kclose(fp);
         ALIGNED_FREE_AND_NULL(pNewSongPtr);
-        return 4;
+        return kSongReadError;
     }
 
     kclose(fp);
 
-    if (!Bmemcmp(pNewSongPtr, "MThd", 4))
+    if (Bmemcmp(pNewSongPtr, kMidiHeader, sizeof(kMidiHeader) - 1) != 0)
+        return sndPlayDigitalSong(pNewSongPtr, nNewSongSize, bLoop);
+
+    if (useOgg || !gMidiDeviceInitialized || MUSIC_PlaySong(pNewSongPtr, nNewSongSize, bLoop) != MUSIC_Ok)
     {
-        int32_t retval = MUSIC_PlaySong(pNewSongPtr, nNewSongSize, bLoop);
-
-        if (retval != MUSIC_Ok)
-        {
-            ALIGNED_FREE_AND_NULL(pNewSongPtr);
-            return 5;
-        }
-
-        if (bWaveMusic && nWaveMusicHandle >= 0)
-        {
-            FX_StopSound(nWaveMusicHandle);
-            nWaveMusicHandle = -1;
-        }
-
-        bWaveMusic = false;
-        ALIGNED_FREE_AND_NULL(pSongPtr);
-        pSongPtr = pNewSongPtr;
-        nSongSize = nNewSongSize;
-    }
-    else
-    {
-        int nNewWaveMusicHandle = FX_Play(pNewSongPtr, bLoop ? nNewSongSize : -1, 0, 0, 0, MusicVolume, MusicVolume, MusicVolume,
-                                   FX_MUSIC_PRIORITY, fix16_one, (intptr_t)&nWaveMusicHandle);
-
-        if (nNewWaveMusicHandle <= FX_Ok)
-        {
-            ALIGNED_FREE_AND_NULL(pNewSongPtr);
-            return 5;
-        }
-
-        if (bWaveMusic && nWaveMusicHandle >= 0)
-            FX_StopSound(nWaveMusicHandle);
-
-        MUSIC_StopSong();
-
-        nWaveMusicHandle = nNewWaveMusicHandle;
-        bWaveMusic = true;
-        ALIGNED_FREE_AND_NULL(pSongPtr);
-        pSongPtr = pNewSongPtr;
-        nSongSize = nNewSongSize;
+        ALIGNED_FREE_AND_NULL(pNewSongPtr);
+        return kSongPlaybackError;
     }
 
-    return 0;
+    if (bWaveMusic && nWaveMusicHandle >= 0)
+    {
+        FX_StopSound(nWaveMusicHandle);
+        nWaveMusicHandle = -1;
+    }
+
+    bWaveMusic = false;
+    ALIGNED_FREE_AND_NULL(pSongPtr);
+    pSongPtr = pNewSongPtr;
+    nSongSize = nNewSongSize;
+    return kSongPlayed;
 }
 
 bool sndIsSongPlaying(void)
@@ -227,7 +331,8 @@ void sndFadeSong(int nTime)
         bWaveMusic = false;
     }
     // MUSIC_SetVolume(0);
-    MUSIC_StopSong();
+    if (gMidiDeviceInitialized)
+        MUSIC_StopSong();
 }
 
 void sndSetMusicVolume(int nVolume)
@@ -235,7 +340,8 @@ void sndSetMusicVolume(int nVolume)
     MusicVolume = nVolume;
     if (bWaveMusic && nWaveMusicHandle >= 0)
         FX_SetPan(nWaveMusicHandle, nVolume, nVolume, nVolume);
-    MUSIC_SetVolume(nVolume);
+    if (gMidiDeviceInitialized)
+        MUSIC_SetVolume(nVolume);
 }
 
 void sndSetFXVolume(int nVolume)
@@ -253,7 +359,8 @@ void sndStopSong(void)
         bWaveMusic = false;
     }
 
-    MUSIC_StopSong();
+    if (gMidiDeviceInitialized)
+        MUSIC_StopSong();
 
     ALIGNED_FREE_AND_NULL(pSongPtr);
     nSongSize = 0;
@@ -477,7 +584,7 @@ void DeinitSoundDevice(void)
 
 void sndLoadGMTimbre(void)
 {
-    if (!sndActive)
+    if (!sndActive || !gMidiDeviceInitialized)
         return;
     DICTNODE *hTmb = gSoundRes.Lookup("GMTIMBRE", "TMB");
     if (hTmb)
@@ -504,24 +611,32 @@ void sndLoadGMTimbre(void)
 
 void InitMusicDevice(void)
 {
-    int nStatus;
-    if ((nStatus = MUSIC_Init(MusicDevice)) == MUSIC_Ok)
+    if (MusicDevice == kMusicDeviceOgg)
+        return;
+
+    int32_t status = MUSIC_Init(MusicDevice);
+    if (status != MUSIC_Ok && MusicDevice != ASS_AutoDetect)
+        status = MUSIC_Init(ASS_AutoDetect);
+    if (status != MUSIC_Ok)
     {
-        if (MusicDevice == ASS_AutoDetect)
-            MusicDevice = MIDI_GetDevice();
-    }
-    else if ((nStatus = MUSIC_Init(ASS_AutoDetect)) == MUSIC_Ok)
-    {
-        LOG_F(ERROR, "InitMusicDevice: %s", MUSIC_ErrorString(nStatus));
+        LOG_F(ERROR, "InitMusicDevice: %s", MUSIC_ErrorString(status));
         return;
     }
+
+    if (MusicDevice == ASS_AutoDetect)
+        MusicDevice = MIDI_GetDevice();
+    gMidiDeviceInitialized = true;
     MUSIC_SetVolume(MusicVolume);
 }
 
 void DeinitMusicDevice(void)
 {
     FX_StopAllSounds();
+    if (!gMidiDeviceInitialized)
+        return;
+
     int nStatus = MUSIC_Shutdown();
+    gMidiDeviceInitialized = false;
     if (nStatus != 0)
         ThrowError(MUSIC_ErrorString(nStatus));
 }

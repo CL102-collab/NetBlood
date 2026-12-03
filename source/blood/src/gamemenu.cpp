@@ -37,7 +37,9 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "qav.h"
 #include "resource.h"
 #include "view.h"
+#include <algorithm>
 #include <ctime>
+#include <string>
 
 CMenuTextMgr gMenuTextMgr;
 CGameMenuMgr gGameMenuMgr;
@@ -3370,6 +3372,11 @@ CGameMenuFileSelect::CGameMenuFileSelect(const char* _pzText, int _nFont, int _x
     startdir = _startdir;
     pattern = _pattern;
     destination = _destination;
+    if (!pattern)
+    {
+        selectedDirectory = _destination;
+        destination = browseDirectory;
+    }
     onFileSelectedEventHandler = _onFileSelectedEventHandler;
     doPop = _doPop;
 }
@@ -3421,7 +3428,12 @@ void CGameMenuFileSelect::Draw(void)
     Menu_BlackRectangle((m_nX<<16) + (36<<16), (m_nY<<16) + (42<<16), 248<<16, 123<<16, 1|32);
 
     // path
-    Bsnprintf(tempbuf, sizeof(tempbuf), "Path: %s", destination);
+    constexpr bsize_t kFolderPathDisplayLength = 36;
+    auto const pathLength = Bstrlen(destination);
+    if (selectedDirectory && pathLength > kFolderPathDisplayLength)
+        Bsnprintf(tempbuf, sizeof(tempbuf), "Path: ...%s", destination + pathLength - kFolderPathDisplayLength);
+    else
+        Bsnprintf(tempbuf, sizeof(tempbuf), "Path: %s", destination);
     gMenuTextMgr.DrawText(tempbuf, m_nFont, m_nX+40, m_nY+32, 0, 0, 0);
 
     int const maxRows = (162 - 40) / height;
@@ -3520,13 +3532,16 @@ bool CGameMenuFileSelect::Event(CGameMenuEvent &event)
     switch (event.at0)
     {
     case kMenuEventInit:
+        if (selectedDirectory && !SetBrowseDirectory(selectedDirectory) && !SetBrowseDirectory(startdir) && !SetBrowseDirectory("."))
+            Bstrcpy(destination, "/");
         FileSelectInit();
         break;
     case kMenuEventDeInit:
         fnlist_clearnames(&fnlist);
         break;
     case kMenuEventEscape:
-        destination[0] = 0;
+        if (!selectedDirectory)
+            destination[0] = 0;
         return true;
     case kMenuEventEnter:
         return Select();
@@ -3680,6 +3695,8 @@ bool CGameMenuFileSelect::Select(void)
 {
     if (!findhigh[currentList])
         return false;
+    if (selectedDirectory)
+        return SelectDirectory();
 
     char name[BMAX_PATH];
     Bstrcpy(name, findhigh[currentList]->name);
@@ -3711,24 +3728,114 @@ bool CGameMenuFileSelect::Select(void)
     return true;
 }
 
+bool CGameMenuFileSelect::SelectDirectory(void)
+{
+    constexpr int32_t kFolderConfirmColumn = 1;
+    if (currentList == kFolderConfirmColumn)
+    {
+        Bstrcpy(selectedDirectory, destination);
+        if (onFileSelectedEventHandler)
+            onFileSelectedEventHandler();
+        return doPop;
+    }
+
+    auto const entry = findhigh[currentList];
+    std::string path(destination);
+    if (entry->source == BUILDVFS_SOURCE_DRIVE)
+        path.assign(entry->name).append("/");
+    else if (!Bstrcmp(entry->name, ".."))
+    {
+        path.pop_back();
+        auto const parentSeparator = path.find_last_of('/');
+        if (parentSeparator == std::string::npos)
+            return false;
+        path.resize(parentSeparator + 1);
+    }
+    else
+        path += entry->name;
+
+    if (SetBrowseDirectory(path.c_str()))
+        FileSelectInit();
+    return false;
+}
+
+bool CGameMenuFileSelect::SetBrowseDirectory(const char *path)
+{
+    if (!path[0])
+        return false;
+
+#ifdef _WIN32
+    char absolutePath[BMAX_PATH];
+    auto const length = GetFullPathNameA(path, sizeof(absolutePath), absolutePath, nullptr);
+    if (!length || length >= sizeof(absolutePath))
+        return false;
+    std::string folder(absolutePath);
+    std::replace(folder.begin(), folder.end(), '\\', '/');
+#else
+    std::string folder(path);
+    if (folder.front() != '/')
+    {
+        char cwd[BMAX_PATH];
+        if (!Bgetcwd(cwd, sizeof(cwd)))
+            return false;
+        if (folder == "." || folder == "./")
+            folder = cwd;
+        else
+        {
+            std::string const relativePrefix = "./";
+            if (folder.compare(0, relativePrefix.size(), relativePrefix) == 0)
+                folder.erase(0, relativePrefix.size());
+            std::string absolutePath(cwd);
+            if (absolutePath.back() != '/')
+                absolutePath.push_back('/');
+            folder.insert(0, absolutePath);
+        }
+    }
+#endif
+
+    if (folder.back() != '/')
+        folder.push_back('/');
+    if (folder.size() >= BMAX_PATH)
+        return false;
+
+    auto const directory = Bopendir(folder.c_str());
+    if (!directory)
+        return false;
+    Bclosedir(directory);
+    Bstrcpy(destination, folder.c_str());
+    return true;
+}
+
 void CGameMenuFileSelect::FileSelectInit(void)
 {
     fnlist_clearnames(&fnlist);
 
-    if (destination[0] == 0)
+    if (selectedDirectory)
     {
-        BDIR * usermaps = Bopendir(startdir);
-        if (usermaps)
-        {
-            Bclosedir(usermaps);
-            Bstrcpy(destination, startdir);
-        }
-        else
-            Bstrcpy(destination, "./");
+        int32_t const previousPathSearchMode = pathsearchmode;
+        pathsearchmode = 1;
+        fnlist_getnames(&fnlist, destination, nullptr, BUILDVFS_FIND_DRIVE, -1);
+        pathsearchmode = previousPathSearchMode;
+        if (klistaddentry(&fnlist.findfiles, "SELECT THIS FOLDER", BUILDVFS_FIND_FILE, BUILDVFS_SOURCE_CURDIR) == 0)
+            fnlist.numfiles = 1;
     }
-    Bcorrectfilename(destination, 1);
+    else
+    {
+        if (destination[0] == 0)
+        {
+            BDIR * usermaps = Bopendir(startdir);
+            if (usermaps)
+            {
+                Bclosedir(usermaps);
+                Bstrcpy(destination, startdir);
+            }
+            else
+                Bstrcpy(destination, "./");
+        }
+        Bcorrectfilename(destination, 1);
+        fnlist_getnames(&fnlist, destination, pattern, 0, 0);
+    }
 
-    fnlist_getnames(&fnlist, destination, pattern, 0, 0);
     findhigh[0] = fnlist.finddirs;
     findhigh[1] = fnlist.findfiles;
 

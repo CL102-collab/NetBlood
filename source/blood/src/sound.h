@@ -23,6 +23,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #pragma once
 
 #include "resource.h"
+#include "sndcards.h"
 struct SAMPLE2D
 {
     int hVoice;
@@ -54,6 +55,8 @@ extern int32_t MixRate;
 extern int32_t ReverseStereo;
 #endif
 extern int32_t MusicDevice;
+constexpr int32_t kMusicDeviceOgg = ASS_NumSoundCards;
+extern char gOggMusicFolder[BMAX_PATH];
 
 int sndGetRate(int format);
 int sndPlaySong(const char *songName, bool bLoop);
