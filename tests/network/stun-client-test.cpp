@@ -159,14 +159,14 @@ void advance(uint32_t& now)
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
 }
 
-Bytes stunResponse(const Bytes& request, uint16_t mappedPort)
+Bytes stunResponse(const Bytes& request, uint16_t mappedPort, uint8_t addressSuffix = 10)
 {
     CHECK(request.size() == 20 && request[0] == 0 && request[1] == 1);
     Bytes response = request;
     response[0] = 1; response[3] = 12;
     const uint16_t port = mappedPort ^ 0x2112;
     response.insert(response.end(), {0,0x20,0,8,0,1,uint8_t(port >> 8),uint8_t(port),
-                                    uint8_t(203 ^ 0x21),uint8_t(0 ^ 0x12),uint8_t(113 ^ 0xa4),uint8_t(10 ^ 0x42)});
+                                    uint8_t(203 ^ 0x21),uint8_t(0 ^ 0x12),uint8_t(113 ^ 0xa4),uint8_t(addressSuffix ^ 0x42)});
     return response;
 }
 
@@ -245,7 +245,8 @@ void stunFallbacks()
     fallback.send(endpoint.address, firstResponse); endpoint.service();
     CHECK(!endpoint.discovery.discoveredAddress(mapped)); // Correct source, old transaction.
     fallback.send(endpoint.address, secondResponse); endpoint.service();
-    CHECK(endpoint.discovery.discoveredAddress(mapped) && mapped.port == 45556);
+    unsigned portChanges = 0;
+    CHECK(endpoint.discovery.discoveredAddress(mapped, &portChanges) && mapped.port == 45556 && portChanges == 0);
     const uint32_t succeeded = now;
     endpoint.discovery.pump(now = succeeded + 30000);
     Bytes refreshed;
@@ -254,9 +255,19 @@ void stunFallbacks()
     CHECK(!std::equal(secondRequest.begin() + 8, secondRequest.end(), refreshed.begin() + 8));
     CHECK(!primary.receive(packet, source));
     fallback.send(endpoint.address, secondResponse); endpoint.service();
-    CHECK(endpoint.discovery.discoveredAddress(mapped) && mapped.port == 45556);
+    CHECK(endpoint.discovery.discoveredAddress(mapped, &portChanges) && mapped.port == 45556 && portChanges == 0);
     fallback.send(endpoint.address, stunResponse(refreshed, 45557)); endpoint.service();
-    CHECK(endpoint.discovery.discoveredAddress(mapped) && mapped.port == 45557);
+    CHECK(endpoint.discovery.discoveredAddress(mapped, &portChanges) && mapped.port == 45557 && portChanges == 1);
+    endpoint.discovery.pump(now += 30000);
+    CHECK(fallback.receive(refreshed, source));
+    fallback.send(endpoint.address, stunResponse(refreshed, 45557)); endpoint.service();
+    CHECK(endpoint.discovery.discoveredAddress(mapped, &portChanges) && mapped.port == 45557 && portChanges == 1);
+    ENetAddress refreshedAddress = mapped;
+    endpoint.discovery.pump(now += 30000);
+    CHECK(fallback.receive(refreshed, source));
+    fallback.send(endpoint.address, stunResponse(refreshed, 45557, 11)); endpoint.service();
+    CHECK(endpoint.discovery.discoveredAddress(mapped, &portChanges) && mapped.port == 45557 && portChanges == 1);
+    CHECK(!in6_equal(mapped.host, refreshedAddress.host));
     endpoint.discovery.pump(now + 59999);
     CHECK(endpoint.discovery.discoveredAddress(mapped));
     endpoint.discovery.pump(now + 60000);
@@ -284,7 +295,9 @@ void stunFallbacks()
     endpoint.discovery.pump(now + 50000);
     CHECK(deadPrimary.receive(packet, source) && same(source, endpoint.address));
     CHECK(!deadFallback.receive(packet, source));
-    std::puts("PASS: STUN endpoint fallback, source/transaction isolation, refresh, expiry and bounded retry");
+    deadPrimary.send(source, stunResponse(packet, 45558)); endpoint.service();
+    CHECK(endpoint.discovery.discoveredAddress(mapped, &portChanges) && mapped.port == 45558 && portChanges == 0);
+    std::puts("PASS: STUN endpoint fallback, source/transaction isolation, port changes, expiry and bounded retry");
 }
 
 void configuration()

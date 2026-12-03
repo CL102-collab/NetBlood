@@ -4,6 +4,7 @@
 #include "rnet.h"
 #include "duke3d.h"
 #include "input.h"
+#include "rnet_presence.h"
 #include "rnet_rules.h"
 #include "osd.h"
 #include "timer.h"
@@ -344,9 +345,16 @@ void text(int x, int y, int scale, const std::string& value, uint32_t rgb = 0xff
     }
 }
 
-void scoreboard()
+void endpointText(int x, int y, int scale, const std::string& value, uint32_t portColor)
 {
-    if (xdim < 320 || ydim < 200) return;
+    size_t const colon = value.rfind(':');
+    size_t const prefixLength = colon == std::string::npos ? value.size() : colon + 1;
+    text(x, y, scale, value.substr(0, prefixLength));
+    text(x + 4 * int(prefixLength) * scale, y, scale, value.substr(prefixLength), portColor);
+}
+
+void scoreboard(const char* endpoint, uint32_t portColor)
+{
     const auto& source = frozen ? finalRows : rows;
     std::vector<int> order;
     for (int i = 0; i < MAXPLAYERS; ++i) if (source[i].present) order.push_back(i);
@@ -355,14 +363,8 @@ void scoreboard()
         return source[a].score > source[b].score;
     });
     int scale = std::max(1, std::min(xdim / 320, ydim / 220));
-    int width = 316 * scale, height = (32 + int(order.size()) * 10) * scale;
+    int width = 316 * scale, height = (32 + int(order.size()) * 10 + (endpoint ? 4 : 0)) * scale;
     int x = (xdim - width) / 2, y = (ydim - height) / 2;
-    // Common engine primitives support the software, OpenGL and Vulkan HUDs.
-    const int32_t oldWx1 = wx1, oldWy1 = wy1, oldWx2 = wx2, oldWy2 = wy2;
-    auto oldUpper = startumost, oldLower = startdmost;
-    std::vector<int16_t> upper(xdim, 0), lower(xdim, ydim);
-    wx1 = wy1 = 0; wx2 = xdim << 12; wy2 = ydim << 12;
-    startumost = upper.data(); startdmost = lower.data();
     rect(x, y, width, height, 0x121820);
     text(x + 8*scale, y + 3*scale, scale, rules::intermission() ? "FINAL SCORES" : "SCOREBOARD", 0xffcc44);
     if (rules::intermission())
@@ -392,6 +394,49 @@ void scoreboard()
         text(x+244*scale,rowY,scale,std::to_string(row.score),rgb);
         text(x+284*scale,rowY,scale,row.lives < 0 ? "-" : std::to_string(row.lives),rgb);
         rowY += 10*scale;
+    }
+    if (endpoint)
+        endpointText(x + width - (8 + 4 * int(Bstrlen(endpoint))) * scale, y + height - 10 * scale,
+                     scale, endpoint, portColor);
+}
+
+bool hostingAlone()
+{
+    int const player = localPlayer();
+    if (!inGame() || !playing(player) || (g_player[player].ps->gm & MODE_MENU) || OSD_GetRowsCur() > 0) return false;
+    for (int other = 0; other < MAXPLAYERS; ++other)
+        if (other != player && connected(other)) return false;
+    return true;
+}
+
+void drawMatchOverlay(bool showScores)
+{
+    if (xdim < 320 || ydim < 200) return;
+    unsigned portChanges = 0;
+    const char* endpoint = presence::stunEndpoint(portChanges);
+    if (!showScores && (!endpoint || !hostingAlone())) return;
+
+    constexpr std::array<uint32_t, 8> colors = {
+        0xffdf75, 0x8ab7ff, 0x9de875, 0xff8585, 0xd5a2ff, 0x77eddf, 0xffad6b, 0xff89dc,
+    };
+    uint32_t const portColor = colors[portChanges % colors.size()];
+
+    // Draw the overlay across the whole screen, including margins outside the 3D view.
+    const int32_t oldWx1 = wx1, oldWy1 = wy1, oldWx2 = wx2, oldWy2 = wy2;
+    auto oldUpper = startumost, oldLower = startdmost;
+    std::vector<int16_t> upper(xdim, 0), lower(xdim, ydim);
+    wx1 = wy1 = 0; wx2 = xdim << 12; wy2 = ydim << 12;
+    startumost = upper.data(); startdmost = lower.data();
+    if (showScores)
+        scoreboard(endpoint, portColor);
+    else
+    {
+        std::string const message = std::string("Listening at ") + endpoint;
+        int const scale = std::max(1, std::min(xdim / 320, ydim / 200));
+        int const x = (xdim - 4 * int(message.size()) * scale) / 2;
+        int const y = (ydim - 8 * scale) / 2;
+        text(x + scale, y + scale, scale, message, 0x101010);
+        endpointText(x, y, scale, message, portColor);
     }
     wx1 = oldWx1; wy1 = oldWy1; wx2 = oldWx2; wy2 = oldWy2;
     startumost = oldUpper; startdmost = oldLower;
@@ -691,7 +736,7 @@ void draw(bool show)
         netLagometerDisconnect(age > 1000 && inGame());
         netLagDraw(scale(ydim, fragbarheight(), 200));
     }
-    if (show || forceScores || rules::intermission()) scoreboard();
+    drawMatchOverlay(show || forceScores || rules::intermission());
     int32_t left = int32_t(voteUntil - timerGetTicks());
     if (left <= 0) voteRunning = false;
     if (voteRunning && left > 0 && left <= int32_t(netvote::DurationMs))

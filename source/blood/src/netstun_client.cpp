@@ -73,6 +73,7 @@ struct Client::Impl
     std::vector<ENetAddress> endpoints;
     Transaction transaction{};
     ENetAddress observed{};
+    unsigned portChanges = 0;
     uint32_t now = 0, attemptStarted = 0, idleStarted = 0, lastSend = 0, lastSuccess = 0;
     size_t endpointIndex = 0, attempts = 0;
     bool waiting = false, sent = false, haveAddress = false;
@@ -194,6 +195,8 @@ int Client::intercept(ENetHost* host)
             address.port = decoded.port;
             if (validAddress(address))
             {
+                if (m->observed.port != 0 && m->observed.port != address.port)
+                    ++m->portChanges;
                 m->observed = address;
                 m->haveAddress = true;
                 m->waiting = false;
@@ -212,15 +215,18 @@ void Client::stop()
     if (!m) return;
     m->host = nullptr;
     m->endpoints.clear();
+    m->observed = {};
+    m->portChanges = 0;
     m->haveAddress = m->waiting = m->sent = false;
     m->diagnostic.clear();
 }
 
 bool Client::active() const { return m->host && !m->endpoints.empty(); }
-bool Client::discoveredAddress(ENetAddress& address) const
+bool Client::discoveredAddress(ENetAddress& address, unsigned* portChanges) const
 {
     if (!m->host || !m->haveAddress) return false;
     address = m->observed;
+    if (portChanges) *portChanges = m->portChanges;
     return true;
 }
 std::string Client::status() const

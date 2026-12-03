@@ -298,6 +298,8 @@ std::vector<neturi::Endpoint> stunLookupNames;
 bool stunLookupRetry = false;
 uint32_t stunLookupFailedAt = 0;
 std::string stunSetupError, stunLastStatus, stunLastError, serverPublicEndpoint, advertisedPublicEndpoint;
+int stunEndpointColorIndex = 0;
+constexpr char PublicEndpointScheme[] = "netblood://";
 
 int interceptStun(ENetHost* owner, void*) { return stun.intercept(owner); }
 
@@ -316,7 +318,7 @@ std::string endpointUri(const ENetAddress& address)
 {
     std::string const name = numericAddress(address);
     if (name.empty()) return {};
-    return "netblood://" + (name.find(':') == std::string::npos ? name : "[" + name + "]") + ":" + std::to_string(address.port);
+    return PublicEndpointScheme + (name.find(':') == std::string::npos ? name : "[" + name + "]") + ":" + std::to_string(address.port);
 }
 
 void resolveStunLookup(std::shared_ptr<StunLookup> const& lookup)
@@ -483,10 +485,12 @@ void updateStun()
     }
     stun.pump(now);
     ENetAddress observed;
-    std::string const discovered = stun.discoveredAddress(observed) ? endpointUri(observed) : "";
+    unsigned portChanges = 0;
+    std::string const discovered = stun.discoveredAddress(observed, &portChanges) ? endpointUri(observed) : "";
     if (serverPublicEndpoint != discovered)
     {
         serverPublicEndpoint = discovered;
+        stunEndpointColorIndex = portChanges % kNetStunEndpointColors;
         if (!discovered.empty()) LOG_F(INFO, "NET STUN discovered %s (incoming reachability is not verified)", discovered.c_str());
     }
     std::string const status = currentStunStatus();
@@ -2785,6 +2789,18 @@ void netPrintStunStatus()
     OSD_Printf("Networking is disabled in this build.\n");
 #endif
 }
+const char* netGetListenStunEndpoint(int* colorIndex)
+{
+#ifndef NETCODE_DISABLE
+    if (!netIsServer() || gDedicated || demoPlayback || serverPublicEndpoint.empty())
+        return nullptr;
+    if (colorIndex) *colorIndex = stunEndpointColorIndex;
+    return serverPublicEndpoint.c_str() + sizeof(PublicEndpointScheme) - 1;
+#else
+    UNREFERENCED_PARAMETER(colorIndex);
+    return nullptr;
+#endif
+}
 bool netGetPresenceInfo(NetPresenceInfo& info)
 {
     info = {};
@@ -3180,6 +3196,7 @@ void netDeinitialize(void)
     stunLookupFailedAt = 0;
     stunSetupError.clear();
     serverPublicEndpoint.clear();
+    stunEndpointColorIndex = 0;
     advertisedPublicEndpoint.clear();
     stunLastStatus.clear();
     stunLastError.clear();

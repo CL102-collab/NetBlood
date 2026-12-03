@@ -83,6 +83,8 @@ bool netValidateStunSetting(const char* value, std::string& error);
 void netParseStunOption(const char* value);
 void netApplyStunOption();
 void netPrintStunStatus();
+constexpr int kNetStunEndpointColors = 8;
+const char* netGetListenStunEndpoint(int* colorIndex = nullptr);
 
 // Presentation-only session information. Packet demos never expose a live
 // endpoint, and clients only become connected after their first snapshot.

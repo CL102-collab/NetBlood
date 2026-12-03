@@ -38,7 +38,9 @@ public:
     void stop();
 
     bool active() const;
-    bool discoveredAddress(ENetAddress& address) const;
+    // The first mapping has zero port changes. Repeated replies or expiry
+    // followed by rediscovery of the same port leave the count unchanged.
+    bool discoveredAddress(ENetAddress& address, unsigned* portChanges = nullptr) const;
     std::string status() const;
     std::string error() const;
 

@@ -34,6 +34,7 @@ char stunServer[300] = "auto";
 bool initialized = false, discordReady = false, launchedExternally = false;
 std::string launchApplication, pendingJoin, initialJoin, runningApplication;
 std::string registeredApplication, registrationError, discoveredUri, remoteUri;
+unsigned discoveredPortChanges = 0;
 std::string configuredStun, lastStunStatus, lastStunError;
 std::string stunOption, applicationOption, addressOption;
 bool hasStunOption = false, hasApplicationOption = false, hasAddressOption = false, discordDisabledOption = false;
@@ -316,7 +317,7 @@ void updateDiscovery()
     stun.pump(now);
     ENetAddress observed;
     std::string discovered;
-    if (stun.discoveredAddress(observed))
+    if (stun.discoveredAddress(observed, &discoveredPortChanges))
     {
         char numeric[64];
         if (!enet_address_get_host_ip(&observed, numeric, sizeof(numeric)))
@@ -696,6 +697,7 @@ void detachHost()
     attached = nullptr;
     previousIntercept = nullptr;
     discoveredUri.clear();
+    discoveredPortChanges = 0;
     remoteUri.clear();
     remoteSession = 0;
     remotePlayers = remoteCapacity = 0;
@@ -766,6 +768,12 @@ bool handle(int player, uint8_t type, const uint8_t* data, size_t size)
     remotePlayers = data[9];
     remoteCapacity = data[10];
     return true;
+}
+const char* stunEndpoint(unsigned& portChanges)
+{
+    if (!rnet::server() || rnet::dedicated() || discoveredUri.empty()) return nullptr;
+    portChanges = discoveredPortChanges;
+    return discoveredUri.c_str() + (sizeof("rednukem://") - 1);
 }
 std::string joinUri()
 {
