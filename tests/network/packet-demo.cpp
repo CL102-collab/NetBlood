@@ -1,12 +1,25 @@
+#ifdef REDNUKEM_PACKET_DEMO_TEST
+#include "rnet_demo.h"
+#else
 #include "netdemo.h"
+#endif
 #include "netprotocol.h"
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <limits>
 
 namespace {
+#ifdef REDNUKEM_PACKET_DEMO_TEST
+constexpr int kPacketDemoPlayerLimit = 16;
+constexpr char kPacketDemoMagic[] = "RNPKDEM\x1a";
+#else
+constexpr int kPacketDemoPlayerLimit = kMaxPlayers;
+constexpr char kPacketDemoMagic[] = "NBPKDEM\x1a";
+#endif
+
 unsigned checks;
 #define CHECK(x) do { ++checks; if (!(x)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
 void write(const std::string& path, const std::vector<uint8_t>& bytes)
@@ -32,7 +45,7 @@ int main(int argc, char** argv)
     const std::string mutated = std::string(argv[1])+"/mutated.nbpd";
     NetDemoInfo source; source.protocolVersion = netwire::Version;
     source.mapCrc = 0x10203040; source.contentCrc = 0xfedcba98;
-    source.localSlot = kMaxPlayers - 1; source.mapName = "E1M1.MAP";
+    source.localSlot = kPacketDemoPlayerLimit - 1; source.mapName = "E1M1.MAP";
     std::string error;
     netwire::Header header; header.type = netwire::Welcome;
     const auto welcome = netwire::encode(header, {1,2,3});
@@ -64,7 +77,7 @@ int main(int argc, char** argv)
     CHECK(consume(path));
     std::ifstream file(path, std::ios::binary);
     const std::vector<uint8_t> original((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    CHECK(original.size() > 200 && original[0] == 'N' && original[7] == 0x1a);
+    CHECK(original.size() > 200 && std::memcmp(original.data(), kPacketDemoMagic, sizeof(kPacketDemoMagic) - 1) == 0);
     for (size_t size = 0; size < original.size(); ++size) {
         write(mutated, std::vector<uint8_t>(original.begin(), original.begin()+size));
         CHECK(!consume(mutated) && !netDemoLastError().empty());
@@ -95,7 +108,7 @@ int main(int argc, char** argv)
     CHECK(!netDemoRecordPacket(1, {}) && !netDemoIsRecording());
     CHECK(netDemoStartRecording(mutated.c_str(), source, error));
     CHECK(!netDemoRecordPacket(1, std::vector<uint8_t>(kNetDemoMaxPacketBytes+1)) && !netDemoIsRecording());
-    for (int slot : {-2, kMaxPlayers}) { info = source; info.localSlot = slot; CHECK(!netDemoStartRecording(mutated.c_str(), info, error)); }
+    for (int slot : {-2, kPacketDemoPlayerLimit}) { info = source; info.localSlot = slot; CHECK(!netDemoStartRecording(mutated.c_str(), info, error)); }
     info = source; info.mapName = ""; CHECK(!netDemoStartRecording(mutated.c_str(), info, error));
     info = source; info.mapName = std::string("bad\0map", 7); CHECK(!netDemoStartRecording(mutated.c_str(), info, error));
     info = source; info.tickRate = 1001; CHECK(!netDemoStartRecording(mutated.c_str(), info, error));
