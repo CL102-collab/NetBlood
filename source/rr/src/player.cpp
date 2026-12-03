@@ -1331,9 +1331,16 @@ growspark_rr:
                         startPos.z += 24<<8;
                 }
 
-                Zvel = tabledivide32_noinline((g_player[otherSprite].ps->opos.z - startPos.z) * vel,
-                    REALITY ? safeFindDistance2D(sprite[g_player[otherSprite].ps->i].x - pSprite->x, sprite[g_player[otherSprite].ps->i].y - pSprite->y)
-                            : safeldist(g_player[otherSprite].ps->i, pSprite));
+                auto const *target = g_player[otherSprite].ps;
+                int distance = REALITY ? safeFindDistance2D(sprite[target->i].x - pSprite->x,
+                                                            sprite[target->i].y - pSprite->y)
+                                       : safeldist(target->i, pSprite);
+
+                // DOS Duke stores the distance in a signed short before calculating the slope.
+                if (Demo_IsPlayingLegacyDuke())
+                    distance = (int16_t)distance;
+
+                Zvel = tabledivide32_noinline((target->opos.z - startPos.z) * vel, distance ? distance : 1);
 
                 if (A_CheckEnemySprite(pSprite) && (AC_MOVFLAGS(pSprite, &actor[spriteNum]) & face_player_smart))
                     shootAng = pSprite->ang + (krand2() & 31) - 16;
