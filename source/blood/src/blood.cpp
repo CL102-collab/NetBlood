@@ -1993,7 +1993,7 @@ static int UriCommandError(const std::string& error)
 }
 
 // Returns -1 for normal game startup, or an exit status for a completed command.
-static int HandleUriCommandLine(int& argc, char const * const * argv)
+static int HandleUriCommandLine(int& argc, char const * const * argv, bool& externalLaunch)
 {
     bool registration = false, connection = false, discordLaunch = false;
     for (int i = 1; i < argc; ++i)
@@ -2029,6 +2029,7 @@ static int HandleUriCommandLine(int& argc, char const * const * argv)
         bQuickStart = bNoDemo = true;
         gNoSetup = true;
         gCommandSetup = false;
+        externalLaunch = true;
         argc = 1;
         return -1;
     }
@@ -2064,6 +2065,7 @@ static int HandleUriCommandLine(int& argc, char const * const * argv)
     gNoSetup = true;
     gCommandSetup = false;
     // The URI has been consumed. It must never reach the file/map option parser.
+    externalLaunch = true;
     argc = 1;
     LOG_F(INFO, "NET connection link host=%s port=%d", gNetAddress, gNetPort);
     return -1;
@@ -2076,7 +2078,8 @@ int app_main(int argc, char const * const * argv)
     if (!netAddonRestartInitialize(argc, argv, addonError))
         return UriCommandError(addonError);
     OSD_SetLocalScriptsOnly(netAddonRestartActive());
-    int const uriResult = HandleUriCommandLine(argc, argv);
+    bool externalLaunch = false;
+    int const uriResult = HandleUriCommandLine(argc, argv, externalLaunch);
     if (uriResult >= 0) return uriResult;
     netAddonRestartRememberStartup(argc, argv);
     netAddonCaptureArguments(argc, argv);
@@ -2174,6 +2177,13 @@ int app_main(int argc, char const * const * argv)
 
     if (Bstrcmp(SetupFilename, SETUPFILENAME))
         LOG_F(INFO, "Using config file \"%s\".", SetupFilename);
+
+    if (!gDedicated && !gDemoRunValidation && !externalLaunch && !netAddonRestartActive())
+    {
+        std::string error;
+        if (!neturi::ensureHandlerRegistered(error))
+            LOG_F(WARNING, "Connection link registration: %s", error.c_str());
+    }
 
     ScanINIFiles();
 

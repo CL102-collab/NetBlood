@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "neturireg.h"
+#include "../../build/include/uri_registration.h"
 
 #include <cerrno>
 #include <cstdint>
@@ -8,13 +9,6 @@
 #include <vector>
 
 #if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
 #include <shlobj.h>
 #elif defined(__linux__)
 #include <cstdlib>
@@ -30,11 +24,7 @@ namespace neturi
 namespace
 {
 #if defined(_WIN32)
-bool windowsError(std::string& error, char const* operation, LONG code)
-{
-    error = std::string(operation) + " (Windows error " + std::to_string(code) + ").";
-    return false;
-}
+using urireg::windowsError;
 
 bool executablePath(std::wstring& path, std::string& error)
 {
@@ -81,12 +71,9 @@ bool registryString(wchar_t const* subkey, wchar_t const* name,
         return windowsError(error, "Cannot write the per-user NetBlood URL handler", result);
     return true;
 }
+
 #elif defined(__linux__)
-bool posixError(std::string& error, std::string const& operation, int code = errno)
-{
-    error = operation + ": " + std::strerror(code) + ".";
-    return false;
-}
+using urireg::posixError;
 
 bool safePath(std::string const& path, std::string& error)
 {
@@ -246,12 +233,11 @@ bool writeDesktopFile(std::string const& path, std::string const& contents, std:
     return true;
 }
 
-bool setDefaultHandler(std::string const& desktop, std::string const& mime, std::string& error)
+bool configDirectory(std::string& config, std::string& error)
 {
     // Some xdg-mime versions try to create mimeapps.list before its parent
     // directory and nevertheless return success on a fresh user profile.
     char const* const configHome = std::getenv("XDG_CONFIG_HOME");
-    std::string config;
     if (configHome && *configHome)
         config = configHome;
     else
@@ -264,8 +250,11 @@ bool setDefaultHandler(std::string const& desktop, std::string const& mime, std:
         }
         config = std::string(home) + "/.config";
     }
-    if (!safePath(config, error) || !createDirectories(config, error))
-        return false;
+    return safePath(config, error) && createDirectories(config, error);
+}
+
+bool setDefaultHandler(std::string const& desktop, std::string const& mime, std::string& error)
+{
     int descriptors[2];
     if (pipe(descriptors) != 0)
         return posixError(error, "Cannot start xdg-mime");
@@ -301,23 +290,20 @@ bool setDefaultHandler(std::string const& desktop, std::string const& mime, std:
     while (count < 0 && errno == EINTR);
     close(descriptors[0]);
     int status;
-    pid_t waited;
-    do { waited = waitpid(child, &status, 0); }
-    while (waited < 0 && errno == EINTR);
-    if (waited < 0)
-        return posixError(error, "Cannot wait for xdg-mime");
+    if (!urireg::waitForXdgMime(child, status, error))
+        return false;
     if (count > 0 && launchError)
     {
         if (launchError == ENOENT)
         {
-            error = "The desktop entry was created, but xdg-mime is missing. Install xdg-utils and register again.";
+            error = "xdg-mime is missing. Install xdg-utils and register again.";
             return false;
         }
-        return posixError(error, "The desktop entry was created, but xdg-mime could not start", launchError);
+        return posixError(error, "Could not start xdg-mime", launchError);
     }
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
     {
-        error = "The desktop entry was created, but xdg-mime could not make NetBlood the default URL handler";
+        error = "xdg-mime could not make NetBlood the default URL handler";
         if (WIFEXITED(status))
             error += " (exit status " + std::to_string(WEXITSTATUS(status)) + ")";
         error += ". Register again from your desktop user session.";
@@ -328,11 +314,24 @@ bool setDefaultHandler(std::string const& desktop, std::string const& mime, std:
 #endif
 bool registerPlatformHandler(std::string const& scheme, std::string const& arguments,
                              std::string const& desktop, std::string const& comment,
-                             std::string& error)
+                             std::string& error, bool onlyIfMissing = false)
 {
 #if defined(_WIN32)
     (void) desktop;
     (void) comment;
+    urireg::RegistrationMutex lock(L"Local\\NetBloodUrlRegistration");
+    if (!lock.acquire(error))
+        return false;
+    std::wstring const protocol(scheme.begin(), scheme.end());
+    std::wstring const key = L"Software\\Classes\\" + protocol;
+    if (onlyIfMissing)
+    {
+        bool exists;
+        if (!urireg::defaultHandlerExists(protocol, key, exists, error))
+            return false;
+        if (exists)
+            return true;
+    }
     std::wstring path;
     if (!executablePath(path, error))
         return false;
@@ -344,7 +343,6 @@ bool registerPlatformHandler(std::string const& scheme, std::string const& argum
         if (c == L'%') commandPath += L'%';
         commandPath += c;
     }
-    std::wstring const key = L"Software\\Classes\\" + std::wstring(scheme.begin(), scheme.end());
     std::wstring const wideArguments(arguments.begin(), arguments.end());
     // Write the complete launch command before advertising the association.
     if (!registryString((key + L"\\shell\\open\\command").c_str(), nullptr,
@@ -358,6 +356,21 @@ bool registerPlatformHandler(std::string const& scheme, std::string const& argum
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     return true;
 #elif defined(__linux__)
+    std::string config;
+    if (!configDirectory(config, error))
+        return false;
+    urireg::RegistrationLock const lock(config);
+    if (!lock.acquire(error))
+        return false;
+    std::string const mime = "x-scheme-handler/" + scheme;
+    if (onlyIfMissing)
+    {
+        bool exists;
+        if (!urireg::defaultHandlerExists(mime, exists, error))
+            return false;
+        if (exists)
+            return true;
+    }
     std::string path;
     if (!executablePath(path, error))
         return false;
@@ -396,25 +409,36 @@ bool registerPlatformHandler(std::string const& scheme, std::string const& argum
             return posixError(error, "Cannot access /usr/bin/env to launch the URL handler");
         command = "/usr/bin/env -- " + command;
     }
-    std::string const mime = "x-scheme-handler/" + scheme;
     std::string const contents = "[Desktop Entry]\nType=Application\nName=NetBlood\n"
         "Comment=" + comment + "\nExec=" + command
         + " " + arguments + "\nPath=" + desktopString(directoryOf(path))
         + "\nTerminal=false\nNoDisplay=true\nMimeType=" + mime + ";\n";
-    return writeDesktopFile(directory + "/" + desktop, contents, error)
-        && setDefaultHandler(desktop, mime, error);
+    std::string const desktopPath = directory + "/" + desktop;
+    struct stat previous;
+    bool const isNew = onlyIfMissing && lstat(desktopPath.c_str(), &previous) != 0 && errno == ENOENT;
+    if (!writeDesktopFile(desktopPath, contents, error))
+        return false;
+    if (setDefaultHandler(desktop, mime, error))
+        return true;
+    // xdg-mime may infer a default from a desktop file alone. Remove an entry
+    // created by a failed automatic registration so the next launch can retry.
+    if (isNew)
+        unlink(desktopPath.c_str());
+    return false;
 #else
     (void) scheme;
     (void) arguments;
     (void) desktop;
     (void) comment;
+    if (onlyIfMissing)
+        return true;
     error = "NetBlood URL handler registration is supported on Windows and Linux.";
     return false;
 #endif
 }
 } // namespace
 
-bool registerHandler(std::string& error)
+static bool registerGameHandler(std::string& error, bool onlyIfMissing)
 {
     error.clear();
 #if defined(_WIN32)
@@ -423,7 +447,17 @@ bool registerHandler(std::string& error)
     char const* const arguments = "-connect-uri %u";
 #endif
     return registerPlatformHandler("netblood", arguments, "netblood.desktop",
-                                   "Join a NetBlood multiplayer server", error);
+                                   "Join a NetBlood multiplayer server", error, onlyIfMissing);
+}
+
+bool registerHandler(std::string& error)
+{
+    return registerGameHandler(error, false);
+}
+
+bool ensureHandlerRegistered(std::string& error)
+{
+    return registerGameHandler(error, true);
 }
 
 bool registerDiscordHandler(std::string const& applicationId, std::string& error)

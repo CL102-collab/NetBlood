@@ -29,6 +29,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "rnet_social.h"
 #include "rnet_sound.h"
 #include "rnet_presence.h"
+#include "rnet_uri.h"
 #include "render_bounds.h"
 #include "compat.h"
 #include "renderlayer.h"
@@ -8620,6 +8621,13 @@ int app_main(int argc, char const * const * argv)
 
     if (Bstrcmp(g_setupFileName, SETUPFILENAME))
         initprintf("Using config file \"%s\".\n",g_setupFileName);
+
+    if (!rnet::dedicated() && !rnet::presence::externalLaunch() && !rnet::content::restartActive())
+    {
+        std::string error;
+        if (!rnet::uri::ensureHandlerRegistered(error))
+            LOG_F(WARNING, "Connection link registration: %s", error.c_str());
+    }
 
     G_ScanGroups();
 

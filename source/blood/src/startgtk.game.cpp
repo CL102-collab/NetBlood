@@ -28,6 +28,9 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "blood.h"
 #include "gtkpixdata.h"
 #include "globals.h"
+#ifdef __linux__
+# include "neturireg.h"
+#endif
 
 enum
 {
@@ -79,6 +82,9 @@ static struct
     GtkWidget *messagestext;
     GtkWidget *messagestab;
     GtkWidget *buttons;
+#ifdef __linux__
+    GtkWidget *registeruributton;
+#endif
     GtkWidget *cancelbutton;
     GtkWidget *cancelbuttonalign;
     GtkWidget *cancelbuttonlayout;
@@ -204,6 +210,21 @@ static void on_cancelbutton_clicked(GtkButton *button, gpointer user_data)
     else quitevent++;
 }
 
+#ifdef __linux__
+static void on_registeruributton_clicked(GtkButton *, gpointer)
+{
+    std::string error;
+    bool const registered = neturi::registerHandler(error);
+    auto const message = registered ? "Registered netblood:// connection links for this user." : error.c_str();
+    auto const dialog = gtk_message_dialog_new(GTK_WINDOW(stwidgets.startwin), GTK_DIALOG_MODAL,
+                                               registered ? GTK_MESSAGE_INFO : GTK_MESSAGE_ERROR,
+                                               GTK_BUTTONS_OK, "%s", message);
+    gtk_window_set_title(GTK_WINDOW(dialog), "Connection links");
+    gtk_dialog_run(GTK_DIALOG(dialog));
+    gtk_widget_destroy(dialog);
+}
+#endif
+
 static void on_startbutton_clicked(GtkButton *button, gpointer user_data)
 {
     UNREFERENCED_PARAMETER(button);
@@ -239,6 +260,9 @@ static void SetPage(int32_t n)
     // each control in the config page vertical layout plus the start button should be made (in)sensitive
     if (n == TAB_CONFIG) n = TRUE; else n = FALSE;
     gtk_widget_set_sensitive(stwidgets.startbutton, n);
+#ifdef __linux__
+    gtk_widget_set_sensitive(stwidgets.registeruributton, n);
+#endif
     gtk_container_foreach(GTK_CONTAINER(stwidgets.configtlayout),
                           (GtkCallback)gtk_widget_set_sensitive,
                           (gpointer)&n);
@@ -611,6 +635,13 @@ static GtkWidget *create_window(void)
     gtk_box_pack_start(GTK_BOX(stwidgets.vlayout), stwidgets.buttons, FALSE, TRUE, 0);
     gtk_container_set_border_width(GTK_CONTAINER(stwidgets.buttons), 3);
     gtk_button_box_set_layout(GTK_BUTTON_BOX(stwidgets.buttons), GTK_BUTTONBOX_END);
+
+#ifdef __linux__
+    stwidgets.registeruributton = gtk_button_new();
+    gtk_container_add(GTK_CONTAINER(stwidgets.registeruributton), gtk_label_new("Register connection links"));
+    gtk_container_add(GTK_CONTAINER(stwidgets.buttons), stwidgets.registeruributton);
+    g_signal_connect(stwidgets.registeruributton, "clicked", G_CALLBACK(on_registeruributton_clicked), NULL);
+#endif
 
     // Cancel button
     stwidgets.cancelbutton = gtk_button_new();

@@ -41,13 +41,14 @@ NBlood now uses nblood_cvars.cfg instead of settings.cfg. Please rename your set
 
 ### Join links
 
-On Windows, run `nblood.exe -register-uri` once; on Linux, run
-`./nblood -register-uri` (requires `xdg-utils`). This registers the current
-installation for your user without administrator access. You can then click
-`netblood://server.example:23513` links in websites or chat to join a server.
-The default port is 23513. Run registration again if you move the executable.
-Set up your game assets normally first. Links launch a new game process using
-its usual saved settings. See [join-link details](docs/networking.md#join-links-on-windows-and-linux).
+On Windows and Linux, NBlood automatically registers `netblood://` links for
+your user on startup if there is no configured handler. Linux requires
+`xdg-utils`. Click a link such as `netblood://server.example:23513` in a website
+or chat to join a server. The default port is 23513. If you move the executable
+or want another installation to open links, choose **Register connection links**
+in its launcher or run it with `-register-uri`. Set up your game assets normally
+first. Links launch a new game process using its usual saved settings.
+See [join-link details](docs/networking.md#join-links-on-windows-and-linux).
 
 ### Discord Rich Presence
 

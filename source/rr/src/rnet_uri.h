@@ -26,6 +26,7 @@ inline std::string address(const Endpoint& endpoint)
 }
 inline std::string format(const Endpoint& endpoint) { return "rednukem://" + address(endpoint); }
 bool registerHandler(std::string& error);
+bool ensureHandlerRegistered(std::string& error);
 bool registerDiscordHandler(const std::string& applicationId, std::string& error);
 bool prepareLaunch(std::string& error);
 } }

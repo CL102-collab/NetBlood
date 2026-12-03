@@ -197,16 +197,17 @@ Use `discord_server_address rednukem://public-host:23513` (or
 `-discord-server-address URI`) to configure an explicit advertised address.
 `discord_enabled 0` disables the integration.
 
-Register ordinary connection links once for your current OS user:
+On Windows and Linux, Rednukem automatically registers `rednukem://` links for
+your OS user on startup if there is no configured handler. Linux requires
+`xdg-utils`. If you move the executable or want another installation to open
+links, choose **Register connection links** in the Windows or Linux GTK launcher
+for that installation. Use `-setup` to open the launcher if it is hidden.
+Running `./rednukem -register-uri` (`rednukem.exe` on Windows) also registers
+links and exits without loading the game.
 
-```sh
-./rednukem -register-uri
-./rednukem -connect-uri rednukem://server.example:23513
-```
-
-Registration is implemented for Windows and Linux; Linux requires `xdg-utils`.
-It exits without loading the game. Run it again after moving the executable.
-A bare URI, such as `./rednukem rednukem://server.example:23513`, also works.
+Open a link directly with
+`./rednukem -connect-uri rednukem://server.example:23513` or pass a bare URI
+such as `./rednukem rednukem://server.example:23513`.
 Links accept hostnames, IPv4, and bracketed IPv6 addresses; the omitted port
 defaults to 23513. A link contains only the endpoint: passwords, map paths,
 queries, and fragments are not supported. Link launches accept no additional

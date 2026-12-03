@@ -44,6 +44,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "grpscan.h"
 #include "inv.h"
 #include "keyboard.h"
+#include "rnet_uri.h"
 #include "startwin.game.h"
 #include "windows_inc.h"
 
@@ -380,6 +381,7 @@ static void EnableConfig(bool n)
 {
     //EnableWindow(GetDlgItem(startupdlg, WIN_STARTWIN_CANCEL), n);
     EnableWindow(GetDlgItem(startupdlg, WIN_STARTWIN_START), n);
+    EnableWindow(GetDlgItem(startupdlg, WIN_STARTWIN_REGISTERURI), n);
     EnableWindow(GetDlgItem(pages[TAB_CONFIG], IDCDATA), n);
     EnableWindow(GetDlgItem(pages[TAB_CONFIG], IDCFULLSCREEN), n);
     EnableWindow(GetDlgItem(pages[TAB_CONFIG], IDCGAMEDIR), n);
@@ -433,6 +435,14 @@ static INT_PTR CALLBACK startup_dlgproc(HWND hwndDlg, UINT uMsg, WPARAM wParam, 
         rstart.left -= rdlg.left;
         rstart.top -= rdlg.top;
 
+        RECT rregister;
+        GetWindowRect(GetDlgItem(hwndDlg, WIN_STARTWIN_REGISTERURI), &rregister);
+
+        rregister.right -= rregister.left - 1;
+        rregister.bottom -= rregister.top - 1;
+        rregister.left -= rdlg.left;
+        rregister.top -= rdlg.top;
+
         // And then convert the main dialogue coordinates to just width/length
         rdlg.right -= rdlg.left - 1;
         rdlg.bottom -= rdlg.top - 1;
@@ -458,6 +468,8 @@ static INT_PTR CALLBACK startup_dlgproc(HWND hwndDlg, UINT uMsg, WPARAM wParam, 
         rcancel.top += yoffset;
         rstart.left += xoffset;
         rstart.top += yoffset;
+        rregister.left += xoffset;
+        rregister.top += yoffset;
         rdlg.right += xoffset;
         rdlg.bottom += yoffset;
 
@@ -465,6 +477,8 @@ static INT_PTR CALLBACK startup_dlgproc(HWND hwndDlg, UINT uMsg, WPARAM wParam, 
         MoveWindow(GetDlgItem(hwndDlg, WIN_STARTWIN_TABCTL), rtab.left, rtab.top, rtab.right, rtab.bottom, FALSE);
         MoveWindow(GetDlgItem(hwndDlg, WIN_STARTWIN_CANCEL), rcancel.left, rcancel.top, rcancel.right, rcancel.bottom, FALSE);
         MoveWindow(GetDlgItem(hwndDlg, WIN_STARTWIN_START), rstart.left, rstart.top, rstart.right, rstart.bottom, FALSE);
+        MoveWindow(GetDlgItem(hwndDlg, WIN_STARTWIN_REGISTERURI), rregister.left, rregister.top,
+                   rregister.right, rregister.bottom, FALSE);
 
         // Move the main dialogue to the centre of the screen
         HDC hdc = GetDC(NULL);
@@ -571,6 +585,15 @@ static INT_PTR CALLBACK startup_dlgproc(HWND hwndDlg, UINT uMsg, WPARAM wParam, 
         case WIN_STARTWIN_START:
             done = 1;
             return TRUE;
+        case WIN_STARTWIN_REGISTERURI:
+        {
+            std::string error;
+            bool const registered = rnet::uri::registerHandler(error);
+            auto const message = registered ? "Registered rednukem:// connection links for this user." : error.c_str();
+            MessageBoxA(hwndDlg, message, "Connection links",
+                        MB_OK | (registered ? MB_ICONINFORMATION : MB_ICONERROR));
+            return TRUE;
+        }
         }
         return FALSE;
 

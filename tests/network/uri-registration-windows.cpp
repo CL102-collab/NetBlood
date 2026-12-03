@@ -59,7 +59,7 @@ int main()
     for (bool discord : {false, true})
     {
         bool const registered = discord ? neturi::registerDiscordHandler("1234567890123456789", error)
-                                        : neturi::registerHandler(error);
+                                        : neturi::ensureHandlerRegistered(error);
         if (!registered)
         {
             std::fprintf(stderr, "%s\n", error.c_str());
@@ -70,10 +70,33 @@ int main()
         std::wstring const key = L"Software\\Classes\\" + scheme;
         std::wstring const expectedArguments = discord ? L"-discord-launch 1234567890123456789"
                                                       : L"-connect-uri \"%1\"";
+        std::wstring const commandKey = key + L"\\shell\\open\\command";
+        std::wstring const expectedCommand = L"\"" + escapedPath + L"\" " + expectedArguments;
         DWORD bytes = sizeof(command);
-        if (RegGetValueW(HKEY_CURRENT_USER, (key + L"\\shell\\open\\command").c_str(),
+        if (RegGetValueW(HKEY_CURRENT_USER, commandKey.c_str(),
                          nullptr, RRF_RT_REG_SZ, nullptr, command, &bytes) != ERROR_SUCCESS
-            || std::wstring(command) != L"\"" + escapedPath + L"\" " + expectedArguments) return 9;
+            || std::wstring(command) != expectedCommand) return 9;
+        if (!discord)
+        {
+            HKEY openCommand;
+            if (RegOpenKeyExW(HKEY_CURRENT_USER, commandKey.c_str(), 0, KEY_SET_VALUE, &openCommand)
+                != ERROR_SUCCESS) return 22;
+            wchar_t const previousCommand[] = L"\"C:\\previous install\\nblood.exe\" -connect-uri \"%1\"";
+            LONG const written = RegSetValueExW(openCommand, nullptr, 0, REG_SZ,
+                                                reinterpret_cast<BYTE const*>(previousCommand),
+                                                sizeof(previousCommand));
+            RegCloseKey(openCommand);
+            if (written != ERROR_SUCCESS || !neturi::ensureHandlerRegistered(error)) return 23;
+            bytes = sizeof(command);
+            if (RegGetValueW(HKEY_CURRENT_USER, commandKey.c_str(), nullptr, RRF_RT_REG_SZ,
+                             nullptr, command, &bytes) != ERROR_SUCCESS
+                || std::wstring(command) != previousCommand) return 24;
+            if (!neturi::registerHandler(error)) return 25;
+            bytes = sizeof(command);
+            if (RegGetValueW(HKEY_CURRENT_USER, commandKey.c_str(), nullptr, RRF_RT_REG_SZ,
+                             nullptr, command, &bytes) != ERROR_SUCCESS
+                || std::wstring(command) != expectedCommand) return 26;
+        }
         bytes = sizeof(command);
         if (RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"URL Protocol",
                          RRF_RT_REG_SZ, nullptr, command, &bytes) != ERROR_SUCCESS

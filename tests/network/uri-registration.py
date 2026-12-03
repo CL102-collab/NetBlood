@@ -32,9 +32,10 @@ int main(int argc, char** argv)
         std::cerr << error << '\n';
         return 1;
     }
-    if (argc == 1)
+    if (argc == 1 || (argc == 2 && std::strcmp(argv[1], "--ensure") == 0))
     {
-        if (neturi::registerHandler(error)) return 0;
+        bool const registered = argc == 1 ? neturi::registerHandler(error) : neturi::ensureHandlerRegistered(error);
+        if (registered) return 0;
         std::cerr << error << '\n';
         return 1;
     }
@@ -74,6 +75,64 @@ def expect_launch(launch_log, arguments, *, allow_root_slash=False):
     raise AssertionError((actual, expected))
 
 
+def test_automatic_registration(base, executable, env):
+    profile = base / "automatic"
+    profile.mkdir()
+    fake_tools_path = env["PATH"]
+    env = dict(env, PATH=os.environ.get("PATH", ""), DE="generic", XDG_CURRENT_DESKTOP="",
+               XDG_CONFIG_HOME=str(profile / "config"), XDG_DATA_HOME=str(profile / "data"),
+               XDG_CONFIG_DIRS=str(profile / "system-config"), XDG_DATA_DIRS=str(profile / "system-data"))
+    registered_name = "netblood.desktop"
+    mime = "x-scheme-handler/netblood"
+    desktop = Path(env["XDG_DATA_HOME"]) / "applications" / registered_name
+    mimeapps = Path(env["XDG_CONFIG_HOME"]) / "mimeapps.list"
+    launch_log = Path(env["NETBLOOD_URI_TEST_LOG"])
+    uri = "netblood://example.com:23513"
+
+    result = run([str(executable), "--ensure"], env, cwd="/")
+    assert result.returncode == 0, result
+    assert f"{mime}={registered_name}" in mimeapps.read_text()
+    first_handler = desktop.read_bytes()
+    result = run(["gio", "open", uri], env, cwd="/")
+    assert result.returncode == 0, result
+    expect_launch(launch_log, [str(executable.parent), str(executable), "-connect-uri", uri], allow_root_slash=True)
+
+    other_copy = profile / "another-copy"
+    shutil.copy2(executable, other_copy)
+    result = run([str(other_copy), "--ensure"], env, cwd="/")
+    assert result.returncode == 0, result
+    assert desktop.read_bytes() == first_handler
+
+    other_handler = desktop.with_name("other-handler.desktop")
+    other_handler.write_text("[Desktop Entry]\nType=Application\nName=Other handler\n"
+                             f"Exec=/bin/true %u\nMimeType={mime};\n")
+    result = run(["xdg-mime", "default", other_handler.name, mime], env)
+    assert result.returncode == 0, result
+    selected_handler = mimeapps.read_bytes()
+    assert f"{mime}={other_handler.name}" in selected_handler.decode()
+    result = run([str(other_copy), "--ensure"], env, cwd="/")
+    assert result.returncode == 0, result
+    assert desktop.read_bytes() == first_handler and mimeapps.read_bytes() == selected_handler
+
+    result = run([str(other_copy)], env, cwd="/")
+    assert result.returncode == 0, result
+    assert f"{mime}={registered_name}" in mimeapps.read_text()
+    launch_log.unlink()
+    result = run(["gio", "open", uri], env, cwd="/")
+    assert result.returncode == 0, result
+    expect_launch(launch_log, [str(other_copy.parent), str(other_copy), "-connect-uri", uri], allow_root_slash=True)
+    launch_log.unlink()
+
+    retry_env = dict(env, XDG_DATA_HOME=str(profile / "retry-data"), XDG_CONFIG_HOME=str(profile / "retry-config"))
+    failing = dict(retry_env, PATH=fake_tools_path, NETBLOOD_XDG_TEST_STATUS="4")
+    result = run([str(executable), "--ensure"], failing, cwd="/")
+    assert result.returncode == 1 and "exit status 4" in result.stderr, result
+    assert not (Path(retry_env["XDG_DATA_HOME"]) / "applications" / registered_name).exists()
+    result = run([str(executable), "--ensure"], retry_env, cwd="/")
+    assert result.returncode == 0, result
+    assert f"{mime}={registered_name}" in (Path(retry_env["XDG_CONFIG_HOME"]) / "mimeapps.list").read_text()
+
+
 def main():
     for tool in (os.environ.get("CXX", "c++"), "gio", "xdg-mime", "desktop-file-validate"):
         if not shutil.which(tool):
@@ -92,6 +151,7 @@ def main():
         tools.mkdir()
         fake = tools / "xdg-mime"
         fake.write_text("#!/usr/bin/python3\nimport json, os, sys\n"
+                        "if sys.argv[1:3] == ['query', 'default']: sys.exit(0)\n"
                         "open(os.environ['NETBLOOD_XDG_TEST_LOG'], 'w').write(json.dumps(sys.argv[1:]))\n"
                         "sys.exit(int(os.environ.get('NETBLOOD_XDG_TEST_STATUS', '0')))\n")
         fake.chmod(0o755)
@@ -104,6 +164,7 @@ def main():
                    NETBLOOD_URI_TEST_LOG=str(base / "launched"))
         env.pop("APPIMAGE", None)
         env.pop("APPDIR", None)
+        test_automatic_registration(base, executable, env)
         expected = ["default", "netblood.desktop", "x-scheme-handler/netblood"]
         uri = "netblood://example.com:23513"
         application_id = "1234567890123456789"
@@ -221,7 +282,7 @@ def main():
         invalid = dict(env, XDG_DATA_HOME=str(blocked))
         assert "not a directory" in run([str(executable)], invalid).stderr
         print(f"URL registration: {len(directories)} NetBlood + {len(directories)} Discord GIO launches, "
-              "Discord ID validation and registration failure cases passed")
+              "automatic registration, replacement, retry, Discord ID validation and failure cases passed")
 
 
 if __name__ == "__main__":

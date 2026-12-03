@@ -30,6 +30,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #define WIN_STARTWIN_START	IDOK
 
 #define WIN_STARTWIN_MESSAGES	104	// output list box
+#define WIN_STARTWIN_REGISTERURI 105
 
 #define RSRC_ICON		100
 #define RSRC_BMP		200

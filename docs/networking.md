@@ -182,22 +182,25 @@ checks protocol, content and map identity.
 
 ### Join links on Windows and Linux
 
-Register this installation once for your current OS user:
+NBlood automatically registers `netblood://` links for your OS user on startup
+if there is no configured handler. Registration needs no administrator or root
+access. Windows registers `netblood` under `HKEY_CURRENT_USER\Software\Classes`.
+Linux requires `xdg-utils`, installs `netblood.desktop` in
+`$XDG_DATA_HOME/applications` (normally `~/.local/share/applications`), and uses
+`xdg-mime` to associate `x-scheme-handler/netblood`.
+
+If you move the executable or want another installation to open links, choose
+**Register connection links** in the Windows or Linux GTK launcher for that
+installation. Start the game with `-setup` to open the launcher if it is hidden.
+You can also register from the command line without loading game assets.
 
 ```sh
-./nblood -register-uri        # Linux (requires xdg-utils)
+./nblood -register-uri
 ```
 
 ```bat
 nblood.exe -register-uri
 ```
-
-Registration exits without loading game assets and needs no administrator/root
-access. Windows registers `netblood` under `HKEY_CURRENT_USER\Software\Classes`.
-Linux installs `netblood.desktop` in `$XDG_DATA_HOME/applications` (normally
-`~/.local/share/applications`) and uses `xdg-mime` to associate
-`x-scheme-handler/netblood`. Run the command again after moving the executable,
-or to switch which installation opens links.
 
 Websites and chat messages can now link to `netblood://server.example:23513`.
 The browser may ask whether to open NBlood. Hostnames, IPv4, and bracketed IPv6
