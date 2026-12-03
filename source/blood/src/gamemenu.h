@@ -476,6 +476,7 @@ public:
     int m_nFocus;
     int at8;
     char atc;
+    bool m_bSaveSlotHoverFocus = true;
     CGameMenuItem *pItemList[kMaxGameMenuItems]; // atd
     CGameMenu();
     CGameMenu(int);
@@ -514,7 +515,7 @@ public:
     ~CGameMenuMgr();
     void InitializeMenu(void);
     void DeInitializeMenu(void);
-    bool Push(CGameMenu *pMenu, int data);
+    bool Push(CGameMenu *pMenu, int nItem, bool saveSlotHoverFocus = true);
     void Pop(void);
     void PostPop(void);
     void Draw(void);

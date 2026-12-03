@@ -104,7 +104,7 @@ void CGameMenuMgr::DeInitializeMenu(void)
     }
 }
 
-bool CGameMenuMgr::Push(CGameMenu *pMenu, int nItem)
+bool CGameMenuMgr::Push(CGameMenu *pMenu, int nItem, bool saveSlotHoverFocus)
 {
     UpdateNetworkMenus();
     if (!CanOpenGameMenu(pMenu))
@@ -120,6 +120,7 @@ bool CGameMenuMgr::Push(CGameMenu *pMenu, int nItem)
     dassert(pMenu != NULL);
     if (nMenuPointer == 8)
         return false;
+    pMenu->m_bSaveSlotHoverFocus = saveSlotHoverFocus;
     pActiveMenu = pMenuStack[nMenuPointer] = pMenu;
     nMenuPointer++;
     if (nItem >= 0)
@@ -2342,7 +2343,8 @@ void CGameMenuItemZEditBitmap::Draw(void)
 
     if (!gGameMenuMgr.m_bScanning && bEnable && MOUSEACTIVECONDITIONAL(!gGameMenuMgr.MouseOutsideBounds(&gGameMenuMgr.m_mousepos, mx, my, mw, mh)))
     {
-        if (MOUSEWATCHPOINTCONDITIONAL(!gGameMenuMgr.MouseOutsideBounds(&gGameMenuMgr.m_prevmousepos, mx, my, mw, mh)))
+        if (pMenu->m_bSaveSlotHoverFocus
+            && MOUSEWATCHPOINTCONDITIONAL(!gGameMenuMgr.MouseOutsideBounds(&gGameMenuMgr.m_prevmousepos, mx, my, mw, mh)))
         {
             pMenu->SetFocusItem(this);
         }

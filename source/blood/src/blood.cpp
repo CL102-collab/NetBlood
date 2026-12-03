@@ -914,7 +914,8 @@ static void DoQuickSave(void)
             QuickSaveGame();
             return;
         }
-        gGameMenuMgr.Push(&menuSaveGame,-1);
+        // Gameplay mouse movement can continue as the slot picker opens.
+        gGameMenuMgr.Push(&menuSaveGame, -1, false /* saveSlotHoverFocus */);
     }
 }
 
