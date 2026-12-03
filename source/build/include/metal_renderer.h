@@ -8,11 +8,12 @@
 struct SDL_Window;
 
 #ifdef USE_METAL
-bool metalCreate(SDL_Window *window, int width, int height, int vsync, bool upscale = false);
+bool metalCreate(SDL_Window *window, int width, int height, int vsync, bool upscale = false,
+                 int presentationWidth = 0, int presentationHeight = 0);
 void metalDestroy();
 bool metalActive();
 bool metalSupported();
-bool metalResize(int width, int height, bool upscale = false);
+bool metalResize(int width, int height, bool upscale = false, int presentationWidth = 0, int presentationHeight = 0);
 void metalSetVsync(int vsync);
 bool metalPresent();
 void metalFinish();

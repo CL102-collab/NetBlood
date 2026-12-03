@@ -3,6 +3,7 @@
 #include "vulkan_renderer.h"
 
 #ifdef USE_VULKAN
+#include "video_present.h"
 #include <SDL.h>
 #include <SDL_vulkan.h>
 #define VK_NO_PROTOTYPES
@@ -221,6 +222,7 @@ struct Backend
     VkFormat depthFormat = VK_FORMAT_UNDEFINED;
     VkExtent2D swapExtent = {}, renderExtent = {};
     VkExtent2D requestedRenderExtent = {}; // Zero keeps scene attachments at the swapchain extent.
+    int presentationWidth = 0, presentationHeight = 0; // Zero stretches the scene to fill the output.
     std::vector<VkImage> swapImages;
     std::vector<bool> swapInitialized;
     std::vector<VkSemaphore> presentationSemaphores;
@@ -2088,10 +2090,13 @@ bool initialize(SDL_Window *window, int width, int height, int vsync)
 }
 } // namespace
 
-bool vulkanCreate(SDL_Window *window, int width, int height, int vsync, int renderWidth, int renderHeight)
+bool vulkanCreate(SDL_Window *window, int width, int height, int vsync, int renderWidth, int renderHeight,
+                  int presentationWidth, int presentationHeight)
 {
     vulkanDestroy();
     g.requestedRenderExtent = { static_cast<uint32_t>(std::max(0, renderWidth)), static_cast<uint32_t>(std::max(0, renderHeight)) };
+    g.presentationWidth = presentationWidth;
+    g.presentationHeight = presentationHeight;
     if (initialize(window, width, height, vsync)) return true;
     vulkanDestroy();
     return false;
@@ -2242,7 +2247,7 @@ static bool resizeTargets(int width, int height, bool force)
     return createTargets(width, height);
 }
 
-bool vulkanResize(int width, int height, int renderWidth, int renderHeight)
+bool vulkanResize(int width, int height, int renderWidth, int renderHeight, int presentationWidth, int presentationHeight)
 {
     if (width <= 0 || height <= 0)
         return resizeTargets(width, height, false);
@@ -2250,6 +2255,8 @@ bool vulkanResize(int width, int height, int renderWidth, int renderHeight)
     VkExtent2D const requested = { static_cast<uint32_t>(std::max(0, renderWidth)), static_cast<uint32_t>(std::max(0, renderHeight)) };
     bool const renderSizeChanged = requested.width != g.requestedRenderExtent.width || requested.height != g.requestedRenderExtent.height;
     g.requestedRenderExtent = requested;
+    g.presentationWidth = presentationWidth;
+    g.presentationHeight = presentationHeight;
     return resizeTargets(width, height, renderSizeChanged);
 }
 
@@ -2564,7 +2571,20 @@ bool vulkanPresent()
     blit.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
     blit.dstSubresource = blit.srcSubresource;
     blit.srcOffsets[1] = { static_cast<int32_t>(g.renderExtent.width), static_cast<int32_t>(g.renderExtent.height), 1 };
-    blit.dstOffsets[1] = { static_cast<int32_t>(g.swapExtent.width), static_cast<int32_t>(g.swapExtent.height), 1 };
+    int const outputWidth = static_cast<int>(g.swapExtent.width), outputHeight = static_cast<int>(g.swapExtent.height);
+    PresentationRect const destination = videoGetPresentationRect(outputWidth, outputHeight, g.presentationWidth, g.presentationHeight);
+    if (destination.width != outputWidth || destination.height != outputHeight)
+    {
+        VkClearColorValue const black = { { 0.f, 0.f, 0.f, 1.f } };
+        VkImageSubresourceRange const colorRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        vkCmdClearColorImage(currentSlot().command, g.swapImages[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &colorRange);
+        // The blit overwrites part of the clear, so complete the clear writes first.
+        imageBarrier(g.swapImages[index], VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                     VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    }
+    blit.dstOffsets[0] = { destination.x, destination.y, 0 };
+    blit.dstOffsets[1] = { destination.x + destination.width, destination.y + destination.height, 1 };
     vkCmdBlitImage(currentSlot().command, g.color.handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g.swapImages[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                    1, &blit, VK_FILTER_NEAREST);
     imageBarrier(g.swapImages[index], VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,

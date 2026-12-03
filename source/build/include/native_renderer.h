@@ -69,12 +69,15 @@ static_assert(sizeof(NativeUniforms) == 576, "Native uniform shader ABI");
 
 #if defined(USE_VULKAN) || defined(USE_METAL)
 // A zero render size uses the backend's default target size for the video mode.
-bool nativeCreate(int renderer, SDL_Window *window, int width, int height, int vsync, int renderWidth, int renderHeight);
+// A nonzero presentation size gives the aspect ratio to fit into the output.
+bool nativeCreate(int renderer, SDL_Window *window, int width, int height, int vsync, int renderWidth, int renderHeight,
+                  int presentationWidth = 0, int presentationHeight = 0);
 void nativeDestroy();
 bool nativeActive();
 int nativeRendererMode();
 bool nativeSupported(int renderer);
-bool nativeResize(int width, int height, int renderWidth, int renderHeight);
+bool nativeResize(int width, int height, int renderWidth, int renderHeight,
+                  int presentationWidth = 0, int presentationHeight = 0);
 void nativeSetVsync(int vsync);
 bool nativePresent();
 void nativeFinish();

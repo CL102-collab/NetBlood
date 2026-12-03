@@ -10,6 +10,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 #include "glad/glad.h" // Frontend state enumerants only; never call OpenGL.
 #include "metal_shaders.h"
+#include "video_present.h"
 
 #include <algorithm>
 #include <array>
@@ -125,6 +126,7 @@ struct Backend
     std::map<uint32_t, Texture> textures;
     std::string name;
     int width = 0, height = 0, vsync = 1;
+    int presentationWidth = 0, presentationHeight = 0;
     bool ready = false, failed = false, initialized = false, suspended = false;
     bool upscale = false;
 };
@@ -699,7 +701,8 @@ bool metalSupported()
     return supported;
 }
 
-bool metalCreate(SDL_Window *window, int width, int height, int vsync, bool upscale)
+bool metalCreate(SDL_Window *window, int width, int height, int vsync, bool upscale,
+                 int presentationWidth, int presentationHeight)
 {
     @autoreleasepool
     {
@@ -708,6 +711,8 @@ bool metalCreate(SDL_Window *window, int width, int height, int vsync, bool upsc
         g.window = window;
         g.vsync = vsync;
         g.upscale = upscale;
+        g.presentationWidth = presentationWidth;
+        g.presentationHeight = presentationHeight;
         g.device = MTLCreateSystemDefaultDevice();
         if (!g.device) return fail("This Mac does not provide a Metal-capable graphics device");
         g.name = g.device.name.UTF8String;
@@ -785,12 +790,14 @@ void metalDestroy()
 
 bool metalActive() { return g.ready && g.device != nil; }
 
-bool metalResize(int width, int height, bool upscale)
+bool metalResize(int width, int height, bool upscale, int presentationWidth, int presentationHeight)
 {
     @autoreleasepool
     {
         if (!metalActive() || g.failed) return false;
         g.upscale = upscale;
+        g.presentationWidth = presentationWidth;
+        g.presentationHeight = presentationHeight;
         if (width <= 0 || height <= 0) { g.suspended = true; return true; }
         if (!g.suspended && width == g.width && height == g.height) return true;
         // Commands retain old targets until completion. Resize requires neither
@@ -837,9 +844,14 @@ bool metalPresent()
         // Occluded/minimized windows can temporarily have no drawable.
         if (!drawable) return submit();
         if (!beginCommands()) return false;
+        width = int(drawable.texture.width);
+        height = int(drawable.texture.height);
+        PresentationRect const destination = videoGetPresentationRect(width, height, g.presentationWidth, g.presentationHeight);
+        bool const hasBars = destination.width != width || destination.height != height;
         MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture = drawable.texture;
-        pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+        pass.colorAttachments[0].loadAction = hasBars ? MTLLoadActionClear : MTLLoadActionDontCare;
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
         id<MTLRenderCommandEncoder> encoder = [g.command renderCommandEncoderWithDescriptor:pass];
         if (!encoder) return fail("Cannot create the drawable presentation encoder");
@@ -848,7 +860,11 @@ bool metalPresent()
         [encoder setFragmentTexture:g.color atIndex:0];
         // Keep integer render scaling sharp and retain linear filtering for HiDPI at full scene resolution.
         [encoder setFragmentSamplerState:g.upscale ? g.nearestSampler : g.linearPresentSampler atIndex:0];
-        [encoder setViewport:MTLViewport{0, 0, double(drawable.texture.width), double(drawable.texture.height), 0, 1}];
+        [encoder setViewport:MTLViewport{double(destination.x), double(destination.y),
+            double(destination.width), double(destination.height), 0, 1}];
+        if (hasBars)
+            [encoder setScissorRect:MTLScissorRect{NSUInteger(destination.x), NSUInteger(destination.y),
+                NSUInteger(destination.width), NSUInteger(destination.height)}];
         [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [encoder endEncoding];
         return submit(drawable);

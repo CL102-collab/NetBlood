@@ -15,6 +15,7 @@
 #include "sdl_inc.h"
 #include "softsurface.h"
 #include "native_renderer.h"
+#include "video_present.h"
 #include <vector>
 
 #if SDL_MAJOR_VERSION >= 2
@@ -1408,7 +1409,9 @@ void mouseMoveToCenter(void)
     if (sdl_window)
     {
         g_mouseAbs = { xres >> 1, yres >> 1 };
-        SDL_WarpMouseInWindow(sdl_window, g_mouseAbs.x, g_mouseAbs.y);
+        vec2_t windowSize;
+        SDL_GetWindowSize(sdl_window, &windowSize.x, &windowSize.y);
+        SDL_WarpMouseInWindow(sdl_window, windowSize.x / 2, windowSize.y / 2);
     }
 #endif
 }
@@ -1446,72 +1449,79 @@ static int sortmodes(const void *a_, const void *b_)
 static char modeschecked=0;
 
 #if SDL_MAJOR_VERSION >= 2
+static int sdlDisplayIndex(int requested, int fallback = 0)
+{
+    return requested >= 0 && requested < SDL_GetNumVideoDisplays() ? requested : fallback;
+}
+
 void videoGetModes(int display)
 {
     char *dummy = NULL;
-    int32_t i, maxx = 0, maxy = 0;
-    SDL_DisplayMode dispmode;
-
-    if (display < 0 || display >= g_numdisplays)
-        display = r_displayindex < SDL_GetNumVideoDisplays() ? r_displayindex : 0;
 
     if (modeschecked || novideo)
         return;
-    else
+
+    display = sdlDisplayIndex(display, sdlDisplayIndex(r_displayindex));
+    if (auto const displayName = videoGetDisplayName(display))
     {
-        auto name = Xstrdup(videoGetDisplayName(display)), shortened = Bstrtoken(name, "(", &dummy, 1);
-        if (!shortened) shortened = name;
-        VLOG_F(LOG_GFX, "Detecting video modes for display %d (%s)...", display, shortened);
+        auto name = Xstrdup(displayName), shortened = Bstrtoken(name, "(", &dummy, 1);
+        VLOG_F(LOG_GFX, "Detecting video modes for display %d (%s)...", display, shortened ? shortened : name);
         DO_FREE_AND_NULL(name);
     }
 
     validmodecnt = 0;
 
-    // do fullscreen modes first
-    for (i = 0; i < SDL_GetNumDisplayModes(display); i++)
+    auto addMode = [](vec2_t size, int depth, int fs)
     {
-        SDL_GetDisplayMode(display, i, &dispmode);
+        if (validmodecnt == MAXVALIDMODES)
+            return;
 
-        if (!SDL_CHECKMODE(dispmode.w, dispmode.h) ||
-            (maxrefreshfreq && (dispmode.refresh_rate > maxrefreshfreq)))
-            continue;
+        for (int i = 0; i < validmodecnt; ++i)
+            if (validmode[i].xdim == size.x && validmode[i].ydim == size.y && validmode[i].bpp == depth && validmode[i].fs == fs)
+                return;
 
-        // HACK: 8-bit == Software, 32-bit == OpenGL
-        SDL_ADDMODE(dispmode.w, dispmode.h, 8, 1);
+        auto &mode = validmode[validmodecnt++];
+        mode.xdim = size.x;
+        mode.ydim = size.y;
+        mode.bpp = depth;
+        mode.fs = fs;
+    };
+
+    auto addResolution = [&](vec2_t size, int fs)
+    {
+        if (!SDL_CHECKMODE(size.x, size.y))
+            return;
+
+        addMode(size, 8, fs);
 #ifdef USE_OPENGL
         if (!nogl || nativeSupported(REND_VULKAN) || nativeSupported(REND_METAL))
-            SDL_ADDMODE(dispmode.w, dispmode.h, 32, 1);
+            addMode(size, 32, fs);
 #endif
-        if ((dispmode.w > maxx) || (dispmode.h > maxy))
-        {
-            maxx = dispmode.w;
-            maxy = dispmode.h;
-        }
+    };
+
+    // Fullscreen resolutions describe the render surface and don't need a matching display mode.
+    SDL_DisplayMode desktopmode;
+    if (SDL_GetDesktopDisplayMode(display, &desktopmode) == 0)
+        addResolution({ desktopmode.w, desktopmode.h }, 1);
+
+    SDL_DisplayMode largestmode = {};
+    SDL_GetDisplayMode(display, 0, &largestmode);
+    for (auto const &size : g_defaultVideoModes)
+    {
+        addResolution(size, 1);
+        if (size.x <= largestmode.w && size.y <= largestmode.h)
+            addResolution(size, 0);
     }
 
-    SDL_CHECKFSMODES(maxx, maxy);
-
-    // add windowed modes next
-    // SDL sorts display modes largest to smallest, so we can just compare with mode 0
-    // to make sure we aren't adding modes that are larger than the actual screen res
-    SDL_GetDisplayMode(display, 0, &dispmode);
-
-    for (i = 0; g_defaultVideoModes[i].x; i++)
+    for (int i = 0, count = SDL_GetNumDisplayModes(display); i < count; ++i)
     {
-        auto const &mode = g_defaultVideoModes[i];
-
-        if (mode.x > dispmode.w || mode.y > dispmode.h || !SDL_CHECKMODE(mode.x, mode.y))
-            continue;
-
-        // 8-bit == Software, 32-bit == OpenGL
-        SDL_ADDMODE(mode.x, mode.y, 8, 0);
-
-#ifdef USE_OPENGL
-        if (nogl && !nativeSupported(REND_VULKAN) && !nativeSupported(REND_METAL))
-            continue;
-
-        SDL_ADDMODE(mode.x, mode.y, 32, 0);
-#endif
+        SDL_DisplayMode mode;
+        if (SDL_GetDisplayMode(display, i, &mode) == 0)
+        {
+            addResolution({ mode.w, mode.h }, 1);
+            if (!maxrefreshfreq || mode.refresh_rate <= maxrefreshfreq)
+                addResolution({ mode.w, mode.h }, 0);
+        }
     }
 
     qsort((void *)validmode, validmodecnt, sizeof(struct validmode_t), &sortmodes);
@@ -1535,7 +1545,7 @@ int32_t videoCheckMode(int32_t *x, int32_t *y, int32_t c, int32_t fs, int32_t fo
 #endif
        ) return -1;
 
-    // fix up the passed resolution values to be multiples of 8
+    // fix up the passed resolution values to be even
     // and at least 320x200 or at most MAXXDIMxMAXYDIM
     *x = clamp(*x & ~1, 320, MAXXDIM);
     *y = clamp(*y & ~1, 200, MAXYDIM);
@@ -1563,10 +1573,15 @@ int32_t videoCheckMode(int32_t *x, int32_t *y, int32_t c, int32_t fs, int32_t fo
         }
     }
 
-#ifdef ANY_WINDOWED_SIZE
-    if (!forced && (fs&1) == 0 && (nearest < 0 || (validmode[nearest].xdim!=*x || validmode[nearest].ydim!=*y)))
-        return 0x7fffffffl;
+#if SDL_MAJOR_VERSION >= 2
+    bool const allowCustom = !forced && ((fs & 1) == 0 || nearest >= 0);
+#elif defined(ANY_WINDOWED_SIZE)
+    bool const allowCustom = !forced && (fs & 1) == 0;
+#else
+    bool const allowCustom = false;
 #endif
+    if (allowCustom && (nearest < 0 || validmode[nearest].xdim != *x || validmode[nearest].ydim != *y))
+        return 0x7fffffffl;
 
     if (nearest < 0)
         return -1;
@@ -1655,8 +1670,10 @@ void engineBeginImGuiFrame(void)
 #endif
     ImGui_ImplSDL2_NewFrame();
     // Keep ImGui coordinates in window units and clip to the scene target in pixels.
-    if ((nativeActive() || (bpp > 8 && upscalefactor > 1)) && g_ImGui_IO->DisplaySize.x > 0.f && g_ImGui_IO->DisplaySize.y > 0.f)
+#ifdef USE_OPENGL
+    if ((nativeActive() || buildgl_hasRenderTarget()) && g_ImGui_IO->DisplaySize.x > 0.f && g_ImGui_IO->DisplaySize.y > 0.f)
         g_ImGui_IO->DisplayFramebufferScale = ImVec2(xdim / g_ImGui_IO->DisplaySize.x, ydim / g_ImGui_IO->DisplaySize.y);
+#endif
     ImGui::NewFrame();
     g_ImGuiFrameActive = true;
 #endif
@@ -1815,10 +1832,10 @@ int32_t setvideomode_sdlcommon(int32_t *x, int32_t *y, int32_t c, int32_t fs, in
 }
 
 #if defined(USE_VULKAN) || defined(USE_METAL)
-static vec2_t nativeScaledSize(int width, int height, int requestedScale)
+static vec2_t nativeScaledSize(int width, int height, int requestedScale, bool fullscreen)
 {
     int const scale = videoClampUpscaleFactor(requestedScale, height);
-    return scale > 1 ? vec2_t{ width / scale, height / scale } : vec2_t{};
+    return fullscreen || scale > 1 ? vec2_t{ width / scale, height / scale } : vec2_t{};
 }
 #endif
 
@@ -1866,7 +1883,7 @@ int setvideomode_sdlcommonpost(int32_t x, int32_t y, int32_t c, int32_t fs, int3
 
 #if SDL_MAJOR_VERSION >= 2
     int const displayindex = SDL_GetWindowDisplayIndex(sdl_window);
-    int const newdisplayindex = r_displayindex < SDL_GetNumVideoDisplays() ? r_displayindex : displayindex;
+    int const newdisplayindex = sdlDisplayIndex(r_displayindex, max(0, displayindex));
 
     SDL_DisplayMode desktopmode;
     if (SDL_GetDesktopDisplayMode(newdisplayindex, &desktopmode))
@@ -1888,27 +1905,6 @@ int setvideomode_sdlcommonpost(int32_t x, int32_t y, int32_t c, int32_t fs, int3
     int const matchedResolution = (desktopmode.w == x && desktopmode.h == y);
     int const borderless = (r_borderless == 1 || (r_borderless == 2 && matchedResolution)) ? SDL_WINDOW_BORDERLESS : 0;
 
-    if (fs)
-    {
-        SDL_DisplayMode dispmode = { 0, x, y, maxrefreshfreq, nullptr }, newmode;
-
-        if (SDL_GetClosestDisplayMode(newdisplayindex, &dispmode, &newmode) == nullptr)
-        {
-            LOG_F(ERROR, "Unable to find a fullscreen video mode suitable for or similar to %dx%d at %dHz: %s.", x, y, maxrefreshfreq, SDL_GetError());
-            return -1;
-        }
-        else
-        {
-            if (SDL_SetWindowDisplayMode(sdl_window, &newmode))
-            {
-                LOG_F(ERROR, "Unable to set video mode: %s.", SDL_GetError());
-                return -1;
-            }
-            else
-                refreshfreq = newmode.refresh_rate;
-        }
-    }
-
     static double lastrefreshfreq;
 
     if (refreshfreq != lastrefreshfreq)
@@ -1917,30 +1913,36 @@ int setvideomode_sdlcommonpost(int32_t x, int32_t y, int32_t c, int32_t fs, int3
         lastrefreshfreq = refreshfreq;
     }
 
-    SDL_SetWindowSize(sdl_window, x, y);
-
-    if (fs)
-    {
-        if (SDL_SetWindowFullscreen(sdl_window, SDL_WINDOW_FULLSCREEN))
-        {
-            LOG_F(ERROR, "Unable to set window fullscreen: %s.", SDL_GetError());
-            return -1;
-        }
-        else SDL_SetWindowPosition(sdl_window, (int)SDL_WINDOWPOS_UNDEFINED_DISPLAY(newdisplayindex), (int)SDL_WINDOWPOS_UNDEFINED_DISPLAY(newdisplayindex));
-    }
-    else
+    if ((!fs || displayindex != newdisplayindex) && (SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_FULLSCREEN))
     {
         if (SDL_SetWindowFullscreen(sdl_window, 0))
         {
-            LOG_F(ERROR, "Unable to set windowed mode: %s.", SDL_GetError());
+            LOG_F(ERROR, "Unable to leave fullscreen: %s.", SDL_GetError());
             return -1;
         }
-        else
+    }
+
+    int const centered = (int)SDL_WINDOWPOS_CENTERED_DISPLAY(newdisplayindex);
+    if (fs)
+    {
+        if (!(SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_FULLSCREEN))
         {
-            SDL_SetWindowBordered(sdl_window, borderless ? SDL_FALSE : SDL_TRUE);
-            SDL_SetWindowPosition(sdl_window, g_windowPosValid ? g_windowPos.x : (int)SDL_WINDOWPOS_CENTERED_DISPLAY(newdisplayindex),
-                                              g_windowPosValid ? g_windowPos.y : (int)SDL_WINDOWPOS_CENTERED_DISPLAY(newdisplayindex));
+            // Some window systems leave the existing window geometry in place until the fullscreen request is handled.
+            SDL_SetWindowSize(sdl_window, desktopmode.w, desktopmode.h);
+            SDL_SetWindowPosition(sdl_window, centered, centered);
         }
+
+        if (SDL_SetWindowFullscreen(sdl_window, SDL_WINDOW_FULLSCREEN_DESKTOP))
+        {
+            LOG_F(ERROR, "Unable to enter desktop fullscreen: %s.", SDL_GetError());
+            return -1;
+        }
+    }
+    else
+    {
+        SDL_SetWindowBordered(sdl_window, borderless ? SDL_FALSE : SDL_TRUE);
+        SDL_SetWindowSize(sdl_window, x, y);
+        SDL_SetWindowPosition(sdl_window, g_windowPosValid ? g_windowPos.x : centered, g_windowPosValid ? g_windowPos.y : centered);
     }
 
     SDL_FlushEvent(SDL_WINDOWEVENT);
@@ -1949,8 +1951,10 @@ int setvideomode_sdlcommonpost(int32_t x, int32_t y, int32_t c, int32_t fs, int3
 #if defined(USE_VULKAN) || defined(USE_METAL)
     if (nativeActive())
     {
-        vec2_t const renderSize = nativeScaledSize(x, y, requestedScale);
-        if (!nativeResize(x, y, renderSize.x, renderSize.y))
+        vec2_t windowSize;
+        SDL_GetWindowSize(sdl_window, &windowSize.x, &windowSize.y);
+        vec2_t const renderSize = nativeScaledSize(x, y, requestedScale, fs != 0);
+        if (!nativeResize(windowSize.x, windowSize.y, renderSize.x, renderSize.y, fs ? x : 0, fs ? y : 0))
         {
             LOG_F(ERROR, "Unable to resize the native render targets: %s", SDL_GetError());
             destroy_window_resources();
@@ -1995,13 +1999,22 @@ int32_t videoSetMode(int32_t x, int32_t y, int32_t c, int32_t fs, int32_t reques
     if (sdl_window)
         return setvideomode_sdlcommonpost(x, y, c, fs, regrab, requestedScale);
 
-    int const display = r_displayindex < SDL_GetNumVideoDisplays() ? r_displayindex : 0;
+    int const display = sdlDisplayIndex(r_displayindex);
 
-    SDL_DisplayMode desktopmode;
-    SDL_GetDesktopDisplayMode(display, &desktopmode);
+    SDL_DisplayMode desktopmode = {};
+    if (SDL_GetDesktopDisplayMode(display, &desktopmode) && fs)
+    {
+        LOG_F(ERROR, "Unable to query desktop display mode: %s.", SDL_GetError());
+        return -1;
+    }
 
     int const matchedResolution = (desktopmode.w == x && desktopmode.h == y);
     int const borderless = (r_borderless == 1 || (r_borderless == 2 && matchedResolution)) ? SDL_WINDOW_BORDERLESS : 0;
+    Uint32 const windowFlags = SDL_WINDOW_RESIZABLE | (fs ? SDL_WINDOW_FULLSCREEN_DESKTOP : borderless);
+    vec2_t const windowSize = fs ? vec2_t{ desktopmode.w, desktopmode.h } : vec2_t{ x, y };
+    int const centered = (int)SDL_WINDOWPOS_CENTERED_DISPLAY(display);
+    bool const useSavedPosition = !fs && g_windowPosValid;
+    vec2_t const windowPosition = useSavedPosition ? g_windowPos : vec2_t{ centered, centered };
 
 #if defined(USE_VULKAN) || defined(USE_METAL)
     if (c > 8 && videoIsNativeRenderer(glrendmode))
@@ -2016,11 +2029,10 @@ int32_t videoSetMode(int32_t x, int32_t y, int32_t c, int32_t fs, int32_t reques
         if (glrendmode == REND_VULKAN)
             apiFlags = SDL_WINDOW_VULKAN;
 #endif
-        sdl_window = SDL_CreateWindow("", g_windowPosValid ? g_windowPos.x : (int)SDL_WINDOWPOS_CENTERED_DISPLAY(display),
-            g_windowPosValid ? g_windowPos.y : (int)SDL_WINDOWPOS_CENTERED_DISPLAY(display), x, y,
-            apiFlags | SDL_WINDOW_RESIZABLE | borderless);
-        vec2_t const renderSize = nativeScaledSize(x, y, requestedScale);
-        if (!sdl_window || !nativeCreate(glrendmode, sdl_window, x, y, vsync_renderlayer, renderSize.x, renderSize.y))
+        sdl_window = SDL_CreateWindow("", windowPosition.x, windowPosition.y, windowSize.x, windowSize.y, apiFlags | windowFlags);
+        vec2_t const renderSize = nativeScaledSize(x, y, requestedScale, fs != 0);
+        if (!sdl_window || !nativeCreate(glrendmode, sdl_window, windowSize.x, windowSize.y, vsync_renderlayer,
+                                         renderSize.x, renderSize.y, fs ? x : 0, fs ? y : 0))
         {
             LOG_F(ERROR, "Unable to initialize the native %s renderer: %s", apiName, SDL_GetError());
             destroy_window_resources();
@@ -2075,9 +2087,8 @@ int32_t videoSetMode(int32_t x, int32_t y, int32_t c, int32_t fs, int32_t reques
             so we have to create a new surface in a different format first
             to force the surface we WANT to be recreated instead of reused. */
 
-        sdl_window = SDL_CreateWindow("", g_windowPosValid ? g_windowPos.x : (int)SDL_WINDOWPOS_CENTERED_DISPLAY(display),
-                                          g_windowPosValid ? g_windowPos.y : (int)SDL_WINDOWPOS_CENTERED_DISPLAY(display), x, y,
-                                        SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | borderless);
+        sdl_window = SDL_CreateWindow("", windowPosition.x, windowPosition.y, windowSize.x, windowSize.y,
+                                      SDL_WINDOW_OPENGL | windowFlags);
 
         if (sdl_window)
             sdl_context = SDL_GL_CreateContext(sdl_window);
@@ -2115,9 +2126,7 @@ int32_t videoSetMode(int32_t x, int32_t y, int32_t c, int32_t fs, int32_t reques
 #endif  // defined USE_OPENGL
     {
         // init
-        sdl_window = SDL_CreateWindow("", g_windowPosValid ? g_windowPos.x : (int)SDL_WINDOWPOS_CENTERED_DISPLAY(display),
-                                          g_windowPosValid ? g_windowPos.y : (int)SDL_WINDOWPOS_CENTERED_DISPLAY(display), x, y,
-                                      SDL_WINDOW_RESIZABLE | borderless);
+        sdl_window = SDL_CreateWindow("", windowPosition.x, windowPosition.y, windowSize.x, windowSize.y, windowFlags);
         if (!sdl_window)
             SDL2_VIDEO_ERR("SDL_CreateWindow");
 
@@ -2372,6 +2381,9 @@ void videoShowFrame(int32_t w)
 #ifdef USE_OPENGL
     if (!nogl)
     {
+#if SDL_MAJOR_VERSION >= 2
+        vec2_t const desktopDrawable = fullscreen ? buildgl_getDesktopDrawableSize() : vec2_t{};
+#endif
         if (bpp > 8)
         {
             if (palfadedelta)
@@ -2384,6 +2396,15 @@ void videoShowFrame(int32_t w)
         }
         else
         {
+#if SDL_MAJOR_VERSION >= 2
+            if (desktopDrawable.x > 0 && desktopDrawable.y > 0)
+            {
+                PresentationRect const rect = videoGetPresentationRect(desktopDrawable.x, desktopDrawable.y, xres, yres);
+                if (rect.width != desktopDrawable.x || rect.height != desktopDrawable.y)
+                    buildgl_clearPresentation();
+                glViewport(rect.x, desktopDrawable.y - rect.y - rect.height, rect.width, rect.height);
+            }
+#endif
             glsurface_blitBuffer();
         }
 #if SDL_MAJOR_VERSION >= 2
@@ -2394,13 +2415,17 @@ void videoShowFrame(int32_t w)
             g_ImGuiFrameActive = false;
         }
 #endif
-        if (bpp > 8 && upscalefactor > 1)
+        if (buildgl_hasRenderTarget())
         {
-            vec2_t drawableSize = { xres, yres };
 #if SDL_MAJOR_VERSION >= 2
-            SDL_GL_GetDrawableSize(sdl_window, &drawableSize.x, &drawableSize.y);
+            vec2_t drawableSize = desktopDrawable;
+            bool const preserveAspect = drawableSize.x > 0 && drawableSize.y > 0;
+            if (!preserveAspect)
+                SDL_GL_GetDrawableSize(sdl_window, &drawableSize.x, &drawableSize.y);
+            buildgl_presentRenderTarget(drawableSize, preserveAspect);
+#else
+            buildgl_presentRenderTarget({ xres, yres });
 #endif
-            buildgl_presentRenderTarget(drawableSize);
         }
         if ((r_glfinish == 1 && r_finishbeforeswap == 1) || vsync_renderlayer == 2)
         {
@@ -2501,17 +2526,46 @@ void videoShowFrame(int32_t w)
         while (lockcount) videoEndDrawing();
     }
 
-    if (SDL_MUSTLOCK(sdl_surface)) SDL_LockSurface(sdl_surface);
-    softsurface_blitBuffer((uint32_t*) sdl_surface->pixels, sdl_surface->format->BitsPerPixel);
-    if (SDL_MUSTLOCK(sdl_surface)) SDL_UnlockSurface(sdl_surface);
 #if SDL_MAJOR_VERSION >= 2
-    if (SDL_UpdateWindowSurface(sdl_window))
+    // Resizing or switching fullscreen modes can invalidate the window surface.
+    sdl_surface = SDL_GetWindowSurface(sdl_window);
+#endif
+    if (!sdl_surface)
+        return;
+
+    SDL_PixelFormat const* const format = sdl_surface->format;
+    vec2_t const outputSize = { sdl_surface->w, sdl_surface->h };
+#if SDL_MAJOR_VERSION >= 2
+    PresentationRect const rect = fullscreen ? videoGetPresentationRect(outputSize.x, outputSize.y, xres, yres)
+                                             : PresentationRect{ 0, 0, outputSize.x, outputSize.y };
+    softsurface_setPalette(curpalettefaded, format->Rmask, format->Gmask, format->Bmask);
+
+    if (rect.width < outputSize.x)
     {
-        // If a fullscreen X11 window is minimized then this may be required.
-        // FIXME: What to do if this fails...
-        sdl_surface = SDL_GetWindowSurface(sdl_window);
-        SDL_UpdateWindowSurface(sdl_window);
+        SDL_Rect const bars[] = { { 0, 0, rect.x, outputSize.y },
+                                  { rect.x + rect.width, 0, outputSize.x - rect.x - rect.width, outputSize.y } };
+        SDL_FillRects(sdl_surface, bars, ARRAY_SIZE(bars), SDL_MapRGB(format, 0, 0, 0));
     }
+    else if (rect.height < outputSize.y)
+    {
+        SDL_Rect const bars[] = { { 0, 0, outputSize.x, rect.y },
+                                  { 0, rect.y + rect.height, outputSize.x, outputSize.y - rect.y - rect.height } };
+        SDL_FillRects(sdl_surface, bars, ARRAY_SIZE(bars), SDL_MapRGB(format, 0, 0, 0));
+    }
+#else
+    PresentationRect const rect = { 0, 0, outputSize.x, outputSize.y };
+#endif
+
+    bool const mustLock = SDL_MUSTLOCK(sdl_surface);
+    if (mustLock && SDL_LockSurface(sdl_surface))
+        return;
+    uint8_t* const dest = (uint8_t*) sdl_surface->pixels + rect.y * sdl_surface->pitch + rect.x * format->BytesPerPixel;
+    softsurface_blitBuffer(dest, format->BytesPerPixel, sdl_surface->pitch, { rect.width, rect.height });
+    if (mustLock)
+        SDL_UnlockSurface(sdl_surface);
+
+#if SDL_MAJOR_VERSION >= 2
+    SDL_UpdateWindowSurface(sdl_window);
 #else
     SDL_Flip(sdl_surface);
 #endif
@@ -2531,16 +2585,18 @@ int32_t videoUpdatePalette(int32_t start, int32_t num)
 
 #ifdef USE_OPENGL
     if (!nogl)
-        glsurface_setPalette(curpalettefaded);
-    else
-#endif
     {
-        if (sdl_surface)
-            softsurface_setPalette(curpalettefaded,
-                                   sdl_surface->format->Rmask,
-                                   sdl_surface->format->Gmask,
-                                   sdl_surface->format->Bmask);
+        glsurface_setPalette(curpalettefaded);
+        return 0;
     }
+#endif
+#if SDL_MAJOR_VERSION < 2
+    if (sdl_surface)
+        softsurface_setPalette(curpalettefaded,
+                               sdl_surface->format->Rmask,
+                               sdl_surface->format->Gmask,
+                               sdl_surface->format->Bmask);
+#endif
 
     return 0;
 }
@@ -2650,6 +2706,21 @@ void handleevents_updatemousestate(uint8_t state)
     g_mouseClickState = state == SDL_RELEASED ? MOUSE_RELEASED : MOUSE_PRESSED;
 }
 
+#if SDL_MAJOR_VERSION >= 2
+static vec2_t sdlMouseToRenderPosition(vec2_t mouse)
+{
+    if (fullscreen && sdl_window)
+    {
+        vec2_t windowSize;
+        SDL_GetWindowSize(sdl_window, &windowSize.x, &windowSize.y);
+        auto const rect = videoGetPresentationRect(windowSize.x, windowSize.y, xres, yres);
+        if (rect.width && rect.height)
+            return { scale(mouse.x - rect.x, xres, rect.width), scale(mouse.y - rect.y, yres, rect.height) };
+    }
+    return mouse;
+}
+#endif
+
 
 //
 // handleevents() -- process the SDL message queue
@@ -2663,8 +2734,10 @@ int32_t handleevents_sdlcommon(SDL_Event *ev)
 #if !defined EDUKE32_IOS
         case SDL_MOUSEMOTION:
 #ifndef GEKKO
-            g_mouseAbs.x = ev->motion.x;
-            g_mouseAbs.y = ev->motion.y;
+            g_mouseAbs = { ev->motion.x, ev->motion.y };
+#if SDL_MAJOR_VERSION >= 2
+            g_mouseAbs = sdlMouseToRenderPosition(g_mouseAbs);
+#endif
             fallthrough__;
 #endif
         case SDL_JOYBALLMOTION:
@@ -2743,8 +2816,14 @@ int32_t handleevents_sdlcommon(SDL_Event *ev)
         case SDL_FINGERDOWN:
             g_mouseClickState = MOUSE_PRESSED;
         case SDL_FINGERMOTION:
-            g_mouseAbs.x = Blrintf(ev->tfinger.x * xdim);
-            g_mouseAbs.y = Blrintf(ev->tfinger.y * ydim);
+            if (fullscreen && sdl_window)
+            {
+                vec2_t windowSize;
+                SDL_GetWindowSize(sdl_window, &windowSize.x, &windowSize.y);
+                g_mouseAbs = sdlMouseToRenderPosition({ Blrintf(ev->tfinger.x * windowSize.x), Blrintf(ev->tfinger.y * windowSize.y) });
+            }
+            else
+                g_mouseAbs = { Blrintf(ev->tfinger.x * xdim), Blrintf(ev->tfinger.y * ydim) };
             break;
 # endif
 #endif
@@ -3092,6 +3171,19 @@ int32_t handleevents_pollsdl(void)
                     case SDL_WINDOWEVENT_RESIZED:
                         if (fullscreen) break;
                         sdl_resize = { ev.window.data1 & ~1, ev.window.data2 & ~1 };
+                        break;
+                    case SDL_WINDOWEVENT_SIZE_CHANGED:
+#ifdef USE_OPENGL
+                        if (fullscreen && bpp > 8 && !nativeActive() && !buildgl_hasRenderTarget())
+                        {
+                            vec2_t const drawableSize = buildgl_getDesktopDrawableSize();
+                            if (drawableSize.x > 0 && drawableSize.y > 0 && (drawableSize.x != xres || drawableSize.y != yres))
+                            {
+                                sdl_resize = { xres, yres };
+                                videoResetMode();
+                            }
+                        }
+#endif
                         break;
                     case SDL_WINDOWEVENT_ENTER:
                     case SDL_WINDOWEVENT_LEAVE:

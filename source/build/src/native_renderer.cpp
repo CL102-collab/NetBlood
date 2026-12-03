@@ -47,30 +47,36 @@ void nativeDestroy()
 #endif
 }
 
-bool nativeCreate(int renderer, SDL_Window *window, int width, int height, int vsync, int renderWidth, int renderHeight)
+bool nativeCreate(int renderer, SDL_Window *window, int width, int height, int vsync, int renderWidth, int renderHeight,
+                  int presentationWidth, int presentationHeight)
 {
     nativeDestroy();
     switch (renderer)
     {
 #ifdef USE_METAL
         case REND_METAL: return metalCreate(window, renderWidth ? renderWidth : width,
-                                           renderHeight ? renderHeight : height, vsync, renderWidth != 0);
+                                           renderHeight ? renderHeight : height, vsync,
+                                           renderWidth != 0 && renderWidth != presentationWidth,
+                                           presentationWidth, presentationHeight);
 #endif
 #ifdef USE_VULKAN
-        case REND_VULKAN: return vulkanCreate(window, width, height, vsync, renderWidth, renderHeight);
+        case REND_VULKAN: return vulkanCreate(window, width, height, vsync, renderWidth, renderHeight,
+                                             presentationWidth, presentationHeight);
 #endif
         default: SDL_SetError("The requested native renderer is unavailable in this build."); return false;
     }
 }
 
-bool nativeResize(int width, int height, int renderWidth, int renderHeight)
+bool nativeResize(int width, int height, int renderWidth, int renderHeight, int presentationWidth, int presentationHeight)
 {
 #ifdef USE_METAL
     if (metalActive()) return metalResize(renderWidth ? renderWidth : width,
-                                          renderHeight ? renderHeight : height, renderWidth != 0);
+                                          renderHeight ? renderHeight : height,
+                                          renderWidth != 0 && renderWidth != presentationWidth,
+                                          presentationWidth, presentationHeight);
 #endif
 #ifdef USE_VULKAN
-    if (vulkanActive()) return vulkanResize(width, height, renderWidth, renderHeight);
+    if (vulkanActive()) return vulkanResize(width, height, renderWidth, renderHeight, presentationWidth, presentationHeight);
 #endif
     return false;
 }

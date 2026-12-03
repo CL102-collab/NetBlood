@@ -30,6 +30,7 @@ static PFN_vkDeviceWaitIdle __real_vkDeviceWaitIdle = nullptr;
 static PFN_vkAcquireNextImageKHR __real_vkAcquireNextImageKHR = nullptr;
 static PFN_vkQueuePresentKHR __real_vkQueuePresentKHR = nullptr;
 static PFN_vkCmdBlitImage __real_vkCmdBlitImage = nullptr;
+static PFN_vkCmdClearColorImage __real_vkCmdClearColorImage = nullptr;
 
 namespace {
 std::atomic<unsigned> injectedFailure(0);
@@ -56,6 +57,9 @@ struct FenceAudit
 FenceAudit fenceAudit;
 VkImageBlit lastPresentBlit = {};
 VkFilter lastPresentFilter = VK_FILTER_LINEAR;
+VkImage lastPresentDestination = VK_NULL_HANDLE;
+VkImage lastClearedColorImage = VK_NULL_HANDLE;
+VkClearColorValue lastClearColor = {};
 
 bool injectSubmissionFailure(unsigned kind)
 {
@@ -238,7 +242,17 @@ extern "C" VKAPI_ATTR void VKAPI_CALL __wrap_vkCmdBlitImage(VkCommandBuffer comm
 {
     lastPresentBlit = regions[0];
     lastPresentFilter = filter;
+    lastPresentDestination = dst;
     __real_vkCmdBlitImage(command, src, srcLayout, dst, dstLayout, count, regions, filter);
+}
+
+extern "C" VKAPI_ATTR void VKAPI_CALL __wrap_vkCmdClearColorImage(VkCommandBuffer command, VkImage image, VkImageLayout layout,
+                                                                VkClearColorValue const *color, uint32_t count,
+                                                                VkImageSubresourceRange const *ranges)
+{
+    lastClearedColorImage = image;
+    lastClearColor = *color;
+    __real_vkCmdClearColorImage(command, image, layout, color, count, ranges);
 }
 
 // Used only by the test build's dispatcher; the executable never links Vulkan.
@@ -262,6 +276,7 @@ PFN_vkVoidFunction vulkanTestResolveProc(char const *name, PFN_vkVoidFunction ad
     WRAP_PROC(vkAcquireNextImageKHR)
     WRAP_PROC(vkQueuePresentKHR)
     WRAP_PROC(vkCmdBlitImage)
+    WRAP_PROC(vkCmdClearColorImage)
 #undef WRAP_PROC
     return address;
 }
@@ -1700,9 +1715,9 @@ void scaledPresentation(SDL_Window *window)
 #ifdef VULKAN_BACKEND_TEST_DISPATCH
     SDL_SetWindowSize(window, 96, 96);
     SDL_PumpEvents();
-    require(vulkanCreate(window, 96, 96, 0, 48, 48), "create a half-resolution Vulkan render target");
+    require(vulkanCreate(window, 96, 96, 0, 36, 48, 72, 96), "create a Vulkan render target with a presentation aspect ratio");
 
-    auto verifyFrame = [](int width, int height) {
+    auto verifyFrame = [](int width, int height, int offsetX, int offsetY) {
         VulkanDrawState const state = defaults(width, height);
         float const green[] = { 0.f, 1.f, 0.f, 1.f };
         vulkanClear(GL_COLOR_BUFFER_BIT, green, 1.f, 0, state);
@@ -1712,26 +1727,41 @@ void scaledPresentation(SDL_Window *window)
                 "readback ends at the internal render extent");
 
         lastPresentBlit = {};
+        lastPresentDestination = lastClearedColorImage = VK_NULL_HANDLE;
         require(vulkanPresent(), "present the scaled render target");
         require(lastPresentBlit.srcOffsets[1].x == width && lastPresentBlit.srcOffsets[1].y == height,
                 "presentation samples the entire internal render target");
-        require(lastPresentBlit.dstOffsets[1].x == 96 && lastPresentBlit.dstOffsets[1].y == 96,
-                "presentation covers the unchanged swapchain extent");
+        require(lastPresentBlit.dstOffsets[0].x == offsetX && lastPresentBlit.dstOffsets[0].y == offsetY &&
+                lastPresentBlit.dstOffsets[1].x == 96 - offsetX && lastPresentBlit.dstOffsets[1].y == 96 - offsetY,
+                "presentation is centered within the unchanged swapchain extent");
         require(lastPresentFilter == VK_FILTER_NEAREST, "presentation uses nearest-neighbor scaling");
+        if (offsetX || offsetY)
+            require(lastPresentDestination && lastClearedColorImage == lastPresentDestination &&
+                    lastClearColor.float32[0] == 0.f && lastClearColor.float32[1] == 0.f &&
+                    lastClearColor.float32[2] == 0.f && lastClearColor.float32[3] == 1.f,
+                    "presentation clears the bars to opaque black");
+        else
+            require(lastClearedColorImage != lastPresentDestination, "full-extent presentation skips clearing the output");
     };
 
-    verifyFrame(48, 48);
+    verifyFrame(36, 48, 12, 0);
     require(vulkanResize(96, 96, 32, 32), "change render resolution without resizing the output");
-    verifyFrame(32, 32);
+    verifyFrame(32, 32, 0, 0);
     vulkanSetVsync(1);
-    verifyFrame(32, 32);
+    verifyFrame(32, 32, 0, 0);
     submissionFailureObserved.store(false);
     injectedSubmissionFailure.store(3);
     require(vulkanPresent(), "recover an out-of-date swapchain while scaled");
     require(submissionFailureObserved.load(), "inject the out-of-date swapchain result");
-    verifyFrame(32, 32);
+    verifyFrame(32, 32, 0, 0);
+    require(vulkanResize(96, 96, 23, 32, 72, 96), "present using a portrait aspect ratio");
+    verifyFrame(23, 32, 12, 0);
+    require(vulkanResize(96, 96, 23, 32, 96, 72), "change the aspect ratio without resizing the targets");
+    verifyFrame(23, 32, 0, 12);
+    require(vulkanResize(96, 96, 23, 32, 96, 96), "present using the same aspect ratio as the output");
+    verifyFrame(23, 32, 0, 0);
     require(vulkanResize(96, 96), "restore a full-resolution render target");
-    verifyFrame(96, 96);
+    verifyFrame(96, 96, 0, 0);
     vulkanDestroy();
 #else
     (void)window;

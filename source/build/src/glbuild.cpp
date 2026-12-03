@@ -19,6 +19,7 @@
 
 #include "baselayer.h"
 #include "build.h"
+#include "video_present.h"
 
 #if defined USE_OPENGL
 # ifdef RENDERTYPESDL
@@ -137,10 +138,49 @@ bool buildgl_resizeRenderTarget(vec2_t size)
     return true;
 }
 
-void buildgl_presentRenderTarget(vec2_t drawableSize)
+bool buildgl_hasRenderTarget()
+{
+    return renderFramebuffer != 0;
+}
+
+vec2_t buildgl_getDesktopDrawableSize()
+{
+    vec2_t size = {};
+#if defined RENDERTYPESDL && SDL_MAJOR_VERSION >= 2
+    auto *const window = SDL_GL_GetCurrentWindow();
+    if (window && (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN_DESKTOP)
+        SDL_GL_GetDrawableSize(window, &size.x, &size.y);
+#endif
+    return size;
+}
+
+void buildgl_clearPresentation()
+{
+    GLboolean const scissor = glIsEnabled(GL_SCISSOR_TEST);
+    GLboolean colorMask[4];
+    GLfloat clearColor[4];
+    glGetBooleanv(GL_COLOR_WRITEMASK, colorMask);
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, clearColor);
+
+    if (scissor)
+        glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glClearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
+    glColorMask(colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
+    if (scissor)
+        glEnable(GL_SCISSOR_TEST);
+}
+
+void buildgl_presentRenderTarget(vec2_t drawableSize, bool preserveAspect)
 {
     if (!renderFramebuffer || drawableSize.x <= 0 || drawableSize.y <= 0)
         return;
+
+    PresentationRect const rect = preserveAspect ? videoGetPresentationRect(drawableSize.x, drawableSize.y, xres, yres)
+                                                 : PresentationRect{ 0, 0, drawableSize.x, drawableSize.y };
+    int const bottom = drawableSize.y - rect.y - rect.height;
 
     GLboolean const scissor = glIsEnabled(GL_SCISSOR_TEST);
     if (scissor)
@@ -148,7 +188,9 @@ void buildgl_presentRenderTarget(vec2_t drawableSize)
 
     renderTargetGL.bindFramebuffer(GL_READ_FRAMEBUFFER, renderFramebuffer);
     renderTargetGL.bindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-    renderTargetGL.blitFramebuffer(0, 0, renderTargetSize.x, renderTargetSize.y, 0, 0, drawableSize.x, drawableSize.y,
+    if (rect.width != drawableSize.x || rect.height != drawableSize.y)
+        buildgl_clearPresentation();
+    renderTargetGL.blitFramebuffer(0, 0, renderTargetSize.x, renderTargetSize.y, rect.x, bottom, rect.x + rect.width, bottom + rect.height,
                                   GL_COLOR_BUFFER_BIT, GL_NEAREST);
     // Swap hooks can draw directly to the window framebuffer.
     renderTargetGL.bindFramebuffer(GL_READ_FRAMEBUFFER, 0);

@@ -31,6 +31,10 @@
 #include "vfs.h"
 #include "native_renderer.h"
 
+#ifdef RENDERTYPESDL
+# include "sdl_inc.h"
+#endif
+
 #ifdef USE_OPENGL
 # include "glad/glad.h"
 # include "glbuild.h"
@@ -12012,8 +12016,13 @@ int32_t videoSetGameMode(char davidoption, int32_t daupscaledxdim, int32_t daups
         videoResetMode();
 #endif
 #endif
-    daupscaledxdim = max(640, daupscaledxdim);
-    daupscaledydim = max(400, daupscaledydim);
+#if defined RENDERTYPESDL && SDL_MAJOR_VERSION >= 2
+    bool const desktopFullscreen = davidoption != 0;
+#else
+    constexpr bool desktopFullscreen = false;
+#endif
+    daupscaledxdim = max(desktopFullscreen ? 320 : 640, daupscaledxdim);
+    daupscaledydim = max(desktopFullscreen ? 200 : 400, daupscaledydim);
     int32_t const requestedScale = daupscalefactor < 0 ? requestedUpscaleFactor : max(1, daupscalefactor);
 
     bool const sameVideoMode = in3dmode() && !videomodereset && davidoption == fullscreen && r_displayindex == g_displayindex
@@ -12058,7 +12067,6 @@ int32_t videoSetGameMode(char davidoption, int32_t daupscaledxdim, int32_t daups
     else rendmode = REND_CLASSIC;
 #endif
 
-    requestedUpscaleFactor = requestedScale;
     upscalefactor = videoClampUpscaleFactor(requestedScale, yres);
 #ifndef RENDERTYPESDL
     if (bpp == 8)
@@ -12067,15 +12075,34 @@ int32_t videoSetGameMode(char davidoption, int32_t daupscaledxdim, int32_t daups
 #ifdef USE_OPENGL
     if (!nativeActive())
     {
-        if (bpp == 8 || upscalefactor == 1)
+        vec2_t const drawableSize = fullscreen && bpp > 8 ? buildgl_getDesktopDrawableSize() : vec2_t{};
+        bool scaleToDesktop = drawableSize.x > 0 && drawableSize.y > 0 && (drawableSize.x != xres || drawableSize.y != yres);
+#if defined RENDERTYPESDL && SDL_MAJOR_VERSION >= 2
+        // A window manager can finish the fullscreen resize after SDL returns.
+        if (desktopFullscreen && bpp > 8 && !scaleToDesktop)
+        {
+            SDL_DisplayMode desktopMode;
+            auto *const window = SDL_GL_GetCurrentWindow();
+            scaleToDesktop = window && SDL_GetDesktopDisplayMode(SDL_GetWindowDisplayIndex(window), &desktopMode) == 0
+                             && (desktopMode.w != xres || desktopMode.h != yres);
+        }
+#endif
+        if (bpp == 8 || (!scaleToDesktop && upscalefactor == 1))
             buildgl_destroyRenderTarget();
         else if (!buildgl_resizeRenderTarget({ xres / upscalefactor, yres / upscalefactor }))
         {
+            if (scaleToDesktop)
+            {
+                LOG_F(ERROR, "Unable to render at %dx%d in OpenGL desktop fullscreen mode.", xres, yres);
+                videoResetMode();
+                return -1;
+            }
             LOG_F(WARNING, "OpenGL render scaling is unavailable in this video mode. Rendering at full resolution.");
             upscalefactor = 1;
         }
     }
 #endif
+    requestedUpscaleFactor = requestedScale;
     xdim = xres / upscalefactor;
     ydim = yres / upscalefactor;
 
