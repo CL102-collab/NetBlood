@@ -168,7 +168,11 @@ void A_RadiusDamage(int spriteNum, int blastRadius, int dmg1, int dmg2, int dmg3
             updatesector(vect.x, vect.y, &damageSector);
 
             if (damageSector >= 0 && cansee(vect.x, vect.y, pSprite->z, damageSector, pSprite->x, pSprite->y, pSprite->z, pSprite->sectnum))
-                A_DamageWall(spriteNum, w, &vect, pSprite->picnum);
+            {
+                // DOS Duke uses the wall's first vertex when applying damage.
+                vec3_t const hitPos = Demo_IsPlayingLegacyDuke() ? vec3_t{ pWall->x, pWall->y, pSprite->z } : vect;
+                A_DamageWall(spriteNum, w, &hitPos, pSprite->picnum);
+            }
         }
     }
     while (sectorCount < numSectors);
