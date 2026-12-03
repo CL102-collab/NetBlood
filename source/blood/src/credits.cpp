@@ -31,6 +31,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "config.h"
 #include "controls.h"
 #include "globals.h"
+#include "renderlayer.h"
 #include "resource.h"
 #include "screen.h"
 #include "sound.h"
@@ -113,7 +114,7 @@ void credLogosDos(void)
     videoClearScreen(0);
     DoUnFade(1);
 
-    if (!credPlaySmk("LOGO.SMK", "logo811m.wav", 300) && !credPlaySmk("movie/LOGO.SMK", "movie/logo811m.wav", 300))
+    if (!credPlayMovie("LOGO.SMK", "logo811m.wav", 300, true))
     {
         rotatesprite(160<<16, 100<<16, 65536, 0, 2050, 0, 0, 0x4a, 0, 0, xdim-1, ydim-1);
         scrNextPage();
@@ -128,7 +129,7 @@ void credLogosDos(void)
     if (videoGetRenderMode() == REND_CLASSIC)
         credReset();
 
-    if (!credPlaySmk("GTI.SMK", "gti.wav", 301) && !credPlaySmk("movie/GTI.SMK", "movie/gti.wav", 301))
+    if (!credPlayMovie("GTI.SMK", "gti.wav", 301, true))
     {
         rotatesprite(160<<16, 100<<16, 65536, 0, 2052, 0, 0, 0x0a, 0, 0, xdim-1, ydim-1);
         scrNextPage();
@@ -184,10 +185,8 @@ int credKOpen4Load(char *&pzFile)
 #define kSMKPal 5
 #define kSMKTile (MAXTILES-1)
 
-char credPlaySmk(const char *_pzSMK, const char *_pzWAV, int nWav)
+static bool credPlaySmk(const char *_pzSMK, const char *_pzWAV, int32_t nWav)
 {
-    if (discordPresenceHasPendingJoin())
-        return TRUE;
 #if 0
     CSMKPlayer smkPlayer;
     if (dword_148E14 >= 0)
@@ -212,7 +211,7 @@ char credPlaySmk(const char *_pzSMK, const char *_pzWAV, int nWav)
     {
         Xfree(pzSMK_);
         Xfree(pzWAV_);
-        return FALSE;
+        return false;
     }
     kclose(nHandleSMK);
     SmackerHandle hSMK = Smacker_Open(pzSMK);
@@ -220,7 +219,7 @@ char credPlaySmk(const char *_pzSMK, const char *_pzWAV, int nWav)
     {
         Xfree(pzSMK_);
         Xfree(pzWAV_);
-        return FALSE;
+        return false;
     }
     uint32_t nWidth, nHeight;
     Smacker_GetFrameSize(hSMK, nWidth, nHeight);
@@ -231,7 +230,7 @@ char credPlaySmk(const char *_pzSMK, const char *_pzWAV, int nWav)
         Smacker_Close(hSMK);
         Xfree(pzSMK_);
         Xfree(pzWAV_);
-        return FALSE;
+        return false;
     }
 
     uint8_t *pFrame = (uint8_t*)Xcalloc(1,nWidth*nHeight);
@@ -240,7 +239,7 @@ char credPlaySmk(const char *_pzSMK, const char *_pzWAV, int nWav)
         Smacker_Close(hSMK);
         Xfree(pzSMK_);
         Xfree(pzWAV_);
-        return FALSE;
+        return false;
     }
 
     walock[kSMKTile] = CACHE1D_PERMANENT;
@@ -342,11 +341,13 @@ char credPlaySmk(const char *_pzSMK, const char *_pzWAV, int nWav)
     Xfree(pzSMK_);
     Xfree(pzWAV_);
 
-    return TRUE;
+    return true;
 }
 
 namespace
 {
+constexpr auto kMovieDirectory = "movie/";
+
 // Build's built-in font remains available before/after a level and does not
 // depend on a movie palette or on mod-supplied HUD tiles.
 struct CinematicPlayer
@@ -381,29 +382,36 @@ std::string cinematicNormalize(const char *name)
     return path;
 }
 
-std::vector<std::string> cinematicPaths(const char *name, bool video)
+enum class CinematicAsset
+{
+    Wave,
+    Video,
+    Ogv
+};
+
+std::vector<std::string> cinematicPaths(const char *name, CinematicAsset asset)
 {
     std::vector<std::string> result;
-    auto add = [&](std::string path)
+    auto                     add = [&](std::string const &path)
     {
-        if (std::find(result.begin(), result.end(), path) == result.end()) result.push_back(path);
+        if (std::find(result.begin(), result.end(), path) == result.end())
+            result.push_back(path);
     };
     std::string path = cinematicNormalize(name);
     if (path.empty()) return result;
     std::string base = path.substr(path.find_last_of('/') + 1);
     std::vector<std::string> paths{path, base};
-    for (auto directory : {"movie/", "movies/", "video/", "videos/", "cutscenes/"}) paths.emplace_back(directory + base);
-    // Re-encoded cinematics can supply their own soundtrack. Prefer them to
-    // the original Smacker copy, including when the INI still names .SMK.
-    for (int format = 0; format < (video ? 3 : 1); ++format)
+    for (auto directory : { kMovieDirectory, "movies/", "video/", "videos/", "cutscenes/" }) paths.emplace_back(directory + base);
+    auto addVariants = [&](const char *extension)
+    {
         for (auto candidate : paths)
         {
-            if (video && format < 2)
+            if (extension)
             {
                 auto dot = candidate.find_last_of('.');
                 if (dot != std::string::npos && dot > candidate.find_last_of('/') + 1)
                     candidate.resize(dot);
-                candidate += format == 0 ? ".ogv" : ".smk";
+                candidate += extension;
             }
             add(candidate);
             std::transform(candidate.begin(), candidate.end(), candidate.begin(), [](unsigned char c) { return tolower(c); });
@@ -415,6 +423,17 @@ std::vector<std::string> cinematicPaths(const char *name, bool video)
             std::transform(candidate.begin(), candidate.end(), candidate.begin(), [](unsigned char c) { return toupper(c); });
             add(candidate);
         }
+    };
+    if (asset != CinematicAsset::Wave)
+        addVariants(".ogv");
+    if (asset == CinematicAsset::Ogv)
+        addVariants(".OGV");
+    else
+    {
+        if (asset == CinematicAsset::Video)
+            addVariants(".smk");
+        addVariants(nullptr);
+    }
     return result;
 }
 
@@ -643,7 +662,7 @@ void cinematicLoadWave(const char *wave, int resource)
             return;
         }
     }
-    for (auto const &path : cinematicPaths(wave, false))
+    for (auto const &path : cinematicPaths(wave, CinematicAsset::Wave))
     {
         int const handle = kopen4loadfrommod(path.c_str(), 0);
         if (handle < 0) continue;
@@ -703,12 +722,10 @@ void cinematicDrawFrame(const uint8_t *rgba)
     cinematicCanvasEnd();
     cinematic.changed = false;
 }
-} // namespace
-
-bool credCinematicBegin(const char *video, const char *wave, int waveResource)
+bool cinematicBegin(const char *video, const char *wave, int32_t waveResource, CinematicAsset asset)
 {
     credCinematicEnd();
-    for (auto const &path : cinematicPaths(video, true))
+    for (auto const &path : cinematicPaths(video, asset))
     {
         int const handle = kopen4loadfrommod(path.c_str(), 0);
         if (handle < 0) continue;
@@ -729,7 +746,7 @@ bool credCinematicBegin(const char *video, const char *wave, int waveResource)
                 cinematic.aspect *= double(frame.pixelAspectNumerator) / frame.pixelAspectDenominator;
             if (!cinematicAccelerated()) cinematicCubePalette();
         }
-        else if (!Bmemcmp(header, "SMK2", 4) || !Bmemcmp(header, "SMK4", 4))
+        else if (asset == CinematicAsset::Video && (!Bmemcmp(header, "SMK2", 4) || !Bmemcmp(header, "SMK4", 4)))
         {
             if (!cinematicSmackerHeader(header, bytes, fileSize)) continue;
             cinematic.smk = Smacker_Open(path.c_str());
@@ -771,6 +788,50 @@ bool credCinematicBegin(const char *video, const char *wave, int waveResource)
     }
     LOG_F(INFO, "CINEMATIC unavailable video=%s", video ? video : "");
     return false;
+}
+}  // namespace
+
+bool credCinematicBegin(const char *video, const char *wave, int waveResource)
+{
+    return cinematicBegin(video, wave, waveResource, CinematicAsset::Video);
+}
+
+bool credPlayMovie(const char *video, const char *wave, int32_t waveResource, bool retrySmkInMovieDirectory)
+{
+    if (discordPresenceHasPendingJoin())
+        return true;
+    if (!*video)
+        return false;
+
+    if (credPlaySmk(video, wave, waveResource))
+        return true;
+    if (retrySmkInMovieDirectory)
+    {
+        auto const movieVideo = kMovieDirectory + std::string(video);
+        auto const movieWave  = kMovieDirectory + std::string(wave);
+        if (credPlaySmk(movieVideo.c_str(), movieWave.c_str(), waveResource))
+            return true;
+    }
+    if (!cinematicBegin(video, wave, waveResource, CinematicAsset::Ogv))
+        return false;
+
+    constexpr uint32_t kSkipDelayMs = 1000;
+    ctrlClearAllInput();
+    auto const start = timerGetTicks();
+    for (;;)
+    {
+        gameHandleEvents();
+        auto const elapsed = timerGetTicks() - start;
+        if (quitevent || discordPresenceHasPendingJoin() || KB_KeyPressed(sc_Escape) || (elapsed > kSkipDelayMs && ctrlCheckAllInput())
+            || !credCinematicFrame(elapsed))
+            break;
+        videoNextPage();
+        ctrlClearAllInput();
+        idle();
+    }
+    credCinematicEnd();
+    ctrlClearAllInput();
+    return true;
 }
 
 bool credCinematicFrame(unsigned elapsedMs)

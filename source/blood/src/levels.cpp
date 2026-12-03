@@ -84,8 +84,6 @@ void levelOverrideINI(const char *pzIni)
     strcpy(BloodIniFile, pzIni);
 }
 
-static char zSmkPath[BMAX_PATH], zWavPath[BMAX_PATH];
-
 namespace {
 bool cinematicLevelValid(int episode, int level)
 {
@@ -188,12 +186,7 @@ void levelPlayIntroScene(int nEpisode, int nLevel)
     {
         // this is episode enter cutscene
         pOpt->uGameFlags &= ~kGameFlagPlayIntro;
-        if (!credPlaySmk(pEpisode->cutsceneASmkPath, pEpisode->cutsceneAWavPath, pEpisode->cutsceneAWavRsrcID)) // if failed (files not found), reattempt in movie directory
-        {
-            snprintf(zSmkPath, BMAX_PATH, "movie/%s", pEpisode->cutsceneASmkPath);
-            snprintf(zWavPath, BMAX_PATH, "movie/%s", pEpisode->cutsceneAWavPath);
-            credPlaySmk(zSmkPath, zWavPath, pEpisode->cutsceneAWavRsrcID);
-        }
+        credPlayMovie(pEpisode->cutsceneASmkPath, pEpisode->cutsceneAWavPath, pEpisode->cutsceneAWavRsrcID, true);
     }
 
     if (pOpt->uGameFlags & kGameFlagPlayScene)
@@ -203,7 +196,7 @@ void levelPlayIntroScene(int nEpisode, int nLevel)
         if (pMap->cutVideo[0])
         {
             sndKillAllSounds();
-            credPlaySmk(pMap->cutVideo, pMap->cutSound, 0);
+            credPlayMovie(pMap->cutVideo, pMap->cutSound, 0);
         }
     }
 
@@ -227,12 +220,7 @@ void levelPlayEndScene(int nEpisode, int nLevel)
     ambKillAll();
     seqKillAll();
     EPISODEINFO *pEpisode = &gEpisodeInfo[nEpisode];
-    if (!credPlaySmk(pEpisode->cutsceneBSmkPath, pEpisode->cutsceneBWavPath, pEpisode->cutsceneBWavRsrcID)) // if failed (files not found), reattempt in movie directory
-    {
-        snprintf(zSmkPath, BMAX_PATH, "movie/%s", pEpisode->cutsceneBSmkPath);
-        snprintf(zWavPath, BMAX_PATH, "movie/%s", pEpisode->cutsceneBWavPath);
-        credPlaySmk(zSmkPath, zWavPath, pEpisode->cutsceneBWavRsrcID);
-    }
+    credPlayMovie(pEpisode->cutsceneBSmkPath, pEpisode->cutsceneBWavPath, pEpisode->cutsceneBWavRsrcID, true);
     scrSetDac();
     viewResizeView(gViewSize);
     credReset();
