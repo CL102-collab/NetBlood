@@ -206,9 +206,11 @@ static int32_t G_OpenDemoRead(int32_t g_whichDemo) // 0 = mine
             g_player[i].ps->auto_aim = 1;
         }
 
-        g_demo_totalCnt = demoHeader.reccnt/ud.multimode;
+        int32_t const numTics = demoHeader.reccnt / ud.multimode;
+        // The playback cursor starts at 1 and stops one past the last input.
+        g_demo_totalCnt = min(numTics, INT32_MAX - 1) + 1;
 
-        i = g_demo_totalCnt/REALGAMETICSPERSEC;
+        i = numTics / REALGAMETICSPERSEC;
         OSD_Printf("demo %d duration: %d min %d sec\n", g_whichDemo, i/60, i%60);
         g_demo_cnt = 1;
 
@@ -786,9 +788,9 @@ RECHECK:
             if (g_demo_stopProfile)
                 Demo_FinishProfile();
 
-            while (totalclock >= (lockclock+TICSPERFRAME)
-                //                   || (ud.reccnt > REALGAMETICSPERSEC*2 && ud.pause_on)
-                || (g_demo_goalCnt>0 && g_demo_cnt<g_demo_goalCnt))
+            while ((!g_demo_legacy || g_demo_cnt < g_demo_totalCnt)
+                   && (totalclock >= (lockclock+TICSPERFRAME)
+                       || (g_demo_goalCnt>0 && g_demo_cnt<g_demo_goalCnt)))
             {
                 if (g_demo_legacy)
                 {
