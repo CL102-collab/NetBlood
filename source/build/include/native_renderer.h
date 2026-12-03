@@ -68,12 +68,13 @@ static_assert(sizeof(NativeVertex) == 80, "Native vertex shader ABI");
 static_assert(sizeof(NativeUniforms) == 576, "Native uniform shader ABI");
 
 #if defined(USE_VULKAN) || defined(USE_METAL)
-bool nativeCreate(int renderer, SDL_Window *window, int width, int height, int vsync);
+// A zero render size uses the backend's default target size for the video mode.
+bool nativeCreate(int renderer, SDL_Window *window, int width, int height, int vsync, int renderWidth, int renderHeight);
 void nativeDestroy();
 bool nativeActive();
 int nativeRendererMode();
 bool nativeSupported(int renderer);
-bool nativeResize(int width, int height);
+bool nativeResize(int width, int height, int renderWidth, int renderHeight);
 void nativeSetVsync(int vsync);
 bool nativePresent();
 void nativeFinish();

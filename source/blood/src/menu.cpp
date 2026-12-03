@@ -2086,13 +2086,13 @@ void SetVideoMode(CGameMenuItemChain *pItem)
     if (nrend != prend)
         videoResetMode();
 #endif
-    if (videoSetGameMode(n.flags, n.xdim, n.ydim, n.bppmax, upscalefactor) < 0)
+    if (videoSetGameMode(n.flags, n.xdim, n.ydim, n.bppmax) < 0)
     {
 #ifdef USE_OPENGL
         glrendmode = previousAcceleratedRenderer;
 #endif
         videoResetMode();
-        if (videoSetGameMode(p.flags, p.xdim, p.ydim, p.bppmax, upscalefactor) < 0)
+        if (videoSetGameMode(p.flags, p.xdim, p.ydim, p.bppmax) < 0)
         {
             videoSetRenderMode(prend);
             ThrowError("Failed restoring old video mode.");
@@ -2272,7 +2272,7 @@ void UpdateTrueColorTextures(CGameMenuItemZBool *pItem)
 void DoModeChange(void)
 {
     videoResetMode();
-    if (videoSetGameMode(fullscreen, xres, yres, bpp, upscalefactor))
+    if (videoSetGameMode(fullscreen, xres, yres, bpp))
         OSD_Printf("restartvid: Reset failed...\n");
     onvideomodechange(gSetup.bpp > 8);
 }

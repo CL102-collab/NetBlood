@@ -47,28 +47,30 @@ void nativeDestroy()
 #endif
 }
 
-bool nativeCreate(int renderer, SDL_Window *window, int width, int height, int vsync)
+bool nativeCreate(int renderer, SDL_Window *window, int width, int height, int vsync, int renderWidth, int renderHeight)
 {
     nativeDestroy();
     switch (renderer)
     {
 #ifdef USE_METAL
-        case REND_METAL: return metalCreate(window, width, height, vsync);
+        case REND_METAL: return metalCreate(window, renderWidth ? renderWidth : width,
+                                           renderHeight ? renderHeight : height, vsync, renderWidth != 0);
 #endif
 #ifdef USE_VULKAN
-        case REND_VULKAN: return vulkanCreate(window, width, height, vsync);
+        case REND_VULKAN: return vulkanCreate(window, width, height, vsync, renderWidth, renderHeight);
 #endif
         default: SDL_SetError("The requested native renderer is unavailable in this build."); return false;
     }
 }
 
-bool nativeResize(int width, int height)
+bool nativeResize(int width, int height, int renderWidth, int renderHeight)
 {
 #ifdef USE_METAL
-    if (metalActive()) return metalResize(width, height);
+    if (metalActive()) return metalResize(renderWidth ? renderWidth : width,
+                                          renderHeight ? renderHeight : height, renderWidth != 0);
 #endif
 #ifdef USE_VULKAN
-    if (vulkanActive()) return vulkanResize(width, height);
+    if (vulkanActive()) return vulkanResize(width, height, renderWidth, renderHeight);
 #endif
     return false;
 }

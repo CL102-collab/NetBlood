@@ -29,6 +29,7 @@ static PFN_vkQueueWaitIdle __real_vkQueueWaitIdle = nullptr;
 static PFN_vkDeviceWaitIdle __real_vkDeviceWaitIdle = nullptr;
 static PFN_vkAcquireNextImageKHR __real_vkAcquireNextImageKHR = nullptr;
 static PFN_vkQueuePresentKHR __real_vkQueuePresentKHR = nullptr;
+static PFN_vkCmdBlitImage __real_vkCmdBlitImage = nullptr;
 
 namespace {
 std::atomic<unsigned> injectedFailure(0);
@@ -53,6 +54,8 @@ struct FenceAudit
     std::map<VkFence, bool> submitted;
 };
 FenceAudit fenceAudit;
+VkImageBlit lastPresentBlit = {};
+VkFilter lastPresentFilter = VK_FILTER_LINEAR;
 
 bool injectSubmissionFailure(unsigned kind)
 {
@@ -228,6 +231,16 @@ extern "C" VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkQueuePresentKHR(VkQueue queue
         return VK_SUBOPTIMAL_KHR;
     return result;
 }
+
+extern "C" VKAPI_ATTR void VKAPI_CALL __wrap_vkCmdBlitImage(VkCommandBuffer command, VkImage src, VkImageLayout srcLayout,
+                                                          VkImage dst, VkImageLayout dstLayout, uint32_t count,
+                                                          VkImageBlit const *regions, VkFilter filter)
+{
+    lastPresentBlit = regions[0];
+    lastPresentFilter = filter;
+    __real_vkCmdBlitImage(command, src, srcLayout, dst, dstLayout, count, regions, filter);
+}
+
 // Used only by the test build's dispatcher; the executable never links Vulkan.
 // Retain the actual driver function for each existing failure/fence wrapper.
 PFN_vkVoidFunction vulkanTestResolveProc(char const *name, PFN_vkVoidFunction address)
@@ -248,6 +261,7 @@ PFN_vkVoidFunction vulkanTestResolveProc(char const *name, PFN_vkVoidFunction ad
     WRAP_PROC(vkDeviceWaitIdle)
     WRAP_PROC(vkAcquireNextImageKHR)
     WRAP_PROC(vkQueuePresentKHR)
+    WRAP_PROC(vkCmdBlitImage)
 #undef WRAP_PROC
     return address;
 }
@@ -1681,6 +1695,49 @@ void submissionFailures(SDL_Window *window)
 #endif
 }
 
+void scaledPresentation(SDL_Window *window)
+{
+#ifdef VULKAN_BACKEND_TEST_DISPATCH
+    SDL_SetWindowSize(window, 96, 96);
+    SDL_PumpEvents();
+    require(vulkanCreate(window, 96, 96, 0, 48, 48), "create a half-resolution Vulkan render target");
+
+    auto verifyFrame = [](int width, int height) {
+        VulkanDrawState const state = defaults(width, height);
+        float const green[] = { 0.f, 1.f, 0.f, 1.f };
+        vulkanClear(GL_COLOR_BUFFER_BIT, green, 1.f, 0, state);
+        pixel("scaled render target reaches its last pixel", 0, 255, 0, width - 1, height - 1);
+        uint8_t outside[4];
+        require(vulkanReadPixels(width, height - 1, 1, 1, outside) && outside[3] == 0,
+                "readback ends at the internal render extent");
+
+        lastPresentBlit = {};
+        require(vulkanPresent(), "present the scaled render target");
+        require(lastPresentBlit.srcOffsets[1].x == width && lastPresentBlit.srcOffsets[1].y == height,
+                "presentation samples the entire internal render target");
+        require(lastPresentBlit.dstOffsets[1].x == 96 && lastPresentBlit.dstOffsets[1].y == 96,
+                "presentation covers the unchanged swapchain extent");
+        require(lastPresentFilter == VK_FILTER_NEAREST, "presentation uses nearest-neighbor scaling");
+    };
+
+    verifyFrame(48, 48);
+    require(vulkanResize(96, 96, 32, 32), "change render resolution without resizing the output");
+    verifyFrame(32, 32);
+    vulkanSetVsync(1);
+    verifyFrame(32, 32);
+    submissionFailureObserved.store(false);
+    injectedSubmissionFailure.store(3);
+    require(vulkanPresent(), "recover an out-of-date swapchain while scaled");
+    require(submissionFailureObserved.load(), "inject the out-of-date swapchain result");
+    verifyFrame(32, 32);
+    require(vulkanResize(96, 96), "restore a full-resolution render target");
+    verifyFrame(96, 96);
+    vulkanDestroy();
+#else
+    (void)window;
+#endif
+}
+
 void teardownIdleFailure(SDL_Window *window)
 {
 #ifdef VULKAN_BACKEND_TEST_DISPATCH
@@ -1819,6 +1876,7 @@ int main(int argc, char **argv)
     automaticWorkers(window);
     workerFailures(window);
     submissionFailures(window);
+    scaledPresentation(window);
     teardownIdleFailure(window);
     ambientOcclusion(window);
     realtimeLighting(window);

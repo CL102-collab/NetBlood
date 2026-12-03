@@ -33,7 +33,7 @@ int32_t videoSetVsync(int32_t newSync)
     vsync_renderlayer = newSync;
 
     videoResetMode();
-    if (videoSetGameMode(fullscreen, xres, yres, bpp, upscalefactor))
+    if (videoSetGameMode(fullscreen, xres, yres, bpp))
         LOG_F(ERROR, "Failed to set video mode!");
 
     return newSync;
@@ -280,8 +280,9 @@ void videoGetModes(int display)
 //
 // setvideomode() -- set SDL video mode
 //
-int32_t videoSetMode(int32_t x, int32_t y, int32_t c, int32_t fs)
+int32_t videoSetMode(int32_t x, int32_t y, int32_t c, int32_t fs, int32_t unusedScale)
 {
+    UNREFERENCED_PARAMETER(unusedScale);
     int32_t regrab = 0, ret;
 #ifdef USE_OPENGL
     static int32_t ovsync = 1;

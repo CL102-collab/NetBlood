@@ -31,6 +31,138 @@
 BuildGLState gl;
 GLuint samplerObjectIDs[NUM_SAMPLERS];
 
+static GLuint renderFramebuffer;
+static GLuint renderAttachments[2];
+static vec2_t renderTargetSize;
+
+static struct
+{
+    PFNGLGENFRAMEBUFFERSPROC genFramebuffers;
+    PFNGLDELETEFRAMEBUFFERSPROC deleteFramebuffers;
+    PFNGLBINDFRAMEBUFFERPROC bindFramebuffer;
+    PFNGLCHECKFRAMEBUFFERSTATUSPROC checkFramebufferStatus;
+    PFNGLGENRENDERBUFFERSPROC genRenderbuffers;
+    PFNGLDELETERENDERBUFFERSPROC deleteRenderbuffers;
+    PFNGLBINDRENDERBUFFERPROC bindRenderbuffer;
+    PFNGLRENDERBUFFERSTORAGEPROC renderbufferStorage;
+    PFNGLFRAMEBUFFERRENDERBUFFERPROC framebufferRenderbuffer;
+    PFNGLBLITFRAMEBUFFERPROC blitFramebuffer;
+} renderTargetGL;
+
+static bool loadRenderTargetFunctions()
+{
+    renderTargetGL = {};
+    if (GLVersion.major >= 3)
+        renderTargetGL = { glGenFramebuffers, glDeleteFramebuffers, glBindFramebuffer, glCheckFramebufferStatus,
+                           glGenRenderbuffers, glDeleteRenderbuffers, glBindRenderbuffer, glRenderbufferStorage,
+                           glFramebufferRenderbuffer, glBlitFramebuffer };
+    else if (GLAD_GL_EXT_framebuffer_object)
+    {
+        // Desktop compatibility contexts can provide FBOs through extensions even on OpenGL 2.1.
+        auto const *extensions = reinterpret_cast<char const *>(glGetString(GL_EXTENSIONS));
+        if (extensions && Bstrstr(extensions, "GL_EXT_framebuffer_blit") && Bstrstr(extensions, "GL_EXT_packed_depth_stencil"))
+        {
+            PFNGLBLITFRAMEBUFFERPROC blit = nullptr;
+#if defined RENDERTYPESDL
+            blit = reinterpret_cast<PFNGLBLITFRAMEBUFFERPROC>(SDL_GL_GetProcAddress("glBlitFramebufferEXT"));
+#elif defined _WIN32 && defined DYNAMIC_GL
+            auto const address = wglGetProcAddress("glBlitFramebufferEXT");
+            if (reinterpret_cast<uintptr_t>(address) > 3 && reinterpret_cast<uintptr_t>(address) != UINTPTR_MAX)
+                blit = reinterpret_cast<PFNGLBLITFRAMEBUFFERPROC>(address);
+#endif
+            renderTargetGL = { glGenFramebuffersEXT, glDeleteFramebuffersEXT, glBindFramebufferEXT, glCheckFramebufferStatusEXT,
+                               glGenRenderbuffersEXT, glDeleteRenderbuffersEXT, glBindRenderbufferEXT, glRenderbufferStorageEXT,
+                               glFramebufferRenderbufferEXT, blit };
+        }
+    }
+
+    return renderTargetGL.genFramebuffers && renderTargetGL.deleteFramebuffers && renderTargetGL.bindFramebuffer &&
+           renderTargetGL.checkFramebufferStatus && renderTargetGL.genRenderbuffers && renderTargetGL.deleteRenderbuffers &&
+           renderTargetGL.bindRenderbuffer && renderTargetGL.renderbufferStorage && renderTargetGL.framebufferRenderbuffer &&
+           renderTargetGL.blitFramebuffer;
+}
+
+void buildgl_destroyRenderTarget()
+{
+    if (!renderFramebuffer)
+        return;
+
+    renderTargetGL.deleteFramebuffers(1, &renderFramebuffer);
+    renderTargetGL.deleteRenderbuffers(ARRAY_SSIZE(renderAttachments), renderAttachments);
+    renderFramebuffer = 0;
+    renderAttachments[0] = renderAttachments[1] = 0;
+}
+
+bool buildgl_resizeRenderTarget(vec2_t size)
+{
+    buildgl_destroyRenderTarget();
+    if (!loadRenderTargetFunctions())
+        return false;
+
+    GLint maxSize, sampleBuffers, previousRenderbuffer;
+    glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &maxSize);
+    glGetIntegerv(GL_SAMPLE_BUFFERS, &sampleBuffers);
+    // A scaled blit requires a single-sample window framebuffer.
+    if (sampleBuffers || size.x <= 0 || size.y <= 0 || size.x > maxSize || size.y > maxSize)
+        return false;
+
+    renderTargetGL.genFramebuffers(1, &renderFramebuffer);
+    if (!renderFramebuffer)
+        return false;
+
+    glGetIntegerv(GL_RENDERBUFFER_BINDING, &previousRenderbuffer);
+    renderTargetGL.bindFramebuffer(GL_FRAMEBUFFER, renderFramebuffer);
+    renderTargetGL.genRenderbuffers(ARRAY_SSIZE(renderAttachments), renderAttachments);
+    if (!renderAttachments[0] || !renderAttachments[1])
+    {
+        buildgl_destroyRenderTarget();
+        return false;
+    }
+    renderTargetGL.bindRenderbuffer(GL_RENDERBUFFER, renderAttachments[0]);
+    renderTargetGL.renderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, size.x, size.y);
+    renderTargetGL.framebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, renderAttachments[0]);
+    renderTargetGL.bindRenderbuffer(GL_RENDERBUFFER, renderAttachments[1]);
+    renderTargetGL.renderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, size.x, size.y);
+    renderTargetGL.framebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, renderAttachments[1]);
+    renderTargetGL.framebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, renderAttachments[1]);
+    renderTargetGL.bindRenderbuffer(GL_RENDERBUFFER, previousRenderbuffer);
+
+    if (renderTargetGL.checkFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+    {
+        buildgl_destroyRenderTarget();
+        return false;
+    }
+
+    renderTargetSize = size;
+    return true;
+}
+
+void buildgl_presentRenderTarget(vec2_t drawableSize)
+{
+    if (!renderFramebuffer || drawableSize.x <= 0 || drawableSize.y <= 0)
+        return;
+
+    GLboolean const scissor = glIsEnabled(GL_SCISSOR_TEST);
+    if (scissor)
+        glDisable(GL_SCISSOR_TEST);
+
+    renderTargetGL.bindFramebuffer(GL_READ_FRAMEBUFFER, renderFramebuffer);
+    renderTargetGL.bindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    renderTargetGL.blitFramebuffer(0, 0, renderTargetSize.x, renderTargetSize.y, 0, 0, drawableSize.x, drawableSize.y,
+                                  GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    // Swap hooks can draw directly to the window framebuffer.
+    renderTargetGL.bindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+
+    if (scissor)
+        glEnable(GL_SCISSOR_TEST);
+}
+
+void buildgl_bindRenderTarget()
+{
+    if (renderFramebuffer)
+        renderTargetGL.bindFramebuffer(GL_FRAMEBUFFER, renderFramebuffer);
+}
+
 void buildgl_outputDebugMessage(uint8_t severity, const char* format, ...)
 {
     if (!glinfo.debugoutput || r_polymostDebug < severity)

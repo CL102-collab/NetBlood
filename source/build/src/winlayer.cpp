@@ -1425,8 +1425,9 @@ int32_t videoCheckMode(int32_t *x, int32_t *y, int32_t c, int32_t fs, int32_t fo
 static HWND hGLWindow = NULL;
 #endif
 
-int32_t videoSetMode(int32_t x, int32_t y, int32_t c, int32_t fs)
+int32_t videoSetMode(int32_t x, int32_t y, int32_t c, int32_t fs, int32_t unusedScale)
 {
+    UNREFERENCED_PARAMETER(unusedScale);
     char inp;
     int32_t modenum;
 
@@ -1784,7 +1785,9 @@ void videoShowFrame(int32_t w)
             fullscreen_tint_gl(palfadergb.r, palfadergb.g, palfadergb.b, palfadedelta);
         fullscreen_tint_gl_blood();
 
+        buildgl_presentRenderTarget({ xres, yres });
         SwapBuffers(hDC);
+        buildgl_bindRenderTarget();
 #ifdef USE_OPENGL
         polymost_resetState();
 #endif
@@ -2454,6 +2457,7 @@ static void ReleaseOpenGL(void)
     if (hGLRC)
     {
         polymost_glreset();
+        buildgl_destroyRenderTarget();
         if (!wglMakeCurrent(0,0)) { }
         if (!wglDeleteContext(hGLRC)) { }
         hGLRC = NULL;
@@ -3271,7 +3275,7 @@ static LRESULT CALLBACK WndProcCallback(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
                 }
                 realfs = fullscreen;
                 win_silentvideomodeswitch = 1;
-                videoSetGameMode(!fullscreen,xres,yres,bpp,upscalefactor);
+                videoSetGameMode(!fullscreen,xres,yres,bpp);
                 ShowWindow(hWindow, SW_MINIMIZE);
             }
             else if (appactive && realfs)
@@ -3284,7 +3288,7 @@ static LRESULT CALLBACK WndProcCallback(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
                 ShowWindow(hWindow, SW_RESTORE);
                 SetForegroundWindow(hWindow);
                 SetFocus(hWindow);
-                videoSetGameMode(realfs,xres,yres,bpp,upscalefactor);
+                videoSetGameMode(realfs,xres,yres,bpp);
                 win_silentvideomodeswitch = 0;
                 realfs = 0;
             }

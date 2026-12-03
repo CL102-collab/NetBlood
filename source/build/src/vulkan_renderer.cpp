@@ -219,7 +219,8 @@ struct Backend
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     VkFormat surfaceFormat = VK_FORMAT_UNDEFINED;
     VkFormat depthFormat = VK_FORMAT_UNDEFINED;
-    VkExtent2D extent = {};
+    VkExtent2D swapExtent = {}, renderExtent = {};
+    VkExtent2D requestedRenderExtent = {}; // Zero keeps scene attachments at the swapchain extent.
     std::vector<VkImage> swapImages;
     std::vector<bool> swapInitialized;
     std::vector<VkSemaphore> presentationSemaphores;
@@ -651,7 +652,7 @@ bool beginRenderPass(VkSubpassContents contents = VK_SUBPASS_CONTENTS_INLINE)
     info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     info.renderPass = g.renderPass;
     info.framebuffer = g.framebuffer;
-    info.renderArea.extent = g.extent;
+    info.renderArea.extent = g.renderExtent;
     vkCmdBeginRenderPass(currentSlot().command, &info, contents);
     g.renderPassContents = contents;
     g.inRenderPass = true;
@@ -927,13 +928,13 @@ VkSampler sampler(VulkanSamplerState const &state)
 
 VkRect2D clipRect(VulkanDrawState const &state)
 {
-    int x0 = 0, y0 = 0, x1 = static_cast<int>(g.extent.width), y1 = static_cast<int>(g.extent.height);
+    int x0 = 0, y0 = 0, x1 = static_cast<int>(g.renderExtent.width), y1 = static_cast<int>(g.renderExtent.height);
     if (state.scissorTest)
     {
         x0 = std::max(0, state.scissor[0]);
-        y0 = std::max(0, static_cast<int>(g.extent.height) - state.scissor[1] - state.scissor[3]);
+        y0 = std::max(0, static_cast<int>(g.renderExtent.height) - state.scissor[1] - state.scissor[3]);
         x1 = std::min(x1, state.scissor[0] + state.scissor[2]);
-        y1 = std::min(y1, static_cast<int>(g.extent.height) - state.scissor[1]);
+        y1 = std::min(y1, static_cast<int>(g.renderExtent.height) - state.scissor[1]);
     }
     return { { x0, y0 }, { static_cast<uint32_t>(std::max(0, x1 - x0)), static_cast<uint32_t>(std::max(0, y1 - y0)) } };
 }
@@ -1737,13 +1738,13 @@ bool createTargets(int width, int height)
     }
     if (g.vsync < 0 && std::find(modes.begin(), modes.end(), VK_PRESENT_MODE_FIFO_RELAXED_KHR) != modes.end())
         presentMode = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
-    VkExtent2D extent = caps.currentExtent;
-    if (extent.width == UINT32_MAX)
+    VkExtent2D swapExtent = caps.currentExtent;
+    if (swapExtent.width == UINT32_MAX)
     {
-        extent.width = std::max(caps.minImageExtent.width, std::min(caps.maxImageExtent.width, static_cast<uint32_t>(width)));
-        extent.height = std::max(caps.minImageExtent.height, std::min(caps.maxImageExtent.height, static_cast<uint32_t>(height)));
+        swapExtent.width = std::max(caps.minImageExtent.width, std::min(caps.maxImageExtent.width, static_cast<uint32_t>(width)));
+        swapExtent.height = std::max(caps.minImageExtent.height, std::min(caps.maxImageExtent.height, static_cast<uint32_t>(height)));
     }
-    if (!extent.width || !extent.height)
+    if (!swapExtent.width || !swapExtent.height)
     {
         g.suspended = true;
         return true;
@@ -1759,7 +1760,7 @@ bool createTargets(int width, int height)
     info.minImageCount = imageCount;
     info.imageFormat = format.format;
     info.imageColorSpace = format.colorSpace;
-    info.imageExtent = extent;
+    info.imageExtent = swapExtent;
     info.imageArrayLayers = 1;
     info.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -1780,7 +1781,9 @@ bool createTargets(int width, int height)
     semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
     for (auto &handle : g.presentationSemaphores)
         if (!check(vkCreateSemaphore(g.device, &semaphore, nullptr, &handle), "create image presentation semaphore")) return false;
-    g.extent = extent;
+    g.swapExtent = swapExtent;
+    VkExtent2D const extent = g.requestedRenderExtent.width && g.requestedRenderExtent.height ? g.requestedRenderExtent : swapExtent;
+    g.renderExtent = extent;
     g.surfaceFormat = format.format;
     g.swapchainVsync = g.vsync;
     if (!createImage(g.color, extent.width, extent.height, 1, VK_FORMAT_R8G8B8A8_UNORM,
@@ -2080,14 +2083,15 @@ bool initialize(SDL_Window *window, int width, int height, int vsync)
     vulkanUploadTexture(0, 0, 1, 1, white);
     if (g.failed || !submit()) return false;
     std::fprintf(stderr, "Vulkan: native renderer initialized on %s (%ux%u; %s)\n", g.properties.deviceName,
-                 g.extent.width, g.extent.height, g.depthClipControl ? "native GL depth clip range" : "shader depth remapping");
+                 g.renderExtent.width, g.renderExtent.height, g.depthClipControl ? "native GL depth clip range" : "shader depth remapping");
     return true;
 }
 } // namespace
 
-bool vulkanCreate(SDL_Window *window, int width, int height, int vsync)
+bool vulkanCreate(SDL_Window *window, int width, int height, int vsync, int renderWidth, int renderHeight)
 {
     vulkanDestroy();
+    g.requestedRenderExtent = { static_cast<uint32_t>(std::max(0, renderWidth)), static_cast<uint32_t>(std::max(0, renderHeight)) };
     if (initialize(window, width, height, vsync)) return true;
     vulkanDestroy();
     return false;
@@ -2228,8 +2232,8 @@ static bool resizeTargets(int width, int height, bool force)
         g.suspended = true;
         return true;
     }
-    if (!force && !g.suspended && static_cast<uint32_t>(width) == g.extent.width &&
-        static_cast<uint32_t>(height) == g.extent.height && g.vsync == g.swapchainVsync) return true;
+    if (!force && !g.suspended && static_cast<uint32_t>(width) == g.swapExtent.width &&
+        static_cast<uint32_t>(height) == g.swapExtent.height && g.vsync == g.swapchainVsync) return true;
     if (!submit()) return false;
     ++g.submissionStats.deviceIdleWaits;
     if (!check(vkDeviceWaitIdle(g.device), "wait for resize")) return false;
@@ -2238,7 +2242,16 @@ static bool resizeTargets(int width, int height, bool force)
     return createTargets(width, height);
 }
 
-bool vulkanResize(int width, int height) { return resizeTargets(width, height, false); }
+bool vulkanResize(int width, int height, int renderWidth, int renderHeight)
+{
+    if (width <= 0 || height <= 0)
+        return resizeTargets(width, height, false);
+
+    VkExtent2D const requested = { static_cast<uint32_t>(std::max(0, renderWidth)), static_cast<uint32_t>(std::max(0, renderHeight)) };
+    bool const renderSizeChanged = requested.width != g.requestedRenderExtent.width || requested.height != g.requestedRenderExtent.height;
+    g.requestedRenderExtent = requested;
+    return resizeTargets(width, height, renderSizeChanged);
+}
 
 void vulkanSetVsync(int vsync)
 {
@@ -2246,7 +2259,7 @@ void vulkanSetVsync(int vsync)
     g.vsync = vsync;
     int width, height;
     SDL_Vulkan_GetDrawableSize(g.window, &width, &height);
-    vulkanResize(width, height);
+    resizeTargets(width, height, false);
 }
 
 void vulkanFinish()
@@ -2280,8 +2293,8 @@ bool vulkanAmbientOcclusion(float const projection[16], int const worldViewport[
     }
     int64_t const x0 = std::max<int64_t>(0, worldViewport[0]);
     int64_t const y0 = std::max<int64_t>(0, worldViewport[1]);
-    int64_t const x1 = std::min<int64_t>(g.extent.width, int64_t(worldViewport[0]) + worldViewport[2]);
-    int64_t const y1 = std::min<int64_t>(g.extent.height, int64_t(worldViewport[1]) + worldViewport[3]);
+    int64_t const x1 = std::min<int64_t>(g.renderExtent.width, int64_t(worldViewport[0]) + worldViewport[2]);
+    int64_t const y1 = std::min<int64_t>(g.renderExtent.height, int64_t(worldViewport[1]) + worldViewport[3]);
     if (x1 <= x0 || y1 <= y0) return true;
 
     if (!endRenderPass()) return false;
@@ -2294,7 +2307,7 @@ bool vulkanAmbientOcclusion(float const projection[16], int const worldViewport[
     uniforms.depth[0] = projection[10]; uniforms.depth[1] = projection[14];
     uniforms.depth[2] = radius; uniforms.depth[3] = std::max(0.f, std::min(1.f, bias));
     for (unsigned i = 0; i < 4; ++i) uniforms.viewport[i] = float(worldViewport[i]);
-    uniforms.target[0] = 1.f / g.extent.width; uniforms.target[1] = 1.f / g.extent.height;
+    uniforms.target[0] = 1.f / g.renderExtent.width; uniforms.target[1] = 1.f / g.renderExtent.height;
     uniforms.target[2] = strength;
     bool const sampleVoxelIds                                     = g.ao.voxelIdsWritten;
     uniforms.target[3]                                            = sampleVoxelIds ? 1.f : 0.f;
@@ -2342,11 +2355,11 @@ bool vulkanAmbientOcclusion(float const projection[16], int const worldViewport[
     begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     begin.renderPass = g.ao.renderPass;
     begin.framebuffer = g.ao.framebuffer;
-    begin.renderArea.extent = g.extent;
+    begin.renderArea.extent = g.renderExtent;
     VkCommandBuffer const command = currentSlot().command;
     vkCmdBeginRenderPass(command, &begin, VK_SUBPASS_CONTENTS_INLINE);
-    VkViewport viewport = { 0.f, 0.f, float(g.extent.width), float(g.extent.height), 0.f, 1.f };
-    VkRect2D scissor = { { int32_t(x0), int32_t(g.extent.height - y1) }, { uint32_t(x1 - x0), uint32_t(y1 - y0) } };
+    VkViewport viewport = { 0.f, 0.f, float(g.renderExtent.width), float(g.renderExtent.height), 0.f, 1.f };
+    VkRect2D scissor = { { int32_t(x0), int32_t(g.renderExtent.height - y1) }, { uint32_t(x1 - x0), uint32_t(y1 - y0) } };
     vkCmdSetViewport(command, 0, 1, &viewport);
     vkCmdSetScissor(command, 0, 1, &scissor);
     vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, g.ao.pipeline);
@@ -2397,8 +2410,8 @@ bool vulkanRealtimeLighting(float const projection[16], float const eyeToWorld[1
     }
     int64_t const x0 = std::max<int64_t>(0, worldViewport[0]);
     int64_t const y0 = std::max<int64_t>(0, worldViewport[1]);
-    int64_t const x1 = std::min<int64_t>(g.extent.width, int64_t(worldViewport[0]) + worldViewport[2]);
-    int64_t const y1 = std::min<int64_t>(g.extent.height, int64_t(worldViewport[1]) + worldViewport[3]);
+    int64_t const x1 = std::min<int64_t>(g.renderExtent.width, int64_t(worldViewport[0]) + worldViewport[2]);
+    int64_t const y1 = std::min<int64_t>(g.renderExtent.height, int64_t(worldViewport[1]) + worldViewport[3]);
     if (x1 <= x0 || y1 <= y0) return true;
     if (!endRenderPass()) return false;
     // Reserve uniforms and the complete immutable shadow mesh together. A
@@ -2414,7 +2427,7 @@ bool vulkanRealtimeLighting(float const projection[16], float const eyeToWorld[1
     uniforms.projection[2] = projection[8]; uniforms.projection[3] = projection[9];
     uniforms.depth[0] = projection[10]; uniforms.depth[1] = projection[14];
     for (unsigned i = 0; i < 4; ++i) uniforms.viewport[i] = float(worldViewport[i]);
-    uniforms.target[0] = 1.f / g.extent.width; uniforms.target[1] = 1.f / g.extent.height;
+    uniforms.target[0] = 1.f / g.renderExtent.width; uniforms.target[1] = 1.f / g.renderExtent.height;
     std::memcpy(uniforms.eyeToWorld, eyeToWorld, sizeof(uniforms.eyeToWorld));
     uniforms.lightParams[0] = float(lightCount);
     uniforms.lightParams[1] = shadows ? 1.f : 0.f;
@@ -2497,10 +2510,10 @@ bool vulkanRealtimeLighting(float const projection[16], float const eyeToWorld[1
     begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     begin.renderPass = g.ao.renderPass;
     begin.framebuffer = g.ao.framebuffer;
-    begin.renderArea.extent = g.extent;
+    begin.renderArea.extent = g.renderExtent;
     vkCmdBeginRenderPass(command, &begin, VK_SUBPASS_CONTENTS_INLINE);
-    VkViewport viewport = { 0.f, 0.f, float(g.extent.width), float(g.extent.height), 0.f, 1.f };
-    VkRect2D scissor = { { int32_t(x0), int32_t(g.extent.height - y1) }, { uint32_t(x1 - x0), uint32_t(y1 - y0) } };
+    VkViewport viewport = { 0.f, 0.f, float(g.renderExtent.width), float(g.renderExtent.height), 0.f, 1.f };
+    VkRect2D scissor = { { int32_t(x0), int32_t(g.renderExtent.height - y1) }, { uint32_t(x1 - x0), uint32_t(y1 - y0) } };
     vkCmdSetViewport(command, 0, 1, &viewport);
     vkCmdSetScissor(command, 0, 1, &scissor);
     vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, g.lighting.pipeline);
@@ -2550,7 +2563,8 @@ bool vulkanPresent()
     VkImageBlit blit = {};
     blit.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
     blit.dstSubresource = blit.srcSubresource;
-    blit.srcOffsets[1] = blit.dstOffsets[1] = { static_cast<int32_t>(g.extent.width), static_cast<int32_t>(g.extent.height), 1 };
+    blit.srcOffsets[1] = { static_cast<int32_t>(g.renderExtent.width), static_cast<int32_t>(g.renderExtent.height), 1 };
+    blit.dstOffsets[1] = { static_cast<int32_t>(g.swapExtent.width), static_cast<int32_t>(g.swapExtent.height), 1 };
     vkCmdBlitImage(currentSlot().command, g.color.handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g.swapImages[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                    1, &blit, VK_FILTER_NEAREST);
     imageBarrier(g.swapImages[index], VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
@@ -2617,7 +2631,7 @@ void vulkanDraw(VulkanVertex const *vertices, unsigned count, VulkanDrawState co
         if (!packet.images[i].sampler) return;
     }
     packet.viewport.x = static_cast<float>(state.viewport[0]);
-    packet.viewport.y = static_cast<float>(static_cast<int>(g.extent.height) - state.viewport[1] - state.viewport[3]);
+    packet.viewport.y = static_cast<float>(static_cast<int>(g.renderExtent.height) - state.viewport[1] - state.viewport[3]);
     packet.viewport.width = static_cast<float>(state.viewport[2]);
     packet.viewport.height = static_cast<float>(state.viewport[3]);
     packet.viewport.minDepth = std::max(0.f, std::min(1.f, state.depthRange[0]));
@@ -2649,15 +2663,15 @@ void vulkanClear(uint32_t mask, float const color[4], float depth, uint32_t sten
     bool const clearVoxelIds = g.ao.voxelIdsWritten && (mask & GL_DEPTH_BUFFER_BIT);
     bool const clearVoxelStencil
     = (mask & GL_STENCIL_BUFFER_BIT) && (state.stencilWriteMask & kAmbientOcclusionVoxelStencil) && !(stencil & kAmbientOcclusionVoxelStencil);
-    if ((clearVoxelIds || clearVoxelStencil) && rect.extent.width == g.extent.width && rect.extent.height == g.extent.height)
+    if ((clearVoxelIds || clearVoxelStencil) && rect.extent.width == g.renderExtent.width && rect.extent.height == g.renderExtent.height)
         g.ao.voxelIdsWritten = false;
     // vkCmdClearAttachments has no per-channel/per-bit mask. A native fullscreen
     // draw preserves the exact OpenGL masks for the uncommon masked clear case.
     if (((mask & GL_COLOR_BUFFER_BIT) && !allColor) || ((mask & GL_STENCIL_BUFFER_BIT) && (state.stencilWriteMask & 255u) != 255u))
     {
         VulkanDrawState clear = {};
-        clear.viewport[2] = static_cast<int>(g.extent.width);
-        clear.viewport[3] = static_cast<int>(g.extent.height);
+        clear.viewport[2] = static_cast<int>(g.renderExtent.width);
+        clear.viewport[3] = static_cast<int>(g.renderExtent.height);
         std::copy(state.scissor, state.scissor + 4, clear.scissor);
         clear.scissorTest = state.scissorTest;
         clear.topology = GL_TRIANGLES;
@@ -2831,8 +2845,8 @@ bool vulkanReadPixels(int x, int y, int width, int height, uint8_t *rgba)
 {
     if (!vulkanActive() || g.failed || g.suspended || !rgba || width <= 0 || height <= 0) return false;
     int x0 = std::max(0, x), y0 = std::max(0, y);
-    int x1 = std::min(static_cast<int>(g.extent.width), x + width);
-    int y1 = std::min(static_cast<int>(g.extent.height), y + height);
+    int x1 = std::min(static_cast<int>(g.renderExtent.width), x + width);
+    int y1 = std::min(static_cast<int>(g.renderExtent.height), y + height);
     std::memset(rgba, 0, static_cast<size_t>(width) * height * 4);
     if (x1 <= x0 || y1 <= y0) return true;
     uint32_t clippedWidth = static_cast<uint32_t>(x1 - x0), clippedHeight = static_cast<uint32_t>(y1 - y0);
@@ -2849,7 +2863,7 @@ bool vulkanReadPixels(int x, int y, int width, int height, uint8_t *rgba)
                  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
     VkBufferImageCopy copy = {};
     copy.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-    copy.imageOffset = { x0, static_cast<int32_t>(g.extent.height) - y1, 0 };
+    copy.imageOffset = { x0, static_cast<int32_t>(g.renderExtent.height) - y1, 0 };
     copy.imageExtent = { clippedWidth, clippedHeight, 1 };
     vkCmdCopyImageToBuffer(currentSlot().command, g.color.handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.handle, 1, &copy);
     imageBarrier(g.color.handle, VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,

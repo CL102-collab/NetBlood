@@ -1722,6 +1722,7 @@ void DrawPackItemInStatusBar2(PLAYER *pPlayer, int x, int y, int x2, int y2, int
 namespace
 {
 int playerHudHeight = 0;
+static vec2_t viewRenderSize;
 
 bool viewHasPlayerSlots()
 {
@@ -2632,6 +2633,7 @@ void viewInit(void)
 
 void viewResizeView(int size)
 {
+    viewRenderSize = { xdim, ydim };
     playerHudHeight = viewPlayerSlotHeight();
     int xdimcorrect = ClipHigh(scale(ydim, 4, 3), xdim);
     gViewXCenter = xdim-xdim/2;
@@ -4262,7 +4264,7 @@ int32_t g_frameRate;
 
 void viewDrawScreen(bool worldOnly)
 {
-    if (!worldOnly && playerHudHeight != viewPlayerSlotHeight())
+    if (!worldOnly && (viewRenderSize != vec2_t{ xdim, ydim } || playerHudHeight != viewPlayerSlotHeight()))
         viewResizeView(gViewSize);
     viewUpdateCoopSpectator();
     bool const intermission = netIntermissionActive();

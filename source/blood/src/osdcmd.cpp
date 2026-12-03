@@ -416,7 +416,7 @@ int osdcmd_restartvid(osdcmdptr_t UNUSED(parm))
 
     UNREFERENCED_CONST_PARAMETER(parm);
     videoResetMode();
-    if (videoSetGameMode(gSetup.fullscreen,gSetup.xdim,gSetup.ydim,gSetup.bpp,0))
+    if (videoSetGameMode(gSetup.fullscreen, gSetup.xdim, gSetup.ydim, gSetup.bpp))
         ThrowError("restartvid: Reset failed...\n");
     onvideomodechange(gSetup.bpp>8);
     viewResizeView(gViewSize);
@@ -499,10 +499,10 @@ static int osdcmd_vidmode(osdcmdptr_t parm)
         break;
     }
 
-    if (videoSetGameMode(newfs,newwidth,newheight,newbpp,upscalefactor))
+    if (videoSetGameMode(newfs, newwidth, newheight, newbpp))
     {
         LOG_F(ERROR, "vidmode: Mode change failed!");
-        if (videoSetGameMode(gSetup.fullscreen, gSetup.xdim, gSetup.ydim, gSetup.bpp, upscalefactor))
+        if (videoSetGameMode(gSetup.fullscreen, gSetup.xdim, gSetup.ydim, gSetup.bpp))
             ThrowError("vidmode: Reset failed!\n");
     }
     // A failed request can restore the previous mode, or mode validation can
@@ -1034,15 +1034,21 @@ static int osdcmd_cvar_set_game(osdcmdptr_t parm)
             return OSDCMD_OK;
         }
     }
+    int const previousUpscaleFactor = gUpscaleFactor;
     int const r = osdcmd_cvar_set(parm);
 
     if (r != OSDCMD_OK || gDedicated) return r;
 
     if (!Bstrcasecmp(parm->name, "r_upscalefactor"))
     {
-        if (in3dmode())
+        if (parm->numparms && in3dmode())
         {
-            videoSetGameMode(fullscreen, xres, yres, bpp, gUpscaleFactor);
+            if (videoSetGameMode(fullscreen, xres, yres, bpp, gUpscaleFactor) < 0)
+            {
+                gUpscaleFactor = previousUpscaleFactor;
+                if (videoSetGameMode(fullscreen, xres, yres, bpp) < 0)
+                    ThrowError("Could not restore the previous video mode after changing render scale.\n");
+            }
             viewResizeView(gViewSize);
         }
     }
@@ -1302,7 +1308,7 @@ int32_t registerosdcommands(void)
 //        { "r_shadows", "enable/disable sprite and model shadows", (void *)&ud.shadows, CVAR_BOOL, 0, 1 },
         { "r_size", "change size of viewable area", (void *)&gViewSize, CVAR_INT|CVAR_FUNCPTR, 0, 7 },
 //        { "r_rotatespritenowidescreen", "pass bit 1024 to all CON rotatesprite calls", (void *)&g_rotatespriteNoWidescreen, CVAR_BOOL|CVAR_FUNCPTR, 0, 1 },
-        { "r_upscalefactor", "increase performance by rendering at upscalefactor less than the screen resolution and upscale to the full resolution in the software renderer", (void *)&gUpscaleFactor, CVAR_INT|CVAR_FUNCPTR, 1, 16 },
+        { "r_upscalefactor", "divide the video mode's width and height by this factor, then upscale the frame (1 = full resolution)", (void *)&gUpscaleFactor, CVAR_INT|CVAR_FUNCPTR, 1, 16 },
         { "r_precache", "enable/disable the pre-level caching routine", (void *)&useprecache, CVAR_BOOL, 0, 1 },
 //
         { "r_ambientlight", "sets the global map light level",(void *)&r_ambientlight, CVAR_FLOAT|CVAR_FUNCPTR, 0, 10 },

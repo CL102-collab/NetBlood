@@ -350,6 +350,7 @@ extern void G_Polymer_UnInit(void);
 // EXTERNAL FUNCTIONS
 int32_t polymer_init(void);
 void    polymer_uninit(void);
+void    polymer_resizeMirrorTarget(void);
 void    polymer_setaspect(int32_t);
 void    polymer_glinit(void);
 void    polymer_resetlights(void);

@@ -1247,14 +1247,17 @@ void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
 
     static int32_t previousFragBarHeight = 0;
     static int32_t fragBarRedrawFrames = 0;
+    static vec2_t previousRenderSize;
     int32_t const fragBarHeight = fragbarheight();
-    if (fragBarHeight != previousFragBarHeight && in3dmode())
+    vec2_t const renderSize = { xdim, ydim };
+    if ((previousRenderSize != renderSize || fragBarHeight != previousFragBarHeight) && in3dmode() && !offscreenrendering)
     {
         G_UpdateScreenArea();
         // Clear both OpenGL buffers after uncovering the old frag bar.
         if (fragBarHeight < previousFragBarHeight)
             fragBarRedrawFrames = videoGetRenderMode() >= REND_POLYMOST ? 2 : 1;
         previousFragBarHeight = fragBarHeight;
+        previousRenderSize = renderSize;
     }
     if (fragBarRedrawFrames > 0)
     {

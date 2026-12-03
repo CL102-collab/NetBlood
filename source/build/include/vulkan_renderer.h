@@ -47,11 +47,11 @@ struct VulkanSubmissionStats
 };
 
 #ifdef USE_VULKAN
-bool vulkanCreate(SDL_Window *window, int width, int height, int vsync);
+bool vulkanCreate(SDL_Window *window, int width, int height, int vsync, int renderWidth = 0, int renderHeight = 0);
 void vulkanDestroy();
 bool vulkanActive();
 bool vulkanSupported();
-bool vulkanResize(int width, int height);
+bool vulkanResize(int width, int height, int renderWidth = 0, int renderHeight = 0);
 void vulkanSetVsync(int vsync);
 bool vulkanPresent();
 void vulkanFinish();

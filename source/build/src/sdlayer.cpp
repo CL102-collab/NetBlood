@@ -703,7 +703,7 @@ int32_t videoSetVsync(int32_t newSync)
 
         videoResetMode();
 
-        if (videoSetGameMode(fullscreen, xres, yres, bpp, upscalefactor))
+        if (videoSetGameMode(fullscreen, xres, yres, bpp))
             LOG_F(ERROR, "Failed to set video mode!");
     }
 
@@ -1624,7 +1624,12 @@ static void destroy_window_resources()
 #endif
 
     if (sdl_context)
+    {
+#ifdef USE_OPENGL
+        buildgl_destroyRenderTarget();
+#endif
         SDL_GL_DeleteContext(sdl_context);
+    }
     sdl_context = NULL;
     if (sdl_window)
         SDL_DestroyWindow(sdl_window);
@@ -1632,6 +1637,9 @@ static void destroy_window_resources()
     sdl_surface = NULL;
     glinfo.filled = 0;
     g_ImGuiFrameActive = false;
+#elif defined(USE_OPENGL)
+    if (sdl_surface && !nogl)
+        buildgl_destroyRenderTarget();
 #endif
 }
 
@@ -1646,11 +1654,9 @@ void engineBeginImGuiFrame(void)
         ImGui_ImplOpenGL3_NewFrame();
 #endif
     ImGui_ImplSDL2_NewFrame();
-    // Native backends render to the selected game resolution and scale only
-    // when presenting to the drawable. Keep GUI clip rectangles in that space
-    // on Retina displays instead of mixing window points and drawable pixels.
-    if (nativeActive() && g_ImGui_IO->DisplaySize.x > 0.f && g_ImGui_IO->DisplaySize.y > 0.f)
-        g_ImGui_IO->DisplayFramebufferScale = ImVec2(xres / g_ImGui_IO->DisplaySize.x, yres / g_ImGui_IO->DisplaySize.y);
+    // Keep ImGui coordinates in window units and clip to the scene target in pixels.
+    if ((nativeActive() || (bpp > 8 && upscalefactor > 1)) && g_ImGui_IO->DisplaySize.x > 0.f && g_ImGui_IO->DisplaySize.y > 0.f)
+        g_ImGui_IO->DisplayFramebufferScale = ImVec2(xdim / g_ImGui_IO->DisplaySize.x, ydim / g_ImGui_IO->DisplaySize.y);
     ImGui::NewFrame();
     g_ImGuiFrameActive = true;
 #endif
@@ -1808,8 +1814,17 @@ int32_t setvideomode_sdlcommon(int32_t *x, int32_t *y, int32_t c, int32_t fs, in
     return 1;
 }
 
-int setvideomode_sdlcommonpost(int32_t x, int32_t y, int32_t c, int32_t fs, int32_t regrab)
+#if defined(USE_VULKAN) || defined(USE_METAL)
+static vec2_t nativeScaledSize(int width, int height, int requestedScale)
 {
+    int const scale = videoClampUpscaleFactor(requestedScale, height);
+    return scale > 1 ? vec2_t{ width / scale, height / scale } : vec2_t{};
+}
+#endif
+
+int setvideomode_sdlcommonpost(int32_t x, int32_t y, int32_t c, int32_t fs, int32_t regrab, int32_t requestedScale = 1)
+{
+    UNREFERENCED_PARAMETER(requestedScale);
     wm_setapptitle(apptitle);
 
     xres = x;
@@ -1934,9 +1949,15 @@ int setvideomode_sdlcommonpost(int32_t x, int32_t y, int32_t c, int32_t fs, int3
 #if defined(USE_VULKAN) || defined(USE_METAL)
     if (nativeActive())
     {
-        if (!nativeResize(x, y))
+        vec2_t const renderSize = nativeScaledSize(x, y, requestedScale);
+        if (!nativeResize(x, y, renderSize.x, renderSize.y))
+        {
+            LOG_F(ERROR, "Unable to resize the native render targets: %s", SDL_GetError());
+            destroy_window_resources();
+            videoResetMode();
             return -1;
-        nativeFrontendResize(x, y);
+        }
+        nativeFrontendResize(renderSize.x ? renderSize.x : x, renderSize.y ? renderSize.y : y);
     }
 #endif
 
@@ -1953,7 +1974,7 @@ int setvideomode_sdlcommonpost(int32_t x, int32_t y, int32_t c, int32_t fs, int3
 }
 
 #if SDL_MAJOR_VERSION >= 2
-int32_t videoSetMode(int32_t x, int32_t y, int32_t c, int32_t fs)
+int32_t videoSetMode(int32_t x, int32_t y, int32_t c, int32_t fs, int32_t requestedScale)
 {
     int32_t regrab = 0, ret;
 
@@ -1963,7 +1984,7 @@ int32_t videoSetMode(int32_t x, int32_t y, int32_t c, int32_t fs)
     {
         if (ret == 0)
         {
-            if (setvideomode_sdlcommonpost(x, y, c, fs, regrab))
+            if (setvideomode_sdlcommonpost(x, y, c, fs, regrab, requestedScale))
                 return -1;
         }
         return ret;
@@ -1972,7 +1993,7 @@ int32_t videoSetMode(int32_t x, int32_t y, int32_t c, int32_t fs)
     VLOG_F(LOG_GFX, "Setting video mode %dx%d (%d-bpp %s).", x, y, c, ((fs & 1) ? "fullscreen" : "windowed"));
 
     if (sdl_window)
-        return setvideomode_sdlcommonpost(x, y, c, fs, regrab);
+        return setvideomode_sdlcommonpost(x, y, c, fs, regrab, requestedScale);
 
     int const display = r_displayindex < SDL_GetNumVideoDisplays() ? r_displayindex : 0;
 
@@ -1998,13 +2019,14 @@ int32_t videoSetMode(int32_t x, int32_t y, int32_t c, int32_t fs)
         sdl_window = SDL_CreateWindow("", g_windowPosValid ? g_windowPos.x : (int)SDL_WINDOWPOS_CENTERED_DISPLAY(display),
             g_windowPosValid ? g_windowPos.y : (int)SDL_WINDOWPOS_CENTERED_DISPLAY(display), x, y,
             apiFlags | SDL_WINDOW_RESIZABLE | borderless);
-        if (!sdl_window || !nativeCreate(glrendmode, sdl_window, x, y, vsync_renderlayer))
+        vec2_t const renderSize = nativeScaledSize(x, y, requestedScale);
+        if (!sdl_window || !nativeCreate(glrendmode, sdl_window, x, y, vsync_renderlayer, renderSize.x, renderSize.y))
         {
             LOG_F(ERROR, "Unable to initialize the native %s renderer: %s", apiName, SDL_GetError());
             destroy_window_resources();
             return -1;
         }
-        nativeFrontendInstall(x, y);
+        nativeFrontendInstall(renderSize.x ? renderSize.x : x, renderSize.y ? renderSize.y : y);
         glinfo = {};
         glinfo.vendor = apiName;
         glinfo.renderer = nativeDeviceName();
@@ -2081,7 +2103,7 @@ int32_t videoSetMode(int32_t x, int32_t y, int32_t c, int32_t fs)
         {
             destroy_window_resources();
             // If c == 8, retry without hardware accelaration
-            return videoSetMode(x, y, c, fs);
+            return videoSetMode(x, y, c, fs, requestedScale);
         }
 
         SDL_GL_SetSwapInterval(sdlayer_getswapinterval(vsync_renderlayer));
@@ -2104,7 +2126,7 @@ int32_t videoSetMode(int32_t x, int32_t y, int32_t c, int32_t fs)
             SDL2_VIDEO_ERR("SDL_GetWindowSurface");
     }
 
-    if (setvideomode_sdlcommonpost(x, y, c, fs, regrab))
+    if (setvideomode_sdlcommonpost(x, y, c, fs, regrab, requestedScale))
         return -1;
 
 #if MICROPROFILE_ENABLED != 0
@@ -2246,8 +2268,8 @@ static void nativeDrawImGui(ImDrawData const *data)
     state.uniforms.fixed[0] = 1.f;
     state.uniforms.misc[0] = 1.f;
     state.uniforms.correction[0] = state.uniforms.correction[1] = state.uniforms.correction[2] = 1.f;
-    state.viewport[2] = xres;
-    state.viewport[3] = yres;
+    state.viewport[2] = xdim;
+    state.viewport[3] = ydim;
     state.depthRange[1] = 1.f;
     state.topology = GL_TRIANGLES;
     state.blend = true;
@@ -2280,11 +2302,11 @@ static void nativeDrawImGui(ImDrawData const *data)
             }
             int const left = max(0, int((command.ClipRect.x - data->DisplayPos.x) * data->FramebufferScale.x));
             int const top = max(0, int((command.ClipRect.y - data->DisplayPos.y) * data->FramebufferScale.y));
-            int const right = min(xres, int((command.ClipRect.z - data->DisplayPos.x) * data->FramebufferScale.x));
-            int const bottom = min(yres, int((command.ClipRect.w - data->DisplayPos.y) * data->FramebufferScale.y));
+            int const right = min(xdim, int((command.ClipRect.z - data->DisplayPos.x) * data->FramebufferScale.x));
+            int const bottom = min(ydim, int((command.ClipRect.w - data->DisplayPos.y) * data->FramebufferScale.y));
             if (right <= left || bottom <= top) continue;
             state.scissor[0] = left;
-            state.scissor[1] = yres - bottom;
+            state.scissor[1] = ydim - bottom;
             state.scissor[2] = right - left;
             state.scissor[3] = bottom - top;
             state.samplers[0].texture = (uint32_t)(uintptr_t)command.GetTexID();
@@ -2372,6 +2394,14 @@ void videoShowFrame(int32_t w)
             g_ImGuiFrameActive = false;
         }
 #endif
+        if (bpp > 8 && upscalefactor > 1)
+        {
+            vec2_t drawableSize = { xres, yres };
+#if SDL_MAJOR_VERSION >= 2
+            SDL_GL_GetDrawableSize(sdl_window, &drawableSize.x, &drawableSize.y);
+#endif
+            buildgl_presentRenderTarget(drawableSize);
+        }
         if ((r_glfinish == 1 && r_finishbeforeswap == 1) || vsync_renderlayer == 2)
         {
             MICROPROFILE_SCOPEI("Engine", "glFinish", MP_GREEN);
@@ -2406,6 +2436,7 @@ void videoShowFrame(int32_t w)
             SDL_GL_SwapBuffers();
 #endif
         }
+        buildgl_bindRenderTarget();
 
         if (r_glfinish == 1 && r_finishbeforeswap == 0 && vsync_renderlayer != 2)
         {
@@ -2440,7 +2471,7 @@ void videoShowFrame(int32_t w)
 
                 videoResetMode();
 
-                if (videoSetGameMode(fullscreen, xres, yres, bpp, upscalefactor))
+                if (videoSetGameMode(fullscreen, xres, yres, bpp))
                 {
                     LOG_F(ERROR, "Failed to reset video mode after lost OpenGL context; terminating.");
                     Bexit(EXIT_FAILURE);
@@ -3158,7 +3189,12 @@ int32_t handleevents(void)
     if (!frameplace && sdl_resize.x)
     {
         if (in3dmode())
-            videoSetGameMode(fullscreen, sdl_resize.x, sdl_resize.y, bpp, upscalefactor);
+        {
+            int const oldWidth = xres, oldHeight = yres;
+            if (videoSetGameMode(fullscreen, sdl_resize.x, sdl_resize.y, bpp) < 0 &&
+                videoSetGameMode(fullscreen, oldWidth, oldHeight, bpp) < 0)
+                LOG_F(ERROR, "Could not restore the previous video mode after resizing.");
+        }
         else
             videoSet2dMode(fullscreen, sdl_resize.x, sdl_resize.y, upscalefactor);
 

@@ -2116,6 +2116,8 @@ static void         polymer_displayrooms(const int16_t dacursectnum)
     i = mirrorcount-1;
     while (i >= 0)
     {
+        GLint previousFramebuffer;
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING_EXT, &previousFramebuffer);
         glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, prrts[0].fbo);
         glPushAttrib(GL_VIEWPORT_BIT);
         glViewport(windowxy1.x, ydim-(windowxy2.y+1),windowxy2.x-windowxy1.x+1, windowxy2.y-windowxy1.y+1);
@@ -2220,7 +2222,7 @@ static void         polymer_displayrooms(const int16_t dacursectnum)
         glPopMatrix();
 
         glPopAttrib();
-        glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
+        glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, previousFramebuffer);
 
         mirrorlist[i].plane->material.mirrormap = prrts[0].color;
         polymer_drawplane(mirrorlist[i].plane);
@@ -6297,6 +6299,8 @@ static void         polymer_prepareshadows(void)
             prlights[i].rtindex = j + 1;
             if (pr_verbosity >= 3) VLOG_F(LOG_PR, "Drawing shadow %i", i);
 
+            GLint previousFramebuffer;
+            glGetIntegerv(GL_FRAMEBUFFER_BINDING_EXT, &previousFramebuffer);
             glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, prrts[prlights[i].rtindex].fbo);
             glPushAttrib(GL_VIEWPORT_BIT);
             glViewport(0, 0, prrts[prlights[i].rtindex].xdim, prrts[prlights[i].rtindex].ydim);
@@ -6338,7 +6342,7 @@ static void         polymer_prepareshadows(void)
             glPopMatrix();
 
             glPopAttrib();
-            glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
+            glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, previousFramebuffer);
 
             j++;
         }
@@ -6353,6 +6357,24 @@ static void         polymer_prepareshadows(void)
 }
 
 // RENDER TARGETS
+void polymer_resizeMirrorTarget(void)
+{
+    if (!prrts || (prrts[0].xdim == xdim && prrts[0].ydim == ydim))
+        return;
+
+    auto &mirror = prrts[0];
+    // Keep the existing attachments. Only the mirror follows the scene size.
+    GLint previousTexture;
+    glGetIntegerv(GL_TEXTURE_BINDING_RECTANGLE_ARB, &previousTexture);
+    glBindTexture(mirror.target, mirror.color);
+    glTexImage2D(mirror.target, 0, GL_RGB, xdim, ydim, 0, GL_RGB, GL_SHORT, nullptr);
+    glBindTexture(mirror.target, mirror.z);
+    glTexImage2D(mirror.target, 0, GL_DEPTH_COMPONENT, xdim, ydim, 0, GL_DEPTH_COMPONENT, GL_SHORT, nullptr);
+    glBindTexture(mirror.target, previousTexture);
+    mirror.xdim = xdim;
+    mirror.ydim = ydim;
+}
+
 static void         polymer_initrendertargets(int32_t count)
 {
     int32_t         i;
@@ -6388,6 +6410,8 @@ static void         polymer_initrendertargets(int32_t count)
 
     prrts = (_prrt *)Xcalloc(count, sizeof(_prrt));
 
+    GLint previousFramebuffer;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING_EXT, &previousFramebuffer);
     i = 0;
     while (i < count)
     {
@@ -6455,10 +6479,10 @@ static void         polymer_initrendertargets(int32_t count)
         }
 
         buildgl_bindTexture(prrts[i].target, 0);
-        glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
 
         i++;
     }
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, previousFramebuffer);
 }
 
 #endif

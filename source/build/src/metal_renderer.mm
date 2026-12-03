@@ -110,7 +110,7 @@ struct Backend
     id<MTLFunction> vertex = nil, fragment = nil;
     id<MTLRenderPipelineState> ambientPipeline = nil, presentPipeline = nil;
     id<MTLDepthStencilState> noDepth = nil;
-    id<MTLSamplerState> nearestSampler = nil, presentSampler = nil;
+    id<MTLSamplerState> nearestSampler = nil, linearPresentSampler = nil;
     id<MTLTexture> color = nil, depth = nil, stencil = nil;
     id<MTLTexture> voxelIds = nil;
     id<MTLCommandBuffer> command = nil;
@@ -126,6 +126,7 @@ struct Backend
     std::string name;
     int width = 0, height = 0, vsync = 1;
     bool ready = false, failed = false, initialized = false, suspended = false;
+    bool upscale = false;
 };
 Backend g;
 
@@ -698,7 +699,7 @@ bool metalSupported()
     return supported;
 }
 
-bool metalCreate(SDL_Window *window, int width, int height, int vsync)
+bool metalCreate(SDL_Window *window, int width, int height, int vsync, bool upscale)
 {
     @autoreleasepool
     {
@@ -706,6 +707,7 @@ bool metalCreate(SDL_Window *window, int width, int height, int vsync)
         if (!window || width <= 0 || height <= 0) return fail("Invalid Metal window dimensions");
         g.window = window;
         g.vsync = vsync;
+        g.upscale = upscale;
         g.device = MTLCreateSystemDefaultDevice();
         if (!g.device) return fail("This Mac does not provide a Metal-capable graphics device");
         g.name = g.device.name.UTF8String;
@@ -750,9 +752,9 @@ bool metalCreate(SDL_Window *window, int width, int height, int vsync)
         nearest.anisotropy = 1.f;
         g.nearestSampler = sampler(nearest);
         nearest.minFilter = nearest.magFilter = GL_LINEAR;
-        g.presentSampler = sampler(nearest);
+        g.linearPresentSampler = sampler(nearest);
         if (!g.vertex || !g.fragment || !g.ambientPipeline || !g.presentPipeline || !g.noDepth ||
-            !g.nearestSampler || !g.presentSampler || !createTargets(width, height))
+            !g.nearestSampler || !g.linearPresentSampler || !createTargets(width, height))
         {
             if (!g.failed) fail("Cannot initialize native Metal resources");
             metalDestroy();
@@ -783,11 +785,12 @@ void metalDestroy()
 
 bool metalActive() { return g.ready && g.device != nil; }
 
-bool metalResize(int width, int height)
+bool metalResize(int width, int height, bool upscale)
 {
     @autoreleasepool
     {
         if (!metalActive() || g.failed) return false;
+        g.upscale = upscale;
         if (width <= 0 || height <= 0) { g.suspended = true; return true; }
         if (!g.suspended && width == g.width && height == g.height) return true;
         // Commands retain old targets until completion. Resize requires neither
@@ -843,7 +846,8 @@ bool metalPresent()
         [encoder setRenderPipelineState:g.presentPipeline];
         [encoder setDepthStencilState:g.noDepth];
         [encoder setFragmentTexture:g.color atIndex:0];
-        [encoder setFragmentSamplerState:g.presentSampler atIndex:0];
+        // Keep integer render scaling sharp and retain linear filtering for HiDPI at full scene resolution.
+        [encoder setFragmentSamplerState:g.upscale ? g.nearestSampler : g.linearPresentSampler atIndex:0];
         [encoder setViewport:MTLViewport{0, 0, double(drawable.texture.width), double(drawable.texture.height), 0, 1}];
         [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [encoder endEncoding];

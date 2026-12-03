@@ -33,6 +33,7 @@
 
 #ifdef USE_OPENGL
 # include "glad/glad.h"
+# include "glbuild.h"
 # include "glsurface.h"
 # include "mdsprite.h"
 # ifdef POLYMER
@@ -12000,6 +12001,8 @@ static void PolymostFreeVBOs(void)
 //
 // JBF: davidoption now functions as a windowed-mode flag (0 == windowed, 1 == fullscreen)
 extern char videomodereset;
+static int32_t requestedUpscaleFactor = 1;
+
 int32_t videoSetGameMode(char davidoption, int32_t daupscaledxdim, int32_t daupscaledydim, int32_t dabpp, int32_t daupscalefactor)
 {
 #ifdef USE_OPENGL
@@ -12011,10 +12014,19 @@ int32_t videoSetGameMode(char davidoption, int32_t daupscaledxdim, int32_t daups
 #endif
     daupscaledxdim = max(640, daupscaledxdim);
     daupscaledydim = max(400, daupscaledydim);
+    int32_t const requestedScale = daupscalefactor < 0 ? requestedUpscaleFactor : max(1, daupscalefactor);
 
-    if (in3dmode() && videomodereset == 0 && (davidoption == fullscreen) && (r_displayindex == g_displayindex)
-        && (xres == daupscaledxdim) && (yres == daupscaledydim) && (bpp == dabpp) && (upscalefactor == daupscalefactor))
+    bool const sameVideoMode = in3dmode() && !videomodereset && davidoption == fullscreen && r_displayindex == g_displayindex
+                               && xres == daupscaledxdim && yres == daupscaledydim && bpp == dabpp;
+    if (sameVideoMode && requestedUpscaleFactor == requestedScale)
         return 0;
+
+#ifdef POLYMER
+    // Resizing Polymer's targets alone preserves its existing map and light IDs.
+    bool const resizePolymer = sameVideoMode && rendmode == REND_POLYMER && glrendmode == REND_POLYMER;
+#else
+    constexpr bool resizePolymer = false;
+#endif
 
     Bstrcpy(kensmessage, "!!!! BUILD engine&tools programmed by Ken Silverman of E.G. RI."
                          "  (c) Copyright 1995 Ken Silverman.  Summary:  BUILD = Ken. !!!!");
@@ -12033,9 +12045,10 @@ int32_t videoSetGameMode(char davidoption, int32_t daupscaledxdim, int32_t daups
         polymer_uninit();
     }
 #endif
-    PolymostFreeVBOs();
+    if (!resizePolymer)
+        PolymostFreeVBOs();
 #endif
-    if (videoSetMode(daupscaledxdim,daupscaledydim,dabpp,davidoption) < 0) return -1;
+    if (!resizePolymer && videoSetMode(daupscaledxdim, daupscaledydim, dabpp, davidoption, requestedScale) < 0) return -1;
 
     // Workaround possible bugs in the GL driver
     makeasmwriteable();
@@ -12045,17 +12058,26 @@ int32_t videoSetGameMode(char davidoption, int32_t daupscaledxdim, int32_t daups
     else rendmode = REND_CLASSIC;
 #endif
 
-    upscalefactor = max(1, min(tabledivide32(yres, 200), daupscalefactor));
-    //POGOTODO: Polymost/Polymer could work with upscaling with a couple more changes
-    int32_t scalefactor = upscalefactor;
-#ifdef RENDERTYPESDL
-    if (bpp != 8)
+    requestedUpscaleFactor = requestedScale;
+    upscalefactor = videoClampUpscaleFactor(requestedScale, yres);
+#ifndef RENDERTYPESDL
+    if (bpp == 8)
+        upscalefactor = 1;
 #endif
+#ifdef USE_OPENGL
+    if (!nativeActive())
     {
-        scalefactor = 1;
+        if (bpp == 8 || upscalefactor == 1)
+            buildgl_destroyRenderTarget();
+        else if (!buildgl_resizeRenderTarget({ xres / upscalefactor, yres / upscalefactor }))
+        {
+            LOG_F(WARNING, "OpenGL render scaling is unavailable in this video mode. Rendering at full resolution.");
+            upscalefactor = 1;
+        }
     }
-    xdim = daupscaledxdim/scalefactor;
-    ydim = daupscaledydim/scalefactor;
+#endif
+    xdim = xres / upscalefactor;
+    ydim = yres / upscalefactor;
 
 #ifdef USE_OPENGL
     fxdim = (float) xdim;
@@ -12078,7 +12100,7 @@ int32_t videoSetGameMode(char davidoption, int32_t daupscaledxdim, int32_t daups
     if (searchx < 0) { searchx = halfxdimen; searchy = (ydimen>>1); }
 
 #ifdef USE_OPENGL
-    if (videoGetRenderMode() >= REND_POLYMOST)
+    if (videoGetRenderMode() >= REND_POLYMOST && !resizePolymer)
     {
         polymost_glreset();
         polymost_glinit();
@@ -12089,7 +12111,9 @@ int32_t videoSetGameMode(char davidoption, int32_t daupscaledxdim, int32_t daups
 # ifdef POLYMER
     if (videoGetRenderMode() == REND_POLYMER)
     {
-        if (!polymer_init())
+        if (resizePolymer)
+            polymer_resizeMirrorTarget();
+        else if (!polymer_init())
             rendmode = REND_POLYMOST;
     }
 #endif
@@ -14619,6 +14643,9 @@ void videoSet2dMode(char davidoption, int32_t daupscaledxdim, int32_t daupscaled
     g_lastpalettesum = 0;
     if (videoSetMode(daupscaledxdim,daupscaledydim,8,davidoption) < 0) return;
 
+#ifdef USE_OPENGL
+    buildgl_destroyRenderTarget();
+#endif
     upscalefactor = daupscalefactor;
 
     xdim = daupscaledxdim/upscalefactor;
@@ -15053,16 +15080,17 @@ int32_t videoSetRenderMode(int32_t renderer)
         (videoIsNativeRenderer(renderer) ? renderer : REND_CLASSIC) != nativeRendererMode())
     {
         int const previous = glrendmode;
-        int const oldWidth = xres, oldHeight = yres, oldDepth = bpp, oldScale = upscalefactor;
+        int const oldWidth = xres, oldHeight = yres, oldDepth = bpp;
+        int const oldRenderWidth = xdim, oldRenderHeight = ydim;
         char const oldFullscreen = fullscreen;
         vec2_t const oldViewStart = windowxy1, oldViewEnd = windowxy2;
         glrendmode = renderer;
         videoResetMode();
-        if (videoSetGameMode(fullscreen, xres, yres, bpp, upscalefactor) < 0)
+        if (videoSetGameMode(fullscreen, xres, yres, bpp) < 0)
         {
             glrendmode = previous;
             videoResetMode();
-            if (videoSetGameMode(oldFullscreen, oldWidth, oldHeight, oldDepth, oldScale) < 0)
+            if (videoSetGameMode(oldFullscreen, oldWidth, oldHeight, oldDepth) < 0)
             {
                 LOG_F(ERROR, "Could not restore the previous renderer after a video mode failure.");
                 Bexit(EXIT_FAILURE);
@@ -15073,7 +15101,9 @@ int32_t videoSetRenderMode(int32_t renderer)
         // Recreating the graphics API resets the view to the full window.
         // Keep the game's HUD borders and camera projection when only the
         // renderer changes, including console switches at the same pixel depth.
-        videoSetViewableArea(oldViewStart.x, oldViewStart.y, oldViewEnd.x, oldViewEnd.y);
+        videoSetViewableArea(scale(oldViewStart.x, xdim, oldRenderWidth), scale(oldViewStart.y, ydim, oldRenderHeight),
+                             scale(oldViewEnd.x + 1, xdim, oldRenderWidth) - 1,
+                             scale(oldViewEnd.y + 1, ydim, oldRenderHeight) - 1);
     }
 #endif
     buildgl_resetStateAccounting();

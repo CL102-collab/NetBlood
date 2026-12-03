@@ -501,11 +501,11 @@ static int osdcmd_vidmode(osdcmdptr_t parm)
         break;
     }
 
-    if (videoSetGameMode(newfs,newwidth,newheight,newbpp,upscalefactor))
+    if (videoSetGameMode(newfs, newwidth, newheight, newbpp))
     {
         initprintf("vidmode: Mode change failed!\n");
         videoResetMode();
-        if (videoSetGameMode(ud.setup.fullscreen, ud.setup.xdim, ud.setup.ydim, ud.setup.bpp, upscalefactor))
+        if (videoSetGameMode(ud.setup.fullscreen, ud.setup.xdim, ud.setup.ydim, ud.setup.bpp))
             G_GameExit("vidmode: Reset failed!\n");
     }
     // Keep settings consistent with the actual mode, including after a failed switch.
@@ -1292,15 +1292,22 @@ static int osdcmd_printtimes(osdcmdptr_t UNUSED(parm))
 
 static int osdcmd_cvar_set_game(osdcmdptr_t parm)
 {
+    int const previousUpscaleFactor = ud.detail;
     int const r = osdcmd_cvar_set(parm);
 
     if (r != OSDCMD_OK) return r;
 
     if (!Bstrcasecmp(parm->name, "r_upscalefactor"))
     {
-        if (in3dmode())
+        if (parm->numparms && in3dmode())
         {
-            videoSetGameMode(fullscreen, xres, yres, bpp, ud.detail);
+            if (videoSetGameMode(fullscreen, xres, yres, bpp, ud.detail) < 0)
+            {
+                ud.detail = previousUpscaleFactor;
+                if (videoSetGameMode(fullscreen, xres, yres, bpp) < 0)
+                    G_GameExit("Could not restore the previous video mode after changing render scale.\n");
+            }
+            G_UpdateScreenArea();
         }
     }
     else if (!Bstrcasecmp(parm->name, "r_size"))
@@ -1540,7 +1547,7 @@ int32_t registerosdcommands(void)
         { "r_shadows", "enable/disable sprite and model shadows", (void *)&ud.shadows, CVAR_BOOL, 0, 1 },
         { "r_size", "change size of viewable area", (void *)&ud.screen_size, CVAR_INT|CVAR_FUNCPTR, 0, 64 },
         { "r_rotatespritenowidescreen", "pass bit 1024 to all CON rotatesprite calls", (void *)&g_rotatespriteNoWidescreen, CVAR_BOOL|CVAR_FUNCPTR, 0, 1 },
-        { "r_upscalefactor", "increase performance by rendering at upscalefactor less than the screen resolution and upscale to the full resolution in the software renderer", (void *)&ud.detail, CVAR_INT|CVAR_FUNCPTR, 1, 16 },
+        { "r_upscalefactor", "divide the video mode's width and height by this factor, then upscale the frame (1 = full resolution)", (void *)&ud.detail, CVAR_INT|CVAR_FUNCPTR, 1, 16 },
         { "r_precache", "enable/disable the pre-level caching routine", (void *)&ud.config.useprecache, CVAR_BOOL, 0, 1 },
 
         { "r_ambientlight", "sets the global map light level",(void *)&r_ambientlight, CVAR_FLOAT|CVAR_FUNCPTR, 0, 10 },

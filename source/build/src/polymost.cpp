@@ -3852,7 +3852,7 @@ static void polymost_waitForSubBuffer(uint32_t subBufferIndex)
                 LOG_F(ERROR, "Error 0x%X waiting for OpenGL stream buffer.", glGetError());
                 r_persistentStreamBuffer = 0;
                 videoResetMode();
-                if (videoSetGameMode(fullscreen,xres,yres,bpp,upscalefactor))
+                if (videoSetGameMode(fullscreen, xres, yres, bpp))
                 {
                     LOG_F(ERROR, "Unable to set video mode! Please ensure r_persistentStreamBuffer is disabled (= 0) and try restarting the game.");
                     Bexit(EXIT_FAILURE);
@@ -10862,7 +10862,7 @@ static int osdcmd_cvar_set_polymost(osdcmdptr_t parm)
             {
                 texcache_invalidate();
                 videoResetMode();
-                if (videoSetGameMode(fullscreen,xres,yres,bpp,upscalefactor))
+                if (videoSetGameMode(fullscreen, xres, yres, bpp))
                     LOG_F(ERROR, "Unable to set video mode!");
             }
 

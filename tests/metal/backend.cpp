@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "metal_renderer.h"
 #include <SDL.h>
+#include <SDL_metal.h>
 #include <glad/glad.h>
 #include <algorithm>
 #include <cstdio>
@@ -1075,6 +1076,23 @@ void lifecycle(SDL_Window *window)
     triangle(state, 0.f, 1.f, 0.f);
     pixel("resized target", 0, 255, 0, 80, 80);
     require(metalPresent(), "present resized target");
+
+    int drawableWidth, drawableHeight;
+    SDL_Metal_GetDrawableSize(window, &drawableWidth, &drawableHeight);
+    require(drawableWidth >= 96 && drawableHeight >= 96, "drawable has the requested output size");
+    require(metalResize(48, 48, true), "resize the scene independently of the drawable");
+    triangle(defaults(48, 48), 1.f, 0.f, 1.f);
+    pixel("scaled target includes its last pixel", 255, 0, 255, 47, 47);
+    pixel("scaled target clips readback beyond its edge", 0, 0, 0, 48, 47);
+    require(metalPresent(), "present the scaled target to the full drawable");
+    int scaledDrawableWidth, scaledDrawableHeight;
+    SDL_Metal_GetDrawableSize(window, &scaledDrawableWidth, &scaledDrawableHeight);
+    require(scaledDrawableWidth == drawableWidth && scaledDrawableHeight == drawableHeight,
+            "render scale preserves the drawable size");
+    require(metalResize(96, 96), "restore a full-resolution scene");
+    triangle(state, 0.f, 1.f, 0.f);
+    pixel("restored scene covers the full window", 0, 255, 0, 95, 95);
+
     metalSetVsync(1);
     triangle(state, 0.f, 0.f, 1.f);
     require(metalPresent(), "present after changing vsync");

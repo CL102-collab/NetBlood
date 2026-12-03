@@ -4420,7 +4420,7 @@ static void Menu_EntryLinkActivate(MenuEntry_t *entry)
 
         r_borderless = newborderless;
 
-        if (videoSetGameMode(n.flags, n.xdim, n.ydim, n.bppmax, upscalefactor) < 0)
+        if (videoSetGameMode(n.flags, n.xdim, n.ydim, n.bppmax) < 0)
         {
             r_borderless = pborderless;
 #ifdef USE_OPENGL
@@ -4428,7 +4428,7 @@ static void Menu_EntryLinkActivate(MenuEntry_t *entry)
 #endif
             videoResetMode();
 
-            if (videoSetGameMode(p.flags, p.xdim, p.ydim, p.bppmax, upscalefactor) < 0)
+            if (videoSetGameMode(p.flags, p.xdim, p.ydim, p.bppmax) < 0)
             {
                 videoSetRenderMode(prend);
                 G_GameExit("Failed restoring old video mode.");
@@ -4572,6 +4572,17 @@ static int32_t Menu_EntryOptionModify(MenuEntry_t *entry, int32_t newOption)
     else if (entry == &ME_GAMESETUP_UPDATES)
         ud.config.LastUpdateCheck = 0;
 #endif
+    else if (entry == &ME_DISPLAYSETUP_UPSCALING && in3dmode())
+    {
+        if (videoSetGameMode(fullscreen, xres, yres, bpp, newOption) < 0)
+        {
+            if (videoSetGameMode(fullscreen, xres, yres, bpp) < 0)
+                G_GameExit("Could not restore the previous video mode after changing render scale.\n");
+            G_UpdateScreenArea();
+            return -1;
+        }
+        G_UpdateScreenArea();
+    }
     else if (entry == &ME_GAMESETUP_WEAPSWITCH_PICKUP)
     {
         ud.weaponswitch &= ~(1|4);
@@ -4707,13 +4718,6 @@ static void Menu_EntryOptionDidModify(MenuEntry_t *entry)
         entry == &ME_PLAYER_COLOR ||
         entry == &ME_PLAYER_TEAM)
         G_UpdatePlayerFromMenu();
-    else if (entry == &ME_DISPLAYSETUP_UPSCALING)
-    {
-        if (in3dmode())
-        {
-            videoSetGameMode(fullscreen, xres, yres, bpp, ud.detail);
-        }
-    }
 #ifdef USE_OPENGL
     else if (entry == &ME_DISPLAYSETUP_ANISOTROPY || entry == &ME_DISPLAYSETUP_TEXFILTER)
         gltexapplyprops();
@@ -4733,7 +4737,7 @@ static void Menu_EntryOptionDidModify(MenuEntry_t *entry)
     if (domodechange)
     {
         videoResetMode();
-        if (videoSetGameMode(fullscreen, xres, yres, bpp, upscalefactor))
+        if (videoSetGameMode(fullscreen, xres, yres, bpp))
             OSD_Printf("restartvid: Reset failed...\n");
         onvideomodechange(ud.setup.bpp>8);
         G_RefreshLights();
