@@ -422,6 +422,7 @@ int32_t A_MoveSprite(int32_t spriteNum, vec3_t const * const change, uint32_t cl
     int returnValue =
     clipmove((vec3_t *)pSprite, &newSectnum, change->x << 13, change->y << 13, clipDist, ZOFFSET6, ZOFFSET6, clipType);
     pSprite->z = oldZ;
+    int const clipSectnum = newSectnum;
 
     if (isEnemy)
     {
@@ -494,7 +495,11 @@ int32_t A_MoveSprite(int32_t spriteNum, vec3_t const * const change, uint32_t cl
 #endif
     }
     else if (returnValue == 0)
-        returnValue = 16384+newSectnum;
+    {
+        // DOS Duke uses clipmove's sector even when it is -1. The resulting
+        // 16383 keeps an exploding projectile at its new horizontal position.
+        returnValue = 16384 + (Demo_IsPlayingLegacyDuke() ? clipSectnum : newSectnum);
+    }
 
     return returnValue;
 }
