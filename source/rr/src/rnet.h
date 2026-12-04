@@ -11,6 +11,8 @@ struct _ENetPeer;
 // Rednukem's authoritative protocol is independent of Blood and of legacy demos.
 namespace rnet
 {
+namespace rules { struct HostSettings; }
+
 constexpr uint32_t Protocol = 1;
 constexpr unsigned TickRate = 30;
 constexpr size_t MaxMessage = 16u * 1024u * 1024u;
@@ -43,6 +45,10 @@ void broadcast(uint8_t type, const std::vector<uint8_t>& data, bool reliable = t
 void disconnect(const std::string& reason = std::string());
 void reject(int player, const std::string& reason);
 void connect(const std::string& address);
+void setPassword(const char* password);
+bool canHost();
+bool startListen(const std::string& map, int players, int port, const char* password,
+                 const rules::HostSettings& settings, std::string& error);
 bool passwordRetryPending();
 void retryPassword();
 void cancelPasswordPrompt();
@@ -55,6 +61,7 @@ void contentReady(int player);
 void fail(const std::string& reason);
 void status();
 void pump();
+void updateConnections();
 void startup();
 void shutdown();
 void gameTick();

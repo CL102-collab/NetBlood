@@ -302,8 +302,9 @@ def main():
         uri_client.stop()
         require(peer.connections == 2, 'dedicated or opted-out portable clients unexpectedly contacted Discord')
         cold.command_text('net_disconnect')
-        # Main Join Game -> optional masked password -> custom UDP port -> Connect.
-        for key in (KEY_HOME, KEY_DOWN, KEY_ENTER, KEY_HOME, KEY_DOWN, KEY_DOWN, KEY_ENTER):
+        # Multiplayer -> Join a Game -> Password -> Port -> Connect.
+        for key in (KEY_HOME, KEY_DOWN, KEY_ENTER, KEY_HOME, KEY_DOWN, KEY_ENTER,
+                    KEY_HOME, KEY_DOWN, KEY_DOWN, KEY_ENTER):
             tap(cold, key)
         cold.enter_text(protected_password)
         for key in (KEY_ENTER, KEY_UP, KEY_ENTER):
@@ -316,7 +317,7 @@ def main():
         for key in (KEY_END, KEY_ENTER):
             tap(cold, key)
         cold.wait(lambda text: 'NET content ready ' in text[offset:],
-                  'main Join Game menu with optional password and custom port', args.timeout)
+                  'Join a Game menu with optional password and custom port', args.timeout)
         result['phases']['main-join-menu-password-and-port'] = True
         result['passed'] = True
     except (Failure, discord.Failure, OSError, subprocess.SubprocessError, KeyError, IndexError) as error:

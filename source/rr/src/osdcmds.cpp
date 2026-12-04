@@ -1115,8 +1115,7 @@ static int osdcmd_password(osdcmdptr_t parm)
             OSD_Printf("Password cannot contain control characters.\n");
             return OSDCMD_OK;
         }
-    Bmemset(g_netPassword, 0, sizeof(g_netPassword));
-    Bstrncpyz(g_netPassword, value, sizeof(g_netPassword));
+    rnet::setPassword(value);
 
     return OSDCMD_OK;
 }

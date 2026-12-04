@@ -48,9 +48,17 @@ usual Rednukem resource options, such as `-j`, `-g`, `-game_dir`, `-x`, and `-h`
 The default UDP port is **23513**, and server capacity is **1–16** players,
 defaulting to 16. `-dedicated` enables hosting without requiring `-server`.
 
-The main menu's **Join Game** screen accepts a server address, port, and optional
-masked password. Protected connections, including Discord invitations and URI
-links, open a password prompt when needed. Submit the password to retry, or press
+From the main menu, choose **Multiplayer → Host a Game** to start a graphical
+host. Set the player limit, UDP port, game mode, episode and map, friendly fire,
+and weapon behavior. Editions with custom map support offer **User Map** under
+Episode. **More Rules** includes monster behavior, difficulty, item and inventory
+respawns, keys, auto aim, and score and time limits. Set a password if needed,
+then select **Start Game**. Use **End Game** to stop hosting and return to the
+title menu.
+
+**Multiplayer → Join a Game** accepts a server address, port, and optional masked
+password. Protected connections, including Discord invitations and URI links,
+open a password prompt when needed. Submit the password to retry, or press
 Escape to cancel. The console equivalent is `password "example password"`;
 `password ""` clears it. Passwords support up to 128 bytes and travel over the
 game connection without encryption; they are never embedded in join links.

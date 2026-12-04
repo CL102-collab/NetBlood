@@ -90,7 +90,10 @@ supports `SANITIZE=1`.
 Network map validation supports binary Build versions 7–9 up to 16 MiB;
 text-format maps are unsupported.
 
-The listen suite checks host movement and camera motion after a remote player
+The listen suite starts a session through Host a Game and joins it through
+Join a Game. It covers retrying after an occupied port, applying the selected
+player limit, map and game rules, and ending the session from the menu.
+Its command-line host case checks movement and camera motion after a remote player
 joins, three reconnects in the same client process across map changes, and a
 graphical player using slot 15 while fourteen additional ENet peers hold the
 other remote slots. It also checks both disconnect commands and repeats a listen

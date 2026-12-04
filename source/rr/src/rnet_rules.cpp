@@ -282,6 +282,24 @@ bool respawnMarker(int n)
     return weaponTile(sprite[n].picnum) ? settings.weaponStay == 3 : settings.items == 2;
 }
 
+void setHostSettings(const HostSettings& host)
+{
+    // A previous connection may have supplied its own match rules.
+    settings = Settings{};
+    settings.mode = clamp(host.mode, 0, 2);
+    settings.friendlyFire = host.friendlyFire != 0;
+    settings.fragLimit = clamp(host.fragLimit, 0, 65535);
+    settings.timeLimit = clamp(host.timeLimit, 0, 10080);
+    settings.difficulty = clamp(host.difficulty, 0, 4);
+    settings.autoAim = host.autoAim != 0;
+    settings.weaponStay = clamp(host.weaponStay, 0, 3);
+    settings.items = clamp(host.items, 0, 2);
+    settings.monsters = host.monsters < 0 ? (coop() ? 1 : 0) : clamp(host.monsters, 0, 2);
+    settings.inventory = host.inventory != 0;
+    settings.keys = host.keys != 0;
+    mapIndex = maps.empty() ? 0 : maps.size() - 1;
+}
+
 void applySettings()
 {
     if (!active()) return;
