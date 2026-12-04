@@ -1284,7 +1284,7 @@ int32_t registerosdcommands(void)
         { "mus_device", "music device", (void *)&MusicDevice, CVAR_INT, 0, kMusicDeviceOgg },
         { "mus_ogg_folder", "folder containing OGG music for the OGG driver", gOggMusicFolder, CVAR_STRING, 0, sizeof(gOggMusicFolder) },
         { "mus_redbook", "enables/disables redbook audio", (void *)&CDAudioToggle, CVAR_BOOL, 0, 1 },
-        { "net_packetcopies", "total identical UDP datagrams per send (default 3)", (void *)&gNetPacketCopies, CVAR_INT, 1, 8 },
+        { "net_packetcopies", "total UDP datagrams per send (default 1)", (void *)&gNetPacketCopies, CVAR_INT, 1, 8 },
         { "net_snapshotrate", "server snapshots per second (simulation remains 30 Hz)", (void *)&gNetSnapshotRate, CVAR_INT, 1, 30 },
         { "net_lagometer", "show snapshot latency, interpolation and packet loss", (void *)&gNetLagometer, CVAR_BOOL, 0, 1 },
         { "net_stun_server", "next hosted game's STUN discovery: auto (Google), off, or host:port", (void *)gNetStunServer, CVAR_STRING|CVAR_FUNCPTR, 0, sizeof(gNetStunServer) },

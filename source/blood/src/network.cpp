@@ -124,7 +124,7 @@ PKT_STARTGAME gPacketStartGame;
 
 extern void MenuSetupEpisodeInfo(void);
 
-int gNetPacketCopies = 3;
+int gNetPacketCopies = 1;
 int gNetSnapshotRate = 20;
 static_assert(kWeaponMax == netwire::WeaponCount, "Update the wire weapon range when adding weapons");
 static_assert(netmap::MaxBytes == netwire::MaxMapBytes, "Map storage and wire limits must agree");

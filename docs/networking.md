@@ -368,7 +368,7 @@ game uses its usual in-game console. Settings can also be placed in
 | --- | --- |
 | `net_status` | Session, player, scoreboard, snapshot, prediction and UDP statistics. |
 | `cl_interpolate 1` | Client view interpolation; enabled by default. |
-| `net_packetcopies 3` | Total identical UDP copies per transmission; range 1–8, default 3. |
+| `net_packetcopies 1` | Total UDP datagrams per transmission, including the original. Range 1–8. |
 | `net_snapshotrate 20` | Server snapshots per second; range 1–30, default 20. Simulation stays at 30 Hz. |
 | `net_lagometer 1` | Enable the network graph; `0` hides it. |
 | `net_disconnect` | Leave the current network session or packet playback. |
@@ -377,13 +377,12 @@ game uses its usual in-game console. Settings can also be placed in
 | `restartmap` | Server restarts the current map. |
 | `quit` | Exit; the dedicated server closes its session normally. |
 
-`net_packetcopies` counts the original send: `3` means three datagrams in total,
-not one original plus three extra copies. Copies have the same ENet sequence,
-fragment and acknowledgement identifiers, so they do not execute input or
-presentation events repeatedly. Extra sends increase bandwidth use. ENet still
-provides ordered reliable control messages and retransmission, while command
-and snapshot updates use separate channels. Multiple recent commands are also
-included in input messages to recover ordinary packet loss.
+By default, each endpoint sends one copy of each UDP datagram. Higher
+`net_packetcopies` settings send identical datagrams with the same ENet
+identifiers, so receivers discard the duplicates. Clients include up to eight
+recent unacknowledged commands in each input message, so a later message can
+recover commands from a lost datagram. ENet retransmits reliable control
+messages as needed. Input and snapshot updates use separate channels.
 
 Only the server chooses maps and match rules. Clients can change presentation
 settings without changing authoritative gameplay.

@@ -516,15 +516,17 @@ def main():
             report = relay.report()
             require(not report["counters"].get("queue_overflow", 0) and
                     not report["counters"].get("socket_backpressure_drop", 0), "test relay overflowed its own bounded resources")
+            # Reliable retransmissions can still produce identical datagrams.
             for direction in ("client_to_server", "server_to_client"):
-                require(report["identical_datagram_multiplicity"][direction].get(3, 0) > 0,
-                        "default game transport did not emit three identical datagram copies")
+                multiplicity = report["identical_datagram_multiplicity"][direction]
+                require(multiplicity.get(1, 0) * 2 > sum(multiplicity.values()),
+                        f"{direction}: expected most datagrams to be sent once by default")
         for game in games:
             require(game.process.returncode == 0 and not game.forced, f"{game.name} did not shut down cleanly")
             require(not re.search(r"NET (?:apply snapshot|capture failed|invalid bootstrap|local map CRC mismatch|snapshot verification failed)|AddressSanitizer|runtime error:|Segmentation fault",
                                   game.text()+game.console()), f"{game.name} reported a runtime/snapshot error")
             for status in records(game.text(), "NET status "):
-                require(status["copies"] == "3", f"{game.name}: packet copies default changed")
+                require(status["copies"] == "1", f"{game.name}: expected one datagram copy by default")
         result["passed"] = True
     except (Failure, OSError, subprocess.SubprocessError) as error:
         result["failures"].append(str(error))
