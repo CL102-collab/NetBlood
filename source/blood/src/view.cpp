@@ -194,6 +194,7 @@ int pcBackground;
 int gViewMode = 3;
 int gViewSize = 2;
 int32_t gShowPlayerFrags = 0;
+bool gShowScoreboard = false;
 
 bool gPrediction = true;
 
@@ -1932,7 +1933,7 @@ bool viewDrawScoreboard()
 {
     bool const intermission = netIntermissionActive();
     if (gGameOptions.nGameType == kGameTypeSinglePlayer
-        || (!intermission && (!BUTTON(gamefunc_Show_Scoreboard) || gInputMode != INPUT_MODE_0))
+        || (!intermission && (!gShowScoreboard || gInputMode != INPUT_MODE_0))
         || gGameMenuMgr.m_bActive || OSD_GetRowsCur() > 0) return false;
     int endpointColor;
     std::string const endpoint = netGetScoreboardEndpoint(endpointColor);
@@ -2125,7 +2126,7 @@ const char *viewCoopControlKey(int control)
     return nullptr;
 }
 
-void viewDrawCoopStatus()
+void viewDrawCoopStatus(int leftHudY)
 {
     if (netCoopLifeLimit() <= 0)
         return;
@@ -2146,7 +2147,6 @@ void viewDrawCoopStatus()
         }
         viewDrawText(3, buffer, 8, y, -128, 0, 0, 1, RS_ALIGN_L);
     };
-    // Below the left-side vote panel and above the bottom status bar.
     char text[128];
     if (netCoopPlayerIsDowned(myconnectindex))
     {
@@ -2168,10 +2168,11 @@ void viewDrawCoopStatus()
         Bsnprintf(text, sizeof(text), "Spectating %s", gProfile[gViewIndex].name);
     else
         Bstrcpy(text, "Waiting for a teammate to respawn");
-    line(text, 112);
+    int const y = std::max(112, leftHudY);
+    line(text, y);
     const char *key = viewCoopControlKey(gamefunc_See_Coop_View);
     Bsnprintf(text, sizeof(text), "%s: next player", key ? key : "See Coop View");
-    line(text, 121);
+    line(text, y + 9);
 }
 } // namespace
 
@@ -4900,8 +4901,18 @@ RORHACK:
     {
         viewDrawInterface(delta);
         netLagDraw(playerHudHeight);
-        netDrawMapVote();
-        viewDrawCoopStatus();
+        // Start below the map title, then stack the left-side notices.
+        int leftHudY = netDrawMapVote(70);
+        if (!intermission && !gShowScoreboard && gGameOptions.nGameType != kGameTypeSinglePlayer
+            && gMe && gMe->pXSprite && gMe->pXSprite->health == 0
+            && !netCoopPlayerIsDowned(myconnectindex))
+        {
+            viewDrawText(3, "F11 shows scoreboard", 8, leftHudY, -128, 0, 0, 1, RS_ALIGN_L);
+            leftHudY += 9;
+            // A reduced viewport can leave the hint on the frame border.
+            viewUpdatePages();
+        }
+        viewDrawCoopStatus(leftHudY);
         if (IsPlayerSprite(gView->pSprite) && (gView->hand == 1))
         {
             int zn = ((gView->zWeapon-gView->zView-(12<<8))>>7)+220;

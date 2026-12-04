@@ -191,6 +191,6 @@ void netCallMapVote(const char* action, const char* mapName);
 void netCastMapVote(bool yes);
 void netListVoteMaps();
 void netPrintVoteStatus();
-void netDrawMapVote();
+int netDrawMapVote(int y);
 const netscoreboard::State& netGetScoreboard();
 bool netScoreboardRowIsLocal(const netscoreboard::Row& row);

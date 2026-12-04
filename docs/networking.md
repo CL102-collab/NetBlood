@@ -408,12 +408,12 @@ Reference: id Software's
 
 ## Scoreboard
 
-Hold **F11** to show the multiplayer scoreboard. F1 already opens Help, and the
-other function keys have existing actions. `Show Scoreboard` is available in
-the keyboard controls menu for remapping. An existing custom F11 binding is
-preserved. When upgrading an older configuration, an unbound F7 can be used
-instead; F7 normally selects chase view. If both keys are occupied, choose a
-binding in the controls menu.
+Press **F11** to open the multiplayer scoreboard and press it again to close it.
+F1 already opens Help, and the other function keys have existing actions.
+`Show Scoreboard` is available in the keyboard controls menu for remapping.
+An existing custom F11 binding is preserved. When upgrading an older
+configuration, an unbound F7 can be used instead. F7 normally selects chase
+view. If both keys are occupied, choose a binding in the controls menu.
 
 The player grid at the top of the screen is hidden by default. Enter
 `r_playerfrags 1` in the console to show it or `r_playerfrags 0` to hide it.

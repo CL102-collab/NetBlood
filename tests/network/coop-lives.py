@@ -166,15 +166,16 @@ def main():
     def screenshot(game, name, scoreboard=False):
         if args.skip_screenshots:
             return
-        focus_window(game)
         if scoreboard:
-            game.key(68, True)  # F11, explicitly bound above.
+            press(game, 68)  # F11, explicitly bound above.
+        else:
+            focus_window(game)
         try:
             time.sleep(0.4)
             result["screenshots"][name] = capture_window(game, root / (name + ".png"))
         finally:
             if scoreboard:
-                game.key(68, False)
+                press(game, 68)
 
     def move_until(host, game, slot, scan, predicate, description):
         focus_window(game)

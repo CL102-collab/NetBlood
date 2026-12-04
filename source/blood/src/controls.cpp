@@ -37,6 +37,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "map2d.h"
 #include "messages.h"
 #include "network.h"
+#include "osd.h"
 #include "view.h"
 #ifdef NOONE_EXTENSIONS
 #include "nnexts.h"
@@ -224,6 +225,9 @@ void ctrlGetInput(void)
         gInput.keyFlags.lookCenter = 1;
 
     CONTROL_GetInput(&info);
+    if (BUTTONJUSTPRESSED(gamefunc_Show_Scoreboard) && gGameOptions.nGameType != kGameTypeSinglePlayer
+        && !netIntermissionActive() && OSD_GetRowsCur() <= 0)
+        gShowScoreboard = !gShowScoreboard;
 #ifdef NOONE_EXTENSIONS
     if (!controlsDisabled)
 #endif

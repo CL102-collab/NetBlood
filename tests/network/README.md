@@ -840,8 +840,9 @@ python3 tests/network/scoreboard.py \
 ```
 
 Run under X11/Xvfb. Screenshots use the same Pillow/ImageMagick/Xlib dependencies
-as the cinematic harness; `--skip-screenshots` omits captures. The default F11
-binding is exercised by holding the key, and a second client verifies that an
+as the cinematic harness. `--skip-screenshots` omits captures. The screenshots
+capture the scoreboard after the first F11 press and release, and gameplay after
+the second. A second client uses a remapped scoreboard key and verifies that an
 existing custom F11 command remains intact. Local clients must show unknown
 country placeholders. A separately labeled synthetic packet-demo copy replaces
 only country metadata with known ISO codes to check colored flag rendering;

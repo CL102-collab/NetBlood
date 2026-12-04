@@ -3144,6 +3144,7 @@ void netInitialize(bool bConsole)
 }
 void netDeinitialize(void)
 {
+    gShowScoreboard = false;
     netLagCompensationReset();
     netServerCancelIntermission();
     stopLocalCinematic();
@@ -4177,11 +4178,11 @@ void netPrintVoteStatus()
     request.command = netwire::VoteCommand::QueryStatus;
     submitVoteRequest(request);
 }
-void netDrawMapVote()
+int netDrawMapVote(int y)
 {
-    if (gDedicated || !netIsLive() || !gGameStarted) return;
+    if (gDedicated || !netIsLive() || !gGameStarted) return y;
     auto status = displayedVote();
-    if (status.state != netwire::VoteState::Active) return;
+    if (status.state != netwire::VoteState::Active) return y;
     char heading[128], tally[128], threshold[64];
     if (status.action == 4) Bsnprintf(heading, sizeof(heading), "VOTE: Shuffle teams + restart");
     else Bsnprintf(heading, sizeof(heading), "MAP VOTE: %.100s", status.action == 1 ? status.target.c_str()
@@ -4190,7 +4191,7 @@ void netDrawMapVote()
     Bsnprintf(threshold, sizeof(threshold), "%u of %u YES required", status.required, status.eligible);
     const char* prompt = demoPlayback ? "Recorded vote" : status.voted ? "Your vote has been counted"
         : status.canVote ? "Console: vote yes / vote no" : "You joined after this vote started";
-    auto drawLine = [](const char* text, int y)
+    auto drawLine = [&y](const char* text)
     {
         char line[128];
         Bsnprintf(line, sizeof(line), "%s", text);
@@ -4204,12 +4205,13 @@ void netDrawMapVote()
             viewGetFontInfo(3, line, &width, nullptr);
         }
         viewDrawText(3, line, 8, y, -128, 0, 0, 1, RS_ALIGN_L);
+        y += 9;
     };
-    // The map title occupies the center of the screen at y=50 after a load.
-    drawLine(heading, 70);
-    drawLine(tally, 79);
-    drawLine(threshold, 88);
-    drawLine(prompt, 97);
+    drawLine(heading);
+    drawLine(tally);
+    drawLine(threshold);
+    drawLine(prompt);
+    return y;
 }
 void netPrintStatus()
 {

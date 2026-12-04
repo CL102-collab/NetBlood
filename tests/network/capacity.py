@@ -132,12 +132,11 @@ def main():
         if args.scoreboard_screenshot:
             focus_window(high_client)
             high_client.command_text('bind F11 "gamefunc_Show_Scoreboard"')
-            high_client.key(68, True)
+            tap(high_client, 68)
             try:
-                high_client.input_barrier()
                 result["scoreboard_screenshot"] = capture_window(high_client, root / "scoreboard-16.png")
             finally:
-                high_client.key(68, False)
+                tap(high_client, 68)
 
         excess = connect("client-over-capacity")
         excess.wait(lambda text: "NET rejected: Server full" in text, "server-full rejection", args.timeout)

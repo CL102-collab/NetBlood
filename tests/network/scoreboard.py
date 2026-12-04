@@ -181,13 +181,18 @@ def main():
         return game.text()[offset:]
 
     def picture(game, name, key=68):
+        def toggle():
+            game.key(key, True)
+            game.input_barrier()
+            game.key(key, False)
+            game.input_barrier()
+
         focus_window(game)
-        game.key(key, True)  # F11 by default; hold, do not toggle.
+        toggle()
         try:
-            time.sleep(0.3)
             return capture_window(game, root / f"{name}.png")
         finally:
-            game.key(key, False)
+            toggle()
 
     try:
         port = free_port()
@@ -250,7 +255,7 @@ def main():
             result["scoreboard"] = picture(first, "scoreboard")
             result["remapped_scoreboard"] = picture(second, "scoreboard-custom-key", key=10)
             time.sleep(0.25)
-            result["released"] = capture_window(first, root / "scoreboard-released.png")
+            result["closed"] = capture_window(first, root / "scoreboard-closed.png")
 
         first.command_text("net_record scoreboard.nbpd")
         late = client("late-client", port, "Duke_New", custom=True, free_f7=True)
