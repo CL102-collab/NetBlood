@@ -314,11 +314,11 @@ std::string numericAddress(ENetAddress address)
     return text;
 }
 
-std::string endpointUri(const ENetAddress& address)
+std::string numericEndpoint(const ENetAddress& address)
 {
     std::string const name = numericAddress(address);
     if (name.empty()) return {};
-    return PublicEndpointScheme + (name.find(':') == std::string::npos ? name : "[" + name + "]") + ":" + std::to_string(address.port);
+    return (name.find(':') == std::string::npos ? name : "[" + name + "]") + ":" + std::to_string(address.port);
 }
 
 void resolveStunLookup(std::shared_ptr<StunLookup> const& lookup)
@@ -486,7 +486,8 @@ void updateStun()
     stun.pump(now);
     ENetAddress observed;
     unsigned portChanges = 0;
-    std::string const discovered = stun.discoveredAddress(observed, &portChanges) ? endpointUri(observed) : "";
+    std::string discovered = stun.discoveredAddress(observed, &portChanges) ? numericEndpoint(observed) : "";
+    if (!discovered.empty()) discovered.insert(0, PublicEndpointScheme);
     if (serverPublicEndpoint != discovered)
     {
         serverPublicEndpoint = discovered;
@@ -2800,6 +2801,18 @@ const char* netGetListenStunEndpoint(int* colorIndex)
     UNREFERENCED_PARAMETER(colorIndex);
     return nullptr;
 #endif
+}
+std::string netGetScoreboardEndpoint(int& colorIndex)
+{
+    colorIndex = 0;
+    if (const char* endpoint = netGetListenStunEndpoint(&colorIndex))
+        return endpoint;
+#ifndef NETCODE_DISABLE
+    // A client displays the connected peer's endpoint, which may differ from the advertised STUN mapping.
+    if (!demoPlayback && netIsClient() && serverPeer && serverPeer->state == ENET_PEER_STATE_CONNECTED)
+        return numericEndpoint(serverPeer->address);
+#endif
+    return {};
 }
 bool netGetPresenceInfo(NetPresenceInfo& info)
 {

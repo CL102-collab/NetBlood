@@ -1890,11 +1890,11 @@ void scoreboardFlag(const char *country, int x, int y, int scale, bool compact)
         }
 }
 
-constexpr uint32_t listenStunColors[kNetStunEndpointColors] = {
+constexpr uint32_t endpointPortColors[kNetStunEndpointColors] = {
     0xffdf75, 0x8ab7ff, 0x9de875, 0xff8585, 0xd5a2ff, 0x77eddf, 0xffad6b, 0xff89dc,
 };
 
-void scoreboardStunText(const char *message, int x, int y, int scale, uint32_t portColor, bool small, bool right = false)
+void scoreboardEndpointText(const char *message, int x, int y, int scale, uint32_t portColor, bool small, bool right = false)
 {
     // The final colon is the separator even when the address is IPv6.
     const char *separator = Bstrrchr(message, ':');
@@ -1923,7 +1923,7 @@ void viewDrawListenStunEndpoint()
     int const y = (ydim - 8 * scale) / 2;
     scoreboardCanvasBegin();
     scoreboardText(message, x + scale, y + scale, scale, 0x000000, small);
-    scoreboardStunText(message, x, y, scale, listenStunColors[colorIndex], small);
+    scoreboardEndpointText(message, x, y, scale, endpointPortColors[colorIndex], small);
     scoreboardCanvasEnd();
     viewUpdatePages();
 }
@@ -1935,8 +1935,9 @@ bool viewDrawScoreboard()
         || (!intermission && (!BUTTON(gamefunc_Show_Scoreboard) || gInputMode != INPUT_MODE_0))
         || gGameMenuMgr.m_bActive || OSD_GetRowsCur() > 0) return false;
     int endpointColor;
-    const char *endpoint = netGetListenStunEndpoint(&endpointColor);
-    bool const hasFooter = !intermission || endpoint;
+    std::string const endpoint = netGetScoreboardEndpoint(endpointColor);
+    bool const hasEndpoint = !endpoint.empty();
+    bool const hasFooter = !intermission || hasEndpoint;
     auto rows = netGetScoreboard().rows;
     bool const teams = gGameOptions.nGameType == kGameTypeTeams;
     bool const coopLives = netCoopLifeLimit() > 0;
@@ -1959,7 +1960,7 @@ bool viewDrawScoreboard()
     int const groups = teamCounts[2] ? 3 : 2;
     int const preferredScale = std::max(1, std::min(xdim / 320, ydim / 200));
     int const width = 304;
-    int const endpointWidth = endpoint ? 4 * int(Bstrlen(endpoint)) : 0;
+    int const endpointWidth = 4 * int(endpoint.size());
     int const teamHeaderHeight = intermission ? 12 : 14;
     int const rowCount = int(std::max(count, size_t(1)));
     int const regularHeight = (teams ? 38 + groups * teamHeaderHeight + (groups - 1) * 2 : 54)
@@ -2076,7 +2077,7 @@ bool viewDrawScoreboard()
         char countdown[64];
         int const seconds = std::max(0, netIntermissionSecondsRemaining());
         Bsnprintf(countdown, sizeof(countdown), "Next map in %d second%s", seconds, seconds == 1 ? "" : "s");
-        if (endpoint)
+        if (hasEndpoint)
         {
             if (4 * int(Bstrlen(countdown)) + endpointWidth > width - 24)
                 Bsnprintf(countdown, sizeof(countdown), "Next map in %ds", seconds);
@@ -2100,9 +2101,9 @@ bool viewDrawScoreboard()
             legend = "Ping ms   Time min";
         text(legend, 8, height - 11, 0xaaa59b);
     }
-    if (endpoint)
-        scoreboardStunText(endpoint, x + (width - 8) * scale, y + (height - 11) * scale,
-                           scale, listenStunColors[endpointColor], true, true);
+    if (hasEndpoint)
+        scoreboardEndpointText(endpoint.c_str(), x + (width - 8) * scale, y + (height - 11) * scale,
+                               scale, endpointPortColors[endpointColor], true, true);
     scoreboardCanvasEnd();
     // The scoreboard can cover the frame border outside the 3D viewport.
     viewUpdatePages();
