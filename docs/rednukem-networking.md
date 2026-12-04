@@ -259,7 +259,7 @@ standard-input pipe.
 | `net_status` | Session role, map generation, server tick, players, rules, life states, and snapshot diagnostics. |
 | `net_disconnect` | Leave the session or packet-demo playback. |
 | `net_audiostatus` | Logical sound instances, loops, and received/playback counts. |
-| `net_packetcopies 3` | Total copies per UDP transmission; range 1–8, default 3. More copies consume more bandwidth. |
+| `net_packetcopies 1` | Total UDP datagrams per transmission, including the original. Range 1–8. |
 | `net_snapshotrate 20` | Server snapshots per second; range 1–30, default 20. Simulation remains at 30 Hz. |
 | `quit` | Exit the game or dedicated server. |
 

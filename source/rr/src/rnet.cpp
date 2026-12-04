@@ -56,7 +56,7 @@ std::array<State, HistorySize> history;
 bool initialized = false, running = false, isDedicated = false, loaded = false;
 bool pumping = false, loading = false, isPlayback = false;
 int capacity = MAXPLAYERS, local = 0, recordView = -1;
-int32_t packetCopies = 3, snapshotRate = 20;
+int32_t packetCopies = 1, snapshotRate = 20;
 uint32_t generation = 0, serverTick = 0, snapshotSequence = 0, inputSequence = 0;
 uint32_t lastSnapshot = 0, connectStart = 0, playbackStart = 0, lastApplied = 0;
 double nextTick = 0, nextSnapshot = 0;
@@ -870,7 +870,7 @@ void registerCommands() {
     for (const char* name : {"net_status", "net_disconnect", "net_record", "net_stoprecord", "net_playback"})
         OSD_RegisterFunction(name, name, command);
     static osdcvardata_t vars[] = {
-        {"net_packetcopies", "Total UDP datagram copies (1-8)", (void*)&packetCopies, CVAR_INT, 1, 8},
+        {"net_packetcopies", "Total UDP datagrams per send (1-8, default 1)", (void*)&packetCopies, CVAR_INT, 1, 8},
         {"net_snapshotrate", "Server snapshots per second", (void*)&snapshotRate, CVAR_INT, 1, 30},
     };
     for (auto& var : vars) OSD_RegisterCvar(&var, osdcmd_cvar_set);
