@@ -73,6 +73,12 @@ device, leaves all player slots available, and continues running after everyone
 disconnects. A joining client loads the map and receives a complete snapshot
 before entering play while the server continues running.
 
+Add `-password "crypt key"` to a dedicated or graphical server launch to require a
+password. On a running graphical host, use `password "crypt key"` in the
+console to set or change it, or `password ""` to open the game. Changes apply
+to new joins. The host password lasts for the current hosting session and is
+separate from the remembered password under **Multiplayer → Join a Game**.
+
 Dedicated servers accept `-friendlyfire on|off`, defaulting to `off`. It controls
 damage between teammates in team games and between players in co-op; self-damage
 is unaffected. The setting persists across map changes and cannot be changed by

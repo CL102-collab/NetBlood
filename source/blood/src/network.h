@@ -79,6 +79,8 @@ extern char gNetPassword[129];
 bool netValidatePassword(const char* value, std::string& error);
 void netParsePasswordOption(const char* value);
 void netApplyPasswordOption();
+bool netServerHasPassword();
+void netSetServerPassword(const char* value);
 bool netValidateStunSetting(const char* value, std::string& error);
 void netParseStunOption(const char* value);
 void netApplyStunOption();
