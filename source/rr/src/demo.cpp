@@ -27,6 +27,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "savegame.h"
 #include "input.h"
 #include "screens.h"
+#include "rnet.h"
 
 char g_firstDemoFile[BMAX_PATH];
 
@@ -1136,11 +1137,14 @@ nextdemo_nomenu:
         // NOTE: We must prevent handleevents() and Net_GetPackets() from
         // updating totalclock when profiling (both via sampletimer()):
         if (!Demo_IsProfiling())
-            G_HandleAsync();
-
-        if (g_player[myconnectindex].ps->gm == MODE_GAME)
         {
-            // user wants to play a game, quit showing demo!
+            G_HandleAsync();
+            rnet::updateConnections();
+        }
+
+        if (rnet::active() || g_player[myconnectindex].ps->gm == MODE_GAME || (foundemo && ud.recstat != 2))
+        {
+            // A new game or connection takes over the simulation.
 
             if (foundemo)
             {

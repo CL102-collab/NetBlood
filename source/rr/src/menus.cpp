@@ -32,6 +32,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "cheats.h"
 #include "../../blood/src/netlag.h"
 #include "rnet.h"
+#include "rnet_rules.h"
 #include "rnet_uri.h"
 
 #include "in_android.h"
@@ -449,7 +450,7 @@ static char const s_Credits[] = "Credits";
 
 MAKE_MENU_TOP_ENTRYLINK( s_NewGame, MEF_MainMenu, MAIN_NEWGAME, MENU_EPISODE );
 #ifndef NETCODE_DISABLE
-MAKE_MENU_TOP_ENTRYLINK( "Join Game", MEF_MainMenu, MAIN_JOINGAME, MENU_NETJOIN );
+MAKE_MENU_TOP_ENTRYLINK( "Multiplayer", MEF_MainMenu, MAIN_MULTIPLAYER, MENU_MULTIPLAYER );
 #endif
 //#ifdef EDUKE32_SIMPLE_MENU
 MAKE_MENU_TOP_ENTRYLINK( "Resume Game", MEF_MainMenu, MAIN_RESUMEGAME, MENU_CLOSE );
@@ -476,7 +477,7 @@ MAKE_MENU_TOP_ENTRYLINK( "Trophies", MEF_MainMenu, MAIN_DHTROPHIES, MENU_DHTROPH
 static MenuEntry_t *MEL_MAIN[] = {
     &ME_MAIN_NEWGAME,
 #ifndef NETCODE_DISABLE
-    &ME_MAIN_JOINGAME,
+    &ME_MAIN_MULTIPLAYER,
 #endif
     &ME_MAIN_LOADGAME,
     &ME_MAIN_OPTIONS,
@@ -1516,13 +1517,19 @@ static MenuEntry_t *MEL_SAVESETUP[] = {
 
 
 MAKE_MENU_TOP_ENTRYLINK( "Player Setup", MEF_CenterMenu, NETWORK_PLAYERSETUP, MENU_PLAYER );
-MAKE_MENU_TOP_ENTRYLINK( "Join Game", MEF_CenterMenu, NETWORK_JOINGAME, MENU_NETJOIN );
+MAKE_MENU_TOP_ENTRYLINK( "Join a Game", MEF_CenterMenu, NETWORK_JOINGAME, MENU_NETJOIN );
 MAKE_MENU_TOP_ENTRYLINK( "Host Game", MEF_CenterMenu, NETWORK_HOSTGAME, MENU_NETHOST );
+MAKE_MENU_TOP_ENTRYLINK( "Host a Game", MEF_CenterMenu, MULTIPLAYER_HOST, MENU_NETLISTEN );
 
 static MenuEntry_t *MEL_NETWORK[] = {
     &ME_NETWORK_PLAYERSETUP,
     &ME_NETWORK_JOINGAME,
     &ME_NETWORK_HOSTGAME,
+};
+
+static MenuEntry_t *MEL_MULTIPLAYER[] = {
+    &ME_MULTIPLAYER_HOST,
+    &ME_NETWORK_JOINGAME,
 };
 
 static MenuString_t MEO_PLAYER_NAME = MAKE_MENUSTRING( szPlayerName, &MF_Bluefont, MAXPLAYERNAME, 0 );
@@ -1631,6 +1638,94 @@ static MenuEntry_t *MEL_NETJOIN[] = {
     &ME_NETJOIN_CONNECT,
 };
 
+static rnet::rules::HostSettings MenuHostRules;
+static int32_t MenuHostPlayers = MAXPLAYERS;
+static char MenuHostPort[MAXPORTSTRINGLENGTH];
+static char MenuHostPassword[sizeof(g_netPassword)];
+static char MenuHostScoreLimit[6] = "0";
+static char MenuHostTimeLimit[6] = "0";
+static int32_t MenuHostEpisode;
+static int32_t MenuHostLevel;
+static char MenuHostMap[BMAX_PATH];
+static char MenuHostMapBrowser[BMAX_PATH];
+static char MenuHostMapLabel[40] = "Select User Map";
+static std::string MenuHostError;
+
+static char const *MEOSN_NetListenModes[] = { "Co-op", "Deathmatch", "Teams" };
+static char const *MEOSN_NetListenEpisodes[MAXVOLUMES + 1];
+static int32_t MEOSV_NetListenEpisodes[MAXVOLUMES + 1];
+static char const *MEOSN_NetListenLevels[MAXVOLUMES][MAXLEVELS];
+static int32_t MEOSV_NetListenLevels[MAXVOLUMES][MAXLEVELS];
+static char const *MEOSN_NetListenWeapons[] = { "No Respawn", "Stay", "Respawn", "Respawn Markers" };
+static char const *MEOSN_NetListenItems[] = { "No Respawn", "Respawn", "Respawn Markers" };
+static char const *MEOSN_NetListenMonsters[] = { "Mode Default", "None", "Spawn", "Respawn" };
+static int32_t MEOSV_NetListenMonsters[] = { -1, 0, 1, 2 };
+
+static MenuOptionSet_t MEOS_NetListenModes = MAKE_MENUOPTIONSET( MEOSN_NetListenModes, NULL, 0 );
+static MenuOptionSet_t MEOS_NetListenEpisodes = MAKE_MENUOPTIONSET( MEOSN_NetListenEpisodes, MEOSV_NetListenEpisodes, 0 );
+static MenuOptionSet_t MEOS_NetListenLevels[MAXVOLUMES];
+static MenuOptionSet_t MEOS_NetListenWeapons = MAKE_MENUOPTIONSET( MEOSN_NetListenWeapons, NULL, 0 );
+static MenuOptionSet_t MEOS_NetListenItems = MAKE_MENUOPTIONSET( MEOSN_NetListenItems, NULL, 0 );
+static MenuOptionSet_t MEOS_NetListenMonsters = MAKE_MENUOPTIONSET( MEOSN_NetListenMonsters, MEOSV_NetListenMonsters, 0 );
+
+#define MAKE_NETLISTEN_OPTION( Name, Label, Options, Value ) \
+static MenuOption_t MEO_NETLISTEN_ ## Name = MAKE_MENUOPTION( &MF_Bluefont, Options, &Value ); \
+static MenuEntry_t ME_NETLISTEN_ ## Name = MAKE_MENUENTRY( Label, &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_ ## Name, Option )
+
+MAKE_NETLISTEN_OPTION( MODE, "Game Mode", &MEOS_NetListenModes, MenuHostRules.mode );
+MAKE_NETLISTEN_OPTION( EPISODE, "Episode", &MEOS_NetListenEpisodes, MenuHostEpisode );
+MAKE_NETLISTEN_OPTION( LEVEL, "Map", NULL, MenuHostLevel );
+MAKE_NETLISTEN_OPTION( FRIENDLYFIRE, "Friendly Fire", &MEOS_OffOn, MenuHostRules.friendlyFire );
+MAKE_NETLISTEN_OPTION( WEAPONS, "Weapons Stay", &MEOS_NetListenWeapons, MenuHostRules.weaponStay );
+MAKE_NETLISTEN_OPTION( ITEMS, "Item Respawn", &MEOS_NetListenItems, MenuHostRules.items );
+MAKE_NETLISTEN_OPTION( MONSTERS, "Monsters", &MEOS_NetListenMonsters, MenuHostRules.monsters );
+MAKE_NETLISTEN_OPTION( INVENTORY, "Inventory Respawn", &MEOS_OffOn, MenuHostRules.inventory );
+MAKE_NETLISTEN_OPTION( KEYS, "Keep Keys", &MEOS_OffOn, MenuHostRules.keys );
+MAKE_NETLISTEN_OPTION( AUTOAIM, "Auto Aim", &MEOS_OffOn, MenuHostRules.autoAim );
+
+#undef MAKE_NETLISTEN_OPTION
+
+static MenuRangeInt32_t MEO_NETLISTEN_PLAYERS = MAKE_MENURANGE( &MenuHostPlayers, &MF_Bluefont, 1, MAXPLAYERS, 0, MAXPLAYERS, DisplayTypeInteger );
+static MenuEntry_t ME_NETLISTEN_PLAYERS = MAKE_MENUENTRY( "Max Players", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_PLAYERS, RangeInt32 );
+static MenuString_t MEO_NETLISTEN_PORT = MAKE_MENUSTRING( MenuHostPort, &MF_Bluefont, sizeof(MenuHostPort), INPUT_NUMERIC );
+static MenuEntry_t ME_NETLISTEN_PORT = MAKE_MENUENTRY( "Port", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_PORT, String );
+static MenuRangeInt32_t MEO_NETLISTEN_DIFFICULTY = MAKE_MENURANGE( &MenuHostRules.difficulty, &MF_Bluefont, 0, 4, 0, 5, DisplayTypeInteger );
+static MenuEntry_t ME_NETLISTEN_DIFFICULTY = MAKE_MENUENTRY( "Difficulty", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_DIFFICULTY, RangeInt32 );
+static MenuString_t MEO_NETLISTEN_SCORE = MAKE_MENUSTRING( MenuHostScoreLimit, &MF_Bluefont, sizeof(MenuHostScoreLimit), INPUT_NUMERIC );
+static MenuEntry_t ME_NETLISTEN_SCORE = MAKE_MENUENTRY( "Score Limit", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_SCORE, String );
+static MenuString_t MEO_NETLISTEN_TIME = MAKE_MENUSTRING( MenuHostTimeLimit, &MF_Bluefont, sizeof(MenuHostTimeLimit), INPUT_NUMERIC );
+static MenuEntry_t ME_NETLISTEN_TIME = MAKE_MENUENTRY( "Time Limit (min)", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_TIME, String );
+MAKE_MENU_TOP_ENTRYLINK( MenuHostMapLabel, MEF_BigOptionsRt, NETLISTEN_USERMAP, MENU_NETLISTENMAP );
+static MenuLink_t MEO_NETLISTEN_PASSWORD = { MENU_NETLISTENPASSWORD, MA_None, };
+static MenuEntry_t ME_NETLISTEN_PASSWORD = MAKE_MENUENTRY( "Password (optional)", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_PASSWORD, Link );
+MAKE_MENU_TOP_ENTRYLINK( "More Rules", MEF_BigOptionsRt, NETLISTEN_RULES, MENU_NETLISTENRULES );
+static MenuEntry_t ME_NETLISTEN_START = MAKE_MENUENTRY( "Start Game", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NULL, Link );
+
+static MenuEntry_t *MEL_NETLISTEN[] = {
+    &ME_NETLISTEN_PLAYERS,
+    &ME_NETLISTEN_PORT,
+    &ME_NETLISTEN_MODE,
+    &ME_NETLISTEN_EPISODE,
+    &ME_NETLISTEN_LEVEL,
+    &ME_NETLISTEN_USERMAP,
+    &ME_NETLISTEN_FRIENDLYFIRE,
+    &ME_NETLISTEN_WEAPONS,
+    &ME_NETLISTEN_PASSWORD,
+    &ME_NETLISTEN_RULES,
+    &ME_NETLISTEN_START,
+};
+
+static MenuEntry_t *MEL_NETLISTENRULES[] = {
+    &ME_NETLISTEN_DIFFICULTY,
+    &ME_NETLISTEN_MONSTERS,
+    &ME_NETLISTEN_ITEMS,
+    &ME_NETLISTEN_INVENTORY,
+    &ME_NETLISTEN_KEYS,
+    &ME_NETLISTEN_AUTOAIM,
+    &ME_NETLISTEN_SCORE,
+    &ME_NETLISTEN_TIME,
+};
+
 static MenuLink_t MEO_DHHUNTING = { MENU_DHWEAPON, MA_Advance, };
 static MenuEntry_t ME_DHHUNTING_L1 = MAKE_MENUENTRY( "LAKE SWAMPY", &MF_Redfont, &MEF_CenterMenu, &MEO_DHHUNTING, Link );
 static MenuEntry_t ME_DHHUNTING_L2 = MAKE_MENUENTRY( "SAGEBRUSH FLATS", &MF_Redfont, &MEF_CenterMenu, &MEO_DHHUNTING, Link );
@@ -1717,7 +1812,10 @@ static MenuMenu_t M_PLAYER = MAKE_MENUMENU( "Player Setup", &MMF_SmallOptions, M
 static MenuMenu_t M_MACROS = MAKE_MENUMENU( "Multiplayer Macros", &MMF_Macros, MEL_MACROS );
 static MenuMenu_t M_NETHOST = MAKE_MENUMENU( "Host Network Game", &MMF_SmallOptionsNarrow, MEL_NETHOST );
 static MenuMenu_t M_NETOPTIONS = MAKE_MENUMENU( "Net Game Options", &MMF_NetSetup, MEL_NETOPTIONS );
-static MenuMenu_t M_NETJOIN = MAKE_MENUMENU( "Join Network Game", &MMF_SmallOptionsNarrow, MEL_NETJOIN );
+static MenuMenu_t M_NETJOIN = MAKE_MENUMENU( "Join a Game", &MMF_SmallOptionsNarrow, MEL_NETJOIN );
+static MenuMenu_t M_MULTIPLAYER = MAKE_MENUMENU( "Multiplayer", &MMF_Top_Joystick_Network, MEL_MULTIPLAYER );
+static MenuMenu_t M_NETLISTEN = MAKE_MENUMENU( "Host a Game", &MMF_BigOptions, MEL_NETLISTEN );
+static MenuMenu_t M_NETLISTENRULES = MAKE_MENUMENU( "Match Rules", &MMF_BigOptions, MEL_NETLISTENRULES );
 static MenuMenu_t M_DHHUNTING = MAKE_MENUMENU( NoTitle, &MMF_Top_Episode, MEL_DHHUNTING );
 static MenuMenu_t M_DHTARGET = MAKE_MENUMENU( NoTitle, &MMF_Top_Episode, MEL_DHTARGET );
 static MenuMenu_t M_DHWEAPON = MAKE_MENUMENU( NoTitle, &MMF_Top_Skill, MEL_DHWEAPON );
@@ -1784,9 +1882,11 @@ static MenuVerify_t M_JOYSTANDARDVERIFY = { CURSOR_CENTER_2LINE, MENU_JOYSTICKSE
 static MenuMessage_t M_NETWAITMASTER = { CURSOR_BOTTOMRIGHT, MENU_NULL, MA_None, };
 static MenuMessage_t M_NETWAITVOTES = { CURSOR_BOTTOMRIGHT, MENU_NULL, MA_None, };
 static MenuMessage_t M_BUYDUKE = { CURSOR_BOTTOMRIGHT, MENU_EPISODE, MA_Return, };
+static MenuMessage_t M_NETLISTENERROR = { CURSOR_BOTTOMRIGHT, MENU_NETLISTEN, MA_Return, };
 
 static MenuTextForm_t M_ADULTPASSWORD = { NULL, "Enter Password:", MAXPWLOCKOUT, MTF_Password };
 static MenuTextForm_t M_NETPASSWORD = { NULL, "Server password (empty clears):", 129, MTF_Password };
+static MenuTextForm_t M_NETLISTENPASSWORD = { NULL, "Host password (empty clears):", sizeof(MenuHostPassword), MTF_Password };
 static MenuTextForm_t M_CHEATENTRY = { NULL, "Enter Cheat Code:", MAXCHEATLEN, 0 };
 static MenuTextForm_t M_CHEAT_WARP = { NULL, "Enter Warp #:", 3, 0 };
 static MenuTextForm_t M_CHEAT_SKILL = { NULL, "Enter Skill #:", 1, 0 };
@@ -1794,6 +1894,7 @@ static MenuTextForm_t M_CHEAT_SKILL = { NULL, "Enter Skill #:", 1, 0 };
 #define MAKE_MENUFILESELECT(a, dir, b, c) { a, { &MMF_FileSelectLeft, &MMF_FileSelectRight }, { &MF_Minifont, &MF_Minifont }, dir, b, c, { NULL, NULL }, { 0, 0 }, { 3<<16, 3<<16 }, FNLIST_INITIALIZER, 0 }
 
 static MenuFileSelect_t M_USERMAP = MAKE_MENUFILESELECT( "Select A User Map", "./usermaps/", "*.map", boardfilename );
+static MenuFileSelect_t M_NETLISTENMAP = MAKE_MENUFILESELECT( "Select A User Map", "./usermaps/", "*.map", MenuHostMapBrowser );
 
 static MenuFileSelect_t M_SOUND_SF2 = MAKE_MENUFILESELECT( "Select Sound Bank", "./", "*.sf2", sf2bankfile);
 
@@ -1909,8 +2010,14 @@ static Menu_t Menus[] = {
     { &M_NETHOST, MENU_NETHOST, MENU_NETWORK, MA_Return, Menu },
     { &M_NETOPTIONS, MENU_NETOPTIONS, MENU_NETWORK, MA_Return, Menu },
     { &M_USERMAP, MENU_NETUSERMAP, MENU_NETOPTIONS, MA_Return, FileSelect },
-    { &M_NETJOIN, MENU_NETJOIN, MENU_MAIN, MA_Return, Menu },
+    { &M_NETJOIN, MENU_NETJOIN, MENU_MULTIPLAYER, MA_Return, Menu },
     { &M_NETPASSWORD, MENU_NETPASSWORD, MENU_NETJOIN, MA_Return, TextForm },
+    { &M_MULTIPLAYER, MENU_MULTIPLAYER, MENU_MAIN, MA_Return, Menu },
+    { &M_NETLISTEN, MENU_NETLISTEN, MENU_MULTIPLAYER, MA_Return, Menu },
+    { &M_NETLISTENRULES, MENU_NETLISTENRULES, MENU_NETLISTEN, MA_Return, Menu },
+    { &M_NETLISTENMAP, MENU_NETLISTENMAP, MENU_NETLISTEN, MA_Return, FileSelect },
+    { &M_NETLISTENPASSWORD, MENU_NETLISTENPASSWORD, MENU_NETLISTEN, MA_Return, TextForm },
+    { &M_NETLISTENERROR, MENU_NETLISTENERROR, MENU_NETLISTEN, MA_Return, Message },
     { &M_DHHUNTING, MENU_DHHUNTING, MENU_MAIN, MA_Return, Menu },
     { &M_DHTARGET, MENU_DHTARGET, MENU_MAIN, MA_Return, Menu },
     { &M_DHWEAPON, MENU_DHWEAPON, MENU_PREVIOUS, MA_Return, Menu },
@@ -2141,6 +2248,41 @@ void Menu_Init(void)
     MEOSN_NetEpisodes[k] = MenuUserMap;
     MEOSV_NetEpisodes[k] = MAXVOLUMES;
     MEOS_NETOPTIONS_EPISODE.numOptions = k + 1;
+
+    // Keep only defined maps in the listen server's episode and map lists.
+    int hostEpisodeCount = 0;
+    for (int volume = 0; volume < g_volumeCnt && (!VOLUMEONE || volume == 0); ++volume)
+    {
+        int levelCount = 0;
+        auto &options = MEOS_NetListenLevels[volume];
+        options = MEOS_NETOPTIONS_LEVEL_TEMPLATE;
+        options.optionNames = MEOSN_NetListenLevels[volume];
+        options.optionValues = MEOSV_NetListenLevels[volume];
+        for (int level = 0; level < MAXLEVELS; ++level)
+        {
+            auto const &map = g_mapInfo[volume * MAXLEVELS + level];
+            if (!map.filename || !map.filename[0])
+                continue;
+            options.optionNames[levelCount] = map.name && map.name[0] ? map.name : map.filename;
+            options.optionValues[levelCount++] = level;
+        }
+        options.numOptions = levelCount;
+        if (levelCount && g_volumeNames[volume][0])
+        {
+            MEOSN_NetListenEpisodes[hostEpisodeCount] = g_volumeNames[volume];
+            MEOSV_NetListenEpisodes[hostEpisodeCount++] = volume;
+        }
+    }
+    if (!VOLUMEONE || hostEpisodeCount == 0)
+    {
+        MEOSN_NetListenEpisodes[hostEpisodeCount] = "User Map";
+        MEOSV_NetListenEpisodes[hostEpisodeCount++] = MAXVOLUMES;
+    }
+    MEOS_NetListenEpisodes.numOptions = hostEpisodeCount;
+    MenuHostEpisode = MEOSV_NetListenEpisodes[0];
+    if (MenuHostEpisode != MAXVOLUMES)
+        MenuHostLevel = MEOS_NetListenLevels[MenuHostEpisode].optionValues[0];
+    Bsnprintf(MenuHostPort, sizeof(MenuHostPort), "%u", unsigned(g_netPort));
     NetEpisode = MEOSV_NetEpisodes[0];
     MMF_Top_Episode.pos.y = (58 + (3-k)*6)<<16;
     if (g_skillCnt == 0)
@@ -2444,9 +2586,12 @@ static void Menu_Pre(MenuID_t cm)
     case MENU_MAIN_INGAME:
         MenuEntry_DisableOnCondition(&ME_MAIN_LOADGAME, (RRRA && ud.player_skill == 4) || (RR && !RRRA && ud.player_skill == 5));
         MenuEntry_DisableOnCondition(&ME_MAIN_SAVEGAME, ud.recstat == 2 || (RRRA && ud.player_skill == 4) || (RR && !RRRA && ud.player_skill == 5));
-        MenuEntry_DisableOnCondition(&ME_MAIN_QUITTOTITLE, g_netServer || numplayers > 1);
+        MenuEntry_DisableOnCondition(&ME_MAIN_QUITTOTITLE, (g_netServer || numplayers > 1) && !rnet::server());
         fallthrough__;
     case MENU_MAIN:
+#ifndef NETCODE_DISABLE
+        MenuEntry_HideOnCondition(&ME_MAIN_MULTIPLAYER, !rnet::canHost());
+#endif
         if ((rnet::active() || g_netServer || ud.multimode > 1) && ud.recstat != 2)
         {
             ME_MAIN_NEWGAME.entry = &MEO_MAIN_NEWGAME_NETWORK;
@@ -2657,6 +2802,28 @@ static void Menu_Pre(MenuID_t cm)
         MenuEntry_DisableOnCondition(&ME_MOUSESETUP_MOUSEAIMING, ud.mouseaiming);
         break;
 #endif
+    case MENU_MULTIPLAYER:
+        MenuEntry_DisableOnCondition(&ME_MULTIPLAYER_HOST, rnet::active());
+        break;
+
+    case MENU_NETLISTEN:
+    {
+        bool const userMap = MenuHostEpisode == MAXVOLUMES;
+        MenuEntry_HideOnCondition(&ME_NETLISTEN_LEVEL, userMap);
+        MenuEntry_HideOnCondition(&ME_NETLISTEN_USERMAP, !userMap || VOLUMEONE);
+        if (!userMap)
+            MEO_NETLISTEN_LEVEL.options = &MEOS_NetListenLevels[MenuHostEpisode];
+        MenuEntry_DisableOnCondition(&ME_NETLISTEN_FRIENDLYFIRE, MenuHostRules.mode == 1);
+        MenuEntry_DisableOnCondition(&ME_NETLISTEN_START, userMap && (VOLUMEONE || !MenuHostMap[0]));
+        ME_NETLISTEN_PASSWORD.name = MenuHostPassword[0] ? "Change Password" : "Password (optional)";
+        break;
+    }
+
+    case MENU_NETLISTENRULES:
+        MenuEntry_DisableOnCondition(&ME_NETLISTEN_SCORE, MenuHostRules.mode == 0);
+        MenuEntry_DisableOnCondition(&ME_NETLISTEN_KEYS, MenuHostRules.mode != 0);
+        break;
+
     case MENU_NETOPTIONS:
         if (MEOSV_NetEpisodes[MEO_NETOPTIONS_EPISODE.currentOption] == MAXVOLUMES)
             MEL_NETOPTIONS[2] = &ME_NETOPTIONS_USERMAP;
@@ -3171,6 +3338,11 @@ static void Menu_PreDraw(MenuID_t cm, MenuEntry_t *entry, const vec2_t origin)
     case MENU_NETWAITVOTES:
         G_DrawFrags();
         mgametextcenter(origin.x, origin.y + (90<<16), "Waiting for votes");
+        break;
+
+    case MENU_NETLISTENERROR:
+        mgametextcenter(origin.x, origin.y + (82<<16), "Unable to host a game");
+        mgametextcenter(origin.x, origin.y + (98<<16), MenuHostError.c_str());
         break;
 
     case MENU_BUYDUKE:
@@ -4225,6 +4397,36 @@ static void Menu_RefreshSoundProperties()
     opl3stereo  = AL_Stereo;
 }
 
+static int Menu_HostNumber(const char *text, int maxValue)
+{
+    char *end;
+    long const value = Bstrtol(text, &end, 10);
+    return *end || value < 0 || value > maxValue ? -1 : int(value);
+}
+
+static void Menu_StartListenGame()
+{
+    int const port = Menu_HostNumber(MenuHostPort, 65535);
+    MenuHostRules.fragLimit = Menu_HostNumber(MenuHostScoreLimit, 65535);
+    MenuHostRules.timeLimit = Menu_HostNumber(MenuHostTimeLimit, 10080);
+
+    if (port < 1)
+        MenuHostError = "Port must be 1 to 65535.";
+    else if (MenuHostRules.fragLimit < 0)
+        MenuHostError = "Score limit must be 0 to 65535.";
+    else if (MenuHostRules.timeLimit < 0)
+        MenuHostError = "Time limit must be 0 to 10080.";
+    else
+    {
+        std::string const map = MenuHostEpisode == MAXVOLUMES ? MenuHostMap
+            : "E" + std::to_string(MenuHostEpisode + 1) + "L" + std::to_string(MenuHostLevel + 1);
+        if (rnet::startListen(map, MenuHostPlayers, port, MenuHostPassword, MenuHostRules, MenuHostError))
+            return;
+    }
+    I_ClearAllInput();
+    Menu_Change(MENU_NETLISTENERROR);
+}
+
 /*
 Functions where a "newValue" or similar is passed are run *before* the linked variable is actually changed.
 That way you can compare the new and old values and potentially block the change.
@@ -4507,6 +4709,10 @@ static void Menu_EntryLinkActivate(MenuEntry_t *entry)
         CONFIG_SetDefaultKeys(keydefaults);
     else if (entry == &ME_KEYBOARDSETUP_RESETCLASSIC)
         CONFIG_SetDefaultKeys(oldkeydefaults);
+    else if (entry == &ME_NETLISTEN_USERMAP)
+        MenuHostMapBrowser[0] = 0;
+    else if (entry == &ME_NETLISTEN_START)
+        Menu_StartListenGame();
     else if (entry == &ME_NETJOIN_PASSWORD)
     {
         rnet::cancelPasswordPrompt();
@@ -4628,6 +4834,11 @@ static int32_t Menu_EntryOptionModify(MenuEntry_t *entry, int32_t newOption)
         CONTROL_SetAnalogAxisInvert(M_JOYSTICKAXES.currentEntry, newOption);
     else if (entry == &ME_JOYSTICK_LOOKINVERT)
         CONTROL_SetAnalogAxisInvert(g_lookAxis, newOption);
+    else if (entry == &ME_NETLISTEN_EPISODE)
+    {
+        if (newOption != MAXVOLUMES && newOption != MenuHostEpisode)
+            MenuHostLevel = MEOS_NetListenLevels[newOption].optionValues[0];
+    }
     else if (entry == &ME_NETOPTIONS_EPISODE)
     {
         if (newOption < g_volumeCnt)
@@ -5034,9 +5245,14 @@ static void Menu_Verify(int32_t input)
     case MENU_QUITTOTITLE:
         if (input)
         {
-            g_player[myconnectindex].ps->gm = MODE_DEMO;
-            if (ud.recstat == 1)
-                G_CloseDemoWrite();
+            if (rnet::server())
+                rnet::disconnect();
+            else
+            {
+                g_player[myconnectindex].ps->gm = MODE_DEMO;
+                if (ud.recstat == 1)
+                    G_CloseDemoWrite();
+            }
             artClearMapArt();
         }
         break;
@@ -5072,6 +5288,27 @@ static void Menu_TextFormSubmit(char *input)
 {
     switch (g_currentMenu)
     {
+    case MENU_NETLISTENPASSWORD:
+    {
+        bool valid = Bstrlen(input) < sizeof(MenuHostPassword);
+        for (auto ch = reinterpret_cast<const unsigned char *>(input); *ch; ++ch)
+            valid &= *ch >= 32 && *ch != 127;
+        if (valid)
+        {
+            Bmemset(MenuHostPassword, 0, sizeof(MenuHostPassword));
+            Bstrncpyz(MenuHostPassword, input, sizeof(MenuHostPassword));
+        }
+        Bmemset(input, 0, M_NETLISTENPASSWORD.bufsize);
+        if (valid)
+            Menu_Change(MENU_NETLISTEN);
+        else
+        {
+            MenuHostError = "Invalid host password.";
+            I_ClearAllInput();
+            Menu_Change(MENU_NETLISTENERROR);
+        }
+        break;
+    }
     case MENU_NETPASSWORD:
     {
         bool const retry = rnet::passwordRetryPending();
@@ -5257,6 +5494,15 @@ static void Menu_FileSelect(int32_t input)
 {
     switch (g_currentMenu)
     {
+    case MENU_NETLISTENMAP:
+        if (input)
+        {
+            Bstrncpyz(MenuHostMap, MenuHostMapBrowser, sizeof(MenuHostMap));
+            const char *filename = Bstrrchr(MenuHostMap, '/');
+            Bsnprintf(MenuHostMapLabel, sizeof(MenuHostMapLabel), "Map: %.30s", filename ? filename + 1 : MenuHostMap);
+            Menu_AnimateChange(MENU_NETLISTEN, MA_Return);
+        }
+        break;
     case MENU_NETUSERMAP:
         if ((g_netServer || ud.multimode > 1))
             Net_SendUserMapName();

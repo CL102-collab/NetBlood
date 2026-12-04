@@ -61,6 +61,7 @@ uint32_t generation = 0, serverTick = 0, snapshotSequence = 0, inputSequence = 0
 uint32_t lastSnapshot = 0, connectStart = 0, playbackStart = 0, lastApplied = 0;
 double nextTick = 0, nextSnapshot = 0;
 std::string remote, pendingConnect, currentMap, pendingMap, lastError, pendingError, loadedMapPath;
+char serverPassword[sizeof(g_netPassword)] = {};
 std::string passwordRetryAddress;
 bool passwordPromptQueued = false, passwordWasIncorrect = false;
 bool mapQueued = false, freshMap = false, haveWelcome = false, transportConnected = false;
@@ -138,14 +139,14 @@ void hidePlayer(int p) {
         changespritestat(s, STAT_NETALLOC);
     }
 }
-void provisionPlayers() {
+bool provisionPlayers() {
     DukePlayer_t const initial = *g_player[0].ps;
     spritetype const initialSprite = sprite[initial.i];
     actor_t const initialActor = actor[initial.i];
     for (int p = 1; p < MAXPLAYERS; ++p) {
         *g_player[p].ps = initial;
         int const s = insertsprite(initial.cursectnum, STAT_NETALLOC);
-        if (s < 0) { fail("No free sprites for multiplayer players"); return; }
+        if (s < 0) { fail("No free sprites for multiplayer players"); return false; }
         sprite[s] = initialSprite;
         sprite[s].statnum = STAT_NETALLOC;
         sprite[s].yvel = p; sprite[s].owner = s;
@@ -159,6 +160,7 @@ void provisionPlayers() {
         if (p >= g_playerSpawnCnt) g_playerSpawnPoints[p] = g_playerSpawnPoints[p % std::max(1, g_playerSpawnCnt)];
     }
     for (int p = 0; p < MAXPLAYERS; ++p) hidePlayer(p);
+    return true;
 }
 void spawn(int p) {
     auto& player = *g_player[p].ps;
@@ -193,6 +195,15 @@ void beginJoin(int p) {
     transmit(slots[p].peer, Welcome, welcome(p), true);
     content::offer(p);
 }
+std::string mapPath(const std::string& requested) {
+    int episode = 0, mapLevel = 0; char extra = 0;
+    if ((sscanf(requested.c_str(), "E%dL%d%c", &episode, &mapLevel, &extra) == 2 ||
+         sscanf(requested.c_str(), "e%dl%d%c", &episode, &mapLevel, &extra) == 2) &&
+        episode > 0 && episode <= MAXVOLUMES && mapLevel > 0 && mapLevel <= MAXLEVELS &&
+        g_mapInfo[(episode-1)*MAXLEVELS + mapLevel-1].filename)
+        return g_mapInfo[(episode-1)*MAXLEVELS + mapLevel-1].filename;
+    return requested;
+}
 bool load(const std::string& requested, bool reset, int volume = -1, int level = -1, int skill = -1) {
     if (requested.empty() || requested.size() >= BMAX_PATH) { fail("Invalid multiplayer map name"); return false; }
     audio::reset();
@@ -203,14 +214,7 @@ bool load(const std::string& requested, bool reset, int volume = -1, int level =
     numplayers = ud.multimode = g_mostConcurrentPlayers = 1;
     // Treat the selected cached map as a user map, while preserving server
     // episode/level metadata used by exits and cinematics.
-    std::string path = requested;
-    int episode = 0, mapLevel = 0; char extra = 0;
-    if ((sscanf(path.c_str(), "E%dL%d%c", &episode, &mapLevel, &extra) == 2 ||
-         sscanf(path.c_str(), "e%dl%d%c", &episode, &mapLevel, &extra) == 2) &&
-        episode > 0 && episode <= MAXVOLUMES && mapLevel > 0 && mapLevel <= MAXLEVELS &&
-        g_mapInfo[(episode-1)*MAXLEVELS + mapLevel-1].filename)
-        path = g_mapInfo[(episode-1)*MAXLEVELS + mapLevel-1].filename;
-    if (client() || playback()) path = content::resolveMap(requested.c_str());
+    std::string const path = client() || playback() ? content::resolveMap(requested.c_str()) : mapPath(requested);
     if (client() || playback()) {
         std::string error;
         if (path.empty() || !content::validateMapForLoad(path.c_str(), error)) {
@@ -241,10 +245,14 @@ bool load(const std::string& requested, bool reset, int volume = -1, int level =
     numplayers = ud.multimode = g_mostConcurrentPlayers = 1;
     connecthead = 0; connectpoint2[0] = -1;
     int const result = G_EnterLevel(reset ? MODE_GAME : MODE_EOL);
-    if (result) { loading = false; fail("Could not load multiplayer map " + requested); return false; }
+    if (result) {
+        loading = false;
+        if (pendingError.empty()) fail("Could not load multiplayer map " + requested);
+        return false;
+    }
     currentMap = server() ? (loadedMapPath.empty() ? path : loadedMapPath) : requested;
     if (server()) {
-        provisionPlayers();
+        if (!provisionPlayers()) { loading = false; return false; }
         for (int p = 0; p < MAXPLAYERS; ++p) if (playing(p)) spawn(p);
         roster();
     }
@@ -253,13 +261,13 @@ bool load(const std::string& requested, bool reset, int volume = -1, int level =
     nextTick = timerGetFractionalTicks(); nextSnapshot = nextTick;
     return true;
 }
-void changeMap() {
+bool changeMap() {
     std::string map = pendingMap; bool const restart = freshMap;
     mapQueued = false;
     recordMapPending = true;
     if (map.empty()) map = currentMap;
     rules::mapChanging(restart);
-    if (!load(map, restart)) return;
+    if (!load(map, restart)) return false;
     ++generation; clearHistory();
     content::mapChanged(); rules::mapStart();
     for (int p = 0; p < MAXPLAYERS; ++p) if (slots[p].authenticated) {
@@ -272,6 +280,7 @@ void changeMap() {
         remember(Welcome, welcome(recordView), true); rememberState();
     }
     OSD_Printf("NET map generation=%u map=%s\n", generation, currentMap.c_str());
+    return true;
 }
 void writeInput(netwire::Writer& out, const Command& cmd) {
     out.u32(cmd.sequence); out.u32(cmd.input.bits);
@@ -354,7 +363,7 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
             std::string const name = in.text(31), password = in.text(128);
             if (!in.end()) { reject(sender, "Invalid authentication packet"); return; }
             if (version != Protocol) { reject(sender, "Network protocol mismatch. Update Rednukem and reconnect."); return; }
-            if (password != g_netPassword) { reject(sender, password.empty() ? "Server password required" : "Incorrect server password"); return; }
+            if (password != serverPassword) { reject(sender, password.empty() ? "Server password required" : "Incorrect server password"); return; }
             std::string clean = name;
             for (char& c : clean) if (uint8_t(c) < 32 || c == 127) c = ' ';
             slot.authenticated = true; slot.joined = timerGetTicks();
@@ -504,6 +513,33 @@ void remove(int p) {
     if (wasAuthenticated) social::leave(p);
     roster();
 }
+bool bindServer(int players, uint16_t port) {
+    ENetAddress address{}; address.host = ENET_HOST_ANY; address.port = port;
+    // Keep one transport slot available to explain a full gameplay roster.
+    g_netServer = enet_host_create(&address, players + 1, 3, 0, 0);
+    if (!g_netServer) return false;
+    g_netServer->packetCopies = packetCopies;
+    g_netServer->maximumPacketSize = MaxPacketBytes;
+    g_netServer->maximumWaitingData = 2 * MaxPacketBytes;
+    capacity = players;
+    g_networkMode = NET_SERVER;
+    running = true; local = 0;
+    lastError.clear(); remote.clear();
+    received = sent = 0;
+    return true;
+}
+bool enterServerMap(const std::string& map) {
+    if (!dedicated()) {
+        slots[0].authenticated = slots[0].ready = true; slots[0].joined = timerGetTicks();
+        std::string name = social::normalizeName(0, szPlayerName);
+        Bstrncpyz(g_player[0].user_name, name.c_str(), sizeof(g_player[0].user_name));
+        social::join(0);
+    }
+    queueMap(map, true);
+    if (!changeMap() || !server()) return false;
+    OSD_Printf("NET server role=%s port=%u capacity=%d protocol=%u\n", dedicated() ? "dedicated" : "listen", g_netServer->address.port, capacity, Protocol);
+    return true;
+}
 void beginConnect() {
     std::string target = pendingConnect; pendingConnect.clear();
     disconnect();
@@ -629,6 +665,54 @@ void cancelPasswordPrompt() { passwordRetryAddress.clear(); passwordPromptQueued
 bool passwordRetryPending() { return !passwordRetryAddress.empty(); }
 void retryPassword() { std::string target = passwordRetryAddress; cancelPasswordPrompt(); if (!target.empty()) connect(target); }
 void connect(const std::string& target) { cancelPasswordPrompt(); pendingConnect = target; }
+void setPassword(const char* password) {
+    char* const destination = server() ? serverPassword : g_netPassword;
+    Bmemset(destination, 0, sizeof(g_netPassword));
+    Bstrncpyz(destination, password, sizeof(g_netPassword));
+}
+bool canHost() { return supportedGame(); }
+bool startListen(const std::string& map, int players, int port, const char* password,
+                 const rules::HostSettings& settings, std::string& error) {
+    error.clear();
+    if (!canHost()) { error = "Multiplayer is unavailable for this game."; return false; }
+    if (!initialized || active() || host() || dedicated() || numplayers > 1 || ud.multimode > 1 ||
+        !pendingConnect.empty() || !pendingError.empty()) {
+        error = "Another network session is active.";
+        return false;
+    }
+    if (players < 1 || players > MAXPLAYERS) { error = "Invalid player limit."; return false; }
+    if (port < 1 || port > 65535) { error = "Invalid UDP port."; return false; }
+    std::string const sessionPassword = password ? password : "";
+    if (sessionPassword.size() >= sizeof(g_netPassword) ||
+        std::any_of(sessionPassword.begin(), sessionPassword.end(), [](unsigned char ch) { return ch < 32 || ch == 127; })) {
+        error = "Invalid server password.";
+        return false;
+    }
+    if (map.empty() || map.size() >= BMAX_PATH || map.find('\0') != std::string::npos) {
+        error = "Invalid map name.";
+        return false;
+    }
+    std::string const path = mapPath(map);
+    if (VOLUMEONE && path == map) { error = "Select a shareware episode map."; return false; }
+    auto const mapFile = kopen4load(path.c_str(), VOLUMEONE);
+    if (mapFile == buildvfs_kfd_invalid) { error = "Map not found."; return false; }
+    kclose(mapFile);
+
+    int const previousCapacity = capacity;
+    if (!bindServer(players, uint16_t(port))) { error = "Could not bind the UDP port."; return false; }
+    cancelPasswordPrompt();
+    setPassword(sessionPassword.c_str());
+    rules::setHostSettings(settings);
+    if (enterServerMap(map)) return true;
+
+    std::string reason;
+    reason.swap(pendingError);
+    disconnect(reason);
+    capacity = previousCapacity;
+    G_BackToMenu();
+    error = "Could not load the map.";
+    return false;
+}
 void queueMap(const std::string& map, bool restart) {
     if (!server()) { OSD_Printf("Only the server operator can change maps. Use callvote.\n"); return; }
     pendingMap = map; freshMap = restart; mapQueued = true;
@@ -653,34 +737,22 @@ void startup() {
     initialized = true; social::init(); rules::startup(); content::startup(); presence::startup();
     if (g_networkMode == NET_SERVER && pendingConnect.empty()) {
         if (!supportedGame()) { G_GameExit("Authoritative multiplayer requires Duke Nukem 3D or Redneck Rampage game data."); return; }
-        ENetAddress address{}; address.host = ENET_HOST_ANY; address.port = g_netPort;
-        // Keep one transport slot available to explain a full gameplay roster.
-        g_netServer = enet_host_create(&address, capacity + 1, 3, 0, 0);
-        if (!g_netServer) { G_GameExit("Could not create server UDP socket"); return; }
-        g_netServer->packetCopies = packetCopies;
-        g_netServer->maximumPacketSize = MaxPacketBytes;
-        g_netServer->maximumWaitingData = 2 * MaxPacketBytes;
-        running = true; local = 0;
-        if (!dedicated()) {
-            slots[0].authenticated = slots[0].ready = true; slots[0].joined = timerGetTicks();
-            std::string name = social::normalizeName(0, szPlayerName);
-            Bstrncpyz(g_player[0].user_name, name.c_str(), sizeof(g_player[0].user_name));
-            social::join(0);
-        }
+        if (!bindServer(capacity, g_netPort)) { G_GameExit("Could not create server UDP socket"); return; }
+        setPassword(g_netPassword);
+        Bmemset(g_netPassword, 0, sizeof(g_netPassword));
         std::string name = boardfilename;
         if (name.empty() && !rules::rotation().empty()) name = rules::rotation().front();
         if (name.empty()) {
             int index = ud.m_volume_number * MAXLEVELS + ud.m_level_number;
             if (index >= 0 && index < MAXLEVELS * MAXVOLUMES && g_mapInfo[index].filename) name = g_mapInfo[index].filename;
         }
-        pendingMap = name; freshMap = true; mapQueued = true;
-        changeMap();
-        OSD_Printf("NET server role=%s port=%u capacity=%d protocol=%u\n", dedicated() ? "dedicated" : "listen", g_netPort, capacity, Protocol);
+        enterServerMap(name);
     }
     if (!pendingConnect.empty()) beginConnect();
 }
 void disconnect(const std::string& reason) {
     cancelPasswordPrompt();
+    Bmemset(serverPassword, 0, sizeof(serverPassword));
     presence::detachHost(); rules::shutdown(); content::shutdown(); netDemoStopRecording(); netDemoStopPlayback();
     if (host()) {
         for (size_t p = 0; p < host()->peerCount; ++p) if (host()->peers[p].state == ENET_PEER_STATE_CONNECTED) enet_peer_disconnect_now(&host()->peers[p], 0);
@@ -756,7 +828,7 @@ void pump() {
         if (prompt && !dedicated()) { passwordRetryAddress = retryAddress; passwordPromptQueued = true; }
     }
 }
-void gameTick() {
+void updateConnections() {
     if (!initialized) return;
     if (passwordPromptQueued) {
         passwordPromptQueued = false;
@@ -764,6 +836,10 @@ void gameTick() {
     }
     presence::applyPendingJoin();
     if (!pendingConnect.empty()) beginConnect();
+}
+void gameTick() {
+    if (!initialized) return;
+    updateConnections();
     if (contentLoadPending && !rules::cinematicPlaying()) contentReady(-1);
     if (mapQueued && server() && !loading) changeMap();
     if (!active() || loading) return;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real listen host, repeated reconnects, slot15 gameplay and host packet demo."""
+"""Menu and CLI listen hosts, reconnects, slot15 gameplay and host packet demos."""
 # SPDX-License-Identifier: GPL-2.0-only
 import argparse
 import hashlib
@@ -15,6 +15,81 @@ import tempfile
 import time
 
 from run import Game, Failure, ROOT, build_driver, generate, inspect_demo, poll_status, records, require
+
+KEY_Y, KEY_ENTER, KEY_ESCAPE, KEY_BACKSPACE = 28, 40, 41, 42
+KEY_HOME, KEY_END, KEY_RIGHT, KEY_LEFT, KEY_DOWN, KEY_UP = 74, 77, 79, 80, 81, 82
+
+
+def check_menu_host(args, root, library, port, games):
+    host = Game('menu-host', args, root, library, launch_arguments=[], password='')
+    games.append(host)
+    poll_status(host, lambda row: row['role'] == 'offline', 'offline menu', args.timeout)
+
+    def tap(game, *keys):
+        for key in keys:
+            game.key(key, True)
+            try:
+                game.input_barrier()
+                # The title loop can poll SDL several times before handling menu keys.
+                time.sleep(0.12)
+            finally:
+                game.key(key, False)
+            game.input_barrier()
+
+    def edit_port(game):
+        tap(game, KEY_ENTER)
+        for _ in range(5):
+            tap(game, KEY_BACKSPACE)
+        game.enter_text(str(port))
+        tap(game, KEY_ENTER)
+
+    # Multiplayer -> Host a Game. Change the capacity and set an available UDP port.
+    tap(host, KEY_HOME, KEY_DOWN, KEY_ENTER, KEY_HOME, KEY_ENTER)
+    tap(host, KEY_HOME, KEY_LEFT, KEY_DOWN)
+    edit_port(host)
+
+    # Teams, the episode's second map, friendly fire on, and respawning weapons.
+    tap(host, KEY_DOWN, KEY_RIGHT, KEY_RIGHT)
+    tap(host, KEY_DOWN, KEY_DOWN, KEY_RIGHT)
+    tap(host, KEY_DOWN, KEY_RIGHT, KEY_DOWN, KEY_RIGHT)
+
+    # A busy UDP port should leave the host offline and preserve the menu settings for retry.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as busy_port:
+        busy_port.bind(('0.0.0.0', port))
+        tap(host, KEY_END, KEY_ENTER)
+        require('NET server role=listen' not in host.text(), 'host started despite an occupied UDP port')
+    tap(host, KEY_ESCAPE, KEY_END, KEY_ENTER)
+
+    log = host.wait(lambda text: 'NET server role=listen' in text, 'menu listen startup', args.timeout)
+    server = records(log, 'NET server ')[-1]
+    require(server['port'] == str(port) and server['capacity'] == '15',
+            f'host menu did not apply port and capacity: {server}')
+    state = poll_status(host, lambda row: row['role'] == 'server' and row['players'] == '1' and
+                        row['state'] == 'playing' and int(row['tick']) >= 30,
+                        'host plays selected map', args.timeout)
+    require(Path(state['map']).name.upper() == 'RNET2.MAP', f'host menu selected the wrong map: {state}')
+    settings = records(host.text(), 'NET rules ')[-1]
+    require(settings['gametype'] == 'teams' and settings['friendly_fire'] == '1' and
+            settings['weapon_mode'] == '2', f'host menu did not apply game rules: {settings}')
+
+    client = Game('menu-host-client', args, root, library, launch_arguments=[], password='')
+    games.append(client)
+    poll_status(client, lambda row: row['role'] == 'offline', 'offline menu', args.timeout)
+    # Multiplayer -> Join a Game -> Port -> Connect.
+    tap(client, KEY_HOME, KEY_DOWN, KEY_ENTER, KEY_HOME, KEY_DOWN, KEY_ENTER, KEY_HOME, KEY_DOWN)
+    edit_port(client)
+    tap(client, KEY_END, KEY_ENTER)
+    joined = poll_status(client, lambda row: row['role'] == 'client' and row['state'] == 'playing',
+                         'peer joins menu-hosted game', args.timeout)
+    require(state['map'] == joined['map'], 'host and client loaded different maps')
+
+    # End Game is the second-last item in the in-game menu.
+    tap(host, KEY_ESCAPE, KEY_END, KEY_UP, KEY_ENTER, KEY_Y)
+    poll_status(host, lambda row: row['role'] == 'offline', 'host ends game from menu', args.timeout)
+    poll_status(client, lambda row: row['role'] == 'offline', 'peer disconnects after host ends game', args.timeout)
+    client.stop()
+    host.stop()
+    return {'server': server, 'settings': settings, 'host': state, 'client': joined}
 
 
 def position(game, slot):
@@ -64,6 +139,7 @@ def main():
     games, holders, holder_log = [], None, None
     result = {'passed': False, 'failures': [], 'binary_sha256': hashlib.sha256(args.binary.read_bytes()).hexdigest()}
     try:
+        result['menu_host'] = check_menu_host(args, root, library, port, games)
         host = Game('listen-host', args, root, library,
                     launch_arguments=['-server', '16', '-port', str(port), '-v1', '-l1', '-s1'])
         games.append(host)

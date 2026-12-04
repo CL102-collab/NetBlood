@@ -34,6 +34,13 @@ void broadcast(uint8_t, const std::vector<uint8_t>&, bool) {}
 void disconnect(const std::string&) {}
 void reject(int, const std::string&) {}
 void connect(const std::string&) { unavailable(); }
+void setPassword(const char*) {}
+bool canHost() { return false; }
+bool startListen(const std::string&, int, int, const char*, const rules::HostSettings&, std::string& error)
+{
+    error = "Multiplayer is unavailable in this build.";
+    return false;
+}
 bool passwordRetryPending() { return false; }
 void retryPassword() { unavailable(); }
 void cancelPasswordPrompt() {}
@@ -46,6 +53,7 @@ void contentReady(int) {}
 void fail(const std::string& reason) { OSD_Printf("NET error: %s\n",reason.c_str()); }
 void status() { unavailable(); }
 void pump() {}
+void updateConnections() {}
 void startup() {}
 void shutdown() {}
 void gameTick() {}
