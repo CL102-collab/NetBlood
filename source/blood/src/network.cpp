@@ -4086,8 +4086,6 @@ void netBroadcastTaunt(int p, int taunt)
     if (!gDedicated)
         sndStartSample(4400 + taunt, 128, 1, 0);
 }
-void netBroadcastFrag(const char *text)
-{ netBroadcastMessage(myconnectindex, text); }
 void netPlayerQuit(int p)
 {
     if (netIsServer() && p >= 0 && p < kMaxPlayers)

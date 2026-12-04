@@ -121,7 +121,6 @@ void netBroadcastMessage(int nPlayer, const char *pzMessage);
 bool netTeamChatAvailable();
 bool netSendChat(const char* text, bool teamOnly);
 void netWaitForEveryone(char a1);
-void netBroadcastFrag(const char *pzString);
 void netGetPackets(void);
 void netBroadcastTaunt(int nPlayer, int nTaunt);
 void CalcGameChecksum(void);

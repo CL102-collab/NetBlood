@@ -1159,13 +1159,6 @@ char PickupItem(PLAYER *pPlayer, spritetype *pItem) {
                         sprintf(buffer, "%s captured Red Flag!", gProfile[pPlayer->nPlayer].name);
                         sndStartSample(8001, 255, 2, 0);
                         viewSetMessage(buffer);
-#if 0
-                        if (dword_28E3D4 == 3 && myconnectindex == connecthead)
-                        {
-                            sprintf(buffer, "frag A killed B\n");
-                            netBroadcastFrag(buffer);
-                        }
-#endif
                     }
                 }
 
@@ -1203,13 +1196,6 @@ char PickupItem(PLAYER *pPlayer, spritetype *pItem) {
                         sprintf(buffer, "%s captured Blue Flag!", gProfile[pPlayer->nPlayer].name);
                         sndStartSample(8000, 255, 2, 0);
                         viewSetMessage(buffer);
-#if 0
-                        if (dword_28E3D4 == 3 && myconnectindex == connecthead)
-                        {
-                            sprintf(buffer, "frag B killed A\n");
-                            netBroadcastFrag(buffer);
-                        }
-#endif
                     }
                 }
             }
@@ -2216,12 +2202,6 @@ void playerFrag(PLAYER *pKiller, PLAYER *pVictim)
     dassert(nKiller >= 0 && nKiller < kMaxPlayers);
     int nVictim = playerSlotFromSpriteType(pVictim->pSprite->type);
     dassert(nVictim >= 0 && nVictim < kMaxPlayers);
-    if (myconnectindex == connecthead)
-    {
-        sprintf(buffer, "frag %d killed %d\n", pKiller->nPlayer+1, pVictim->nPlayer+1);
-        netBroadcastFrag(buffer);
-        buffer[0] = 0;
-    }
     if (nKiller == nVictim)
     {
         pVictim->fraggerId = -1;
