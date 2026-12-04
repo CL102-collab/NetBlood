@@ -119,6 +119,7 @@ int psectnum, pwallnum, pbottomwall, pisbottomwall, psearchstat, doeditorcheck =
 
 static int32_t drawpoly_srepeat = 0, drawpoly_trepeat = 0;
 #define MAX_DRAWPOLY_VERTS 8
+static constexpr int kSkyDrawBatchVerts = 1536;
 #define BUFFER_OFFSET(bytes) (GLintptr) ((GLubyte*) NULL + (bytes))
 // these cvars are never used directly in rendering -- only when glinit() is called/renderer reset
 // We do this because we don't want to accidentally overshoot our existing buffer's bounds
@@ -129,7 +130,7 @@ static GLint drawpolyVertsOffset = 0;
 static GLint drawpolyVertsCnt = 0;
 static int32_t drawpolyVertsSubBufferIndex = 0;
 static GLsync drawpolyVertsSync[3] = { 0 };
-static float defaultDrawpolyVertsArray[MAX_DRAWPOLY_VERTS*5];
+static float defaultDrawpolyVertsArray[kSkyDrawBatchVerts * 5];
 static float* drawpolyVerts = defaultDrawpolyVertsArray;
 
 struct glfiltermodes glfiltermodes[NUMGLFILTERMODES] = { { "GL_NEAREST",                GL_NEAREST,                GL_NEAREST },
@@ -1520,12 +1521,12 @@ void polymost_setClamp(char clamp)
     glUniform2f(polymost1ClampLoc, polymost1Clamp.x, polymost1Clamp.y);
 }
 
-static void polymost_setShade(int32_t shade)
+static void polymost_setShade(int32_t shade, bool classicShade = false)
 {
     if (gl.currentShaderProgramID != polymost1CurrentShaderProgramID)
         return;
 
-    if (polymost_usetileshades() != TS_SHADETABLE)
+    if (!classicShade && polymost_usetileshades() != TS_SHADETABLE)
         shade = 0;
 
     if (shade != lastShade)
@@ -1612,10 +1613,12 @@ void polymost_useGlowMapping(char useGlowMapping)
 
 void polymost_npotEmulation(char npotEmulation, float factor, float xOffset)
 {
-    if (gl.currentShaderProgramID != polymost1CurrentShaderProgramID || npotEmulation == polymost1NPOTEmulation.z)
+    auto const &current = polymost1NPOTEmulation;
+    if (gl.currentShaderProgramID != polymost1CurrentShaderProgramID ||
+        (current.x == xOffset && current.y == factor && current.z == npotEmulation))
         return;
 
-    polymost1NPOTEmulation = { xOffset, factor, (float)npotEmulation, 1.f/factor };
+    polymost1NPOTEmulation = { xOffset, factor, (float)npotEmulation, 1.f / factor };
     glUniform4f(polymost1NPOTEmulationLoc, polymost1NPOTEmulation.x, polymost1NPOTEmulation.y, polymost1NPOTEmulation.z, polymost1NPOTEmulation.w);
 }
 
@@ -2881,7 +2884,7 @@ static void gloadtile_art_indexed(int32_t dapic, int32_t dameth, pthtyp *pth, in
         buildgl_bindTexture(GL_TEXTURE_2D, pth->glpic);
 
         if (doalloc)
-            polymost_setuptexture(dameth, -1);
+            polymost_setuptexture(dameth, TEXFILTER_OFF);
         else if (!tileIsPacked && siz != pth->siz)
         {
             //POGO: resize our texture to match the tile data
@@ -3554,6 +3557,8 @@ void polymost_setupglowtexture(const int32_t texunit, const int32_t glpic, const
 
 // drawpoly's hack globals
 static int32_t pow2xsplit = 0, skyclamphack = 0, skyzbufferhack = 0, flatskyrender = 0;
+static bool classicSkyRender = false;
+static int32_t skyzbufferhack_pass = 0;
 static float drawpoly_alpha = 0.f;
 static uint8_t drawpoly_blend = 0;
 
@@ -3956,6 +3961,20 @@ static void polymost_polyeditorfunc(vec2f_t const * const dpxy, int n)
 }
 
 static void polymost_flatskyrender(vec2f_t const* const dpxy, int32_t const n, int32_t method);
+static void polymost_classicSkyRender(vec2f_t const *polygon, int count);
+static void polymost_drawpoly(vec2f_t const *dpxy, int32_t n, int32_t method);
+
+static void polymost_drawSkyDepth(vec2f_t const *polygon, int count)
+{
+    vec3d_t const savedX = xtex, savedY = ytex, savedOrigin = otex;
+    xtex = xtex2, ytex = ytex2, otex = otex2;
+    ++skyzbufferhack_pass;
+    glColorMask(false, false, false, false);
+    polymost_drawpoly(polygon, count, DAMETH_MASK);
+    glColorMask(true, true, true, true);
+    --skyzbufferhack_pass;
+    xtex = savedX, ytex = savedY, otex = savedOrigin;
+}
 
 void polymost_startBufferedDrawing(int nn)
 {
@@ -4027,7 +4046,13 @@ static void polymost_drawpoly(vec2f_t const* const dpxy, int32_t const n, int32_
     else if (n < 3)
         return;
 
-    static int32_t skyzbufferhack_pass = 0;
+    if (classicSkyRender && skyzbufferhack_pass == 0)
+    {
+        polymost_classicSkyRender(dpxy, n);
+        if (r_skyzbufferhack)
+            polymost_drawSkyDepth(dpxy, n);
+        return;
+    }
     if (flatskyrender && skyzbufferhack_pass == 0)
     {
         polymost_flatskyrender(dpxy, n, method);
@@ -4550,16 +4575,7 @@ static void polymost_drawpoly(vec2f_t const* const dpxy, int32_t const n, int32_
     }
 
     if (r_skyzbufferhack && skyzbufferhack && skyzbufferhack_pass == 0)
-    {
-        vec3d_t const bxtex = xtex, bytex = ytex, botex = otex;
-        xtex = xtex2, ytex = ytex2, otex = otex2;
-        skyzbufferhack_pass++;
-        glColorMask(false, false, false, false);
-        polymost_drawpoly(dpxy, n, DAMETH_MASK);
-        glColorMask(true, true, true, true);
-        xtex = bxtex, ytex = bytex, otex = botex;
-        skyzbufferhack_pass--;
-    }
+        polymost_drawSkyDepth(dpxy, n);
 
     if (!waloff[globalpicnum])
         glColorMask(true, true, true, true);
@@ -5983,6 +5999,191 @@ void fgetzsofslope(usectorptr_t sec, float dax, float day, float* ceilz, float *
         *florz += (sec->floorheinum*j)/i;
 }
 
+static int clipSkyColumnEdge(vec2f_t const *input, int count, float edge, bool keepRight, vec2f_t *output)
+{
+    int clippedCount = 0;
+    for (int i = 0, j = count - 1; i < count; j = i++)
+    {
+        auto const a = input[j], b = input[i];
+        bool const aInside = keepRight ? a.x >= edge : a.x <= edge;
+        bool const bInside = keepRight ? b.x >= edge : b.x <= edge;
+        if (aInside != bInside)
+            output[clippedCount++] = { edge, a.y + (b.y - a.y) * (edge - a.x) / (b.x - a.x) };
+        if (bInside)
+            output[clippedCount++] = b;
+    }
+    return clippedCount;
+}
+
+static void polymost_classicSkyRender(vec2f_t const *polygon, int count)
+{
+    int const baseTile = globalpicnum;
+    if (tilesiz[baseTile].x <= 0 || tilesiz[baseTile].y <= 0)
+        return;
+
+    int32_t horizonScale, skyBits, yOffset, tileYScale;
+    auto const offsets = getpsky(baseTile, &horizonScale, &skyBits, &yOffset, &tileYScale);
+    auto const sky = classicSkyMapping(baseTile, {}, global_cf_ypanning, skyBits, horizonScale, yOffset, tileYScale);
+    int const tileWidthShift = picsiz[baseTile] & 15;
+    int const panelMask = (1 << skyBits) - 1;
+
+    // Keep Polymost's aperture, but sample the sky at the same screen columns as Classic.
+    int viewport[4];
+    float projection[16], transform[16];
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    if (viewport[2] <= 0 || viewport[3] <= 0)
+        return;
+    glGetFloatv(GL_PROJECTION_MATRIX, projection);
+    Bmemcpy(transform, polymost1RotMatrix, sizeof(transform));
+    multiplyMatrix4f(transform, projection);
+
+    float const halfWidth = viewport[2] * 0.5f, halfHeight = viewport[3] * 0.5f;
+    float const centerX = viewport[0] - windowxy1.x + halfWidth;
+    float const centerY = ydim - viewport[1] - windowxy1.y - halfHeight;
+    bool const reflected = grhalfxdown10x < 0.f;
+    bool const rolled = gstang != 0.f || gctang < 0.f;
+    vec2f_t const rollOrigin = { centerX + halfWidth * projection[8], centerY - halfHeight * projection[9] };
+    vec2f_t const rollScale = { halfWidth * projection[0], halfHeight * projection[5] };
+    auto const roll = [&](vec2f_t point, float sine) -> vec2f_t {
+        float const x = (point.x - rollOrigin.x) / rollScale.x;
+        float const y = (point.y - rollOrigin.y) / rollScale.y;
+        return { rollOrigin.x + (x * gctang - y * sine) * rollScale.x,
+                 rollOrigin.y + (x * sine + y * gctang) * rollScale.y };
+    };
+
+    vec2f_t screen[MAX_DRAWPOLY_VERTS];
+    float left = float(xdimen), right = 0.f;
+    for (int i = 0; i < count; ++i)
+    {
+        float const x = (polygon[i].x - ghalfx) * grhalfxdown10x * 1024.f;
+        float const y = (ghalfy - polygon[i].y) * grhalfxdown10 * 1024.f;
+        float const w = transform[3] * x + transform[7] * y + transform[11];
+        if (!(w > 0.f))
+            return;
+
+        screen[i] = { centerX + halfWidth * ((transform[0] * x + transform[4] * y + transform[8]) / w),
+                      centerY - halfHeight * ((transform[1] * x + transform[5] * y + transform[9]) / w) };
+        if (rolled)
+            screen[i] = roll(screen[i], -gstang);
+        left = min(left, screen[i].x);
+        right = max(right, screen[i].x);
+    }
+
+    int const rollMargin = rolled ? max(xdimen, ydimen) : 0;
+    int const firstColumn = int(floorf(clamp(left, float(-rollMargin), float(xdimen + rollMargin))));
+    int const endColumn = int(ceilf(clamp(right, float(-rollMargin), float(xdimen + rollMargin))));
+    if (firstColumn >= endColumn)
+        return;
+
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    glMatrixMode(GL_MODELVIEW);
+    polymost_identityrotmat();
+
+    auto const savedFog = polymost1FogEnabled;
+    auto const savedPalette = polymost1UsePalette;
+    auto const savedVisFactor = polymost1VisFactor;
+    auto const savedClamp = polymost_getClamp();
+    auto const savedNpot = polymost1NPOTEmulation;
+    auto const savedPal = globalpal;
+    if (!palookup[globalpal])
+        globalpal = 0;
+    polymost_setFogEnabled(false);
+    polymost_setVisibility(0.f);
+    polymost_usePaletteIndexing(true);
+    polymost_setClamp(0);
+    polymost_updatePalette();
+    glColor4f(1.f, 1.f, 1.f, 1.f);
+    if (ambientOcclusionWorld)
+        glStencilFunc(GL_ALWAYS, 0, kAmbientOcclusionStencil);
+
+    int activeTile = -1, activeShade = -1;
+    int const batchLimit = clamp(drawpolyVertsBufferLength / 5, 3, kSkyDrawBatchVerts);
+    double const yScale = sky.yPeriod / 4294967296.0;
+    double const vBase = sky.yOffset * yScale;
+    for (int x = firstColumn; x < endColumn; ++x)
+    {
+        int32_t texX, depth;
+        // Classic mirrors copy the reflected view one pixel to the right.
+        int const sampleColumn = clamp(reflected ? xdimen - x : x, 0, xdimen - 1);
+        sky.column(sampleColumn, texX, depth);
+        int const tile = baseTile + offsets[(texX >> tileWidthShift) & panelMask];
+        if ((unsigned)tile >= MAXTILES || tilesiz[tile].x <= 0 || tilesiz[tile].y <= 0)
+            continue;
+
+        vec2f_t leftClipped[MAX_DRAWPOLY_VERTS + 1], column[MAX_DRAWPOLY_VERTS + 2];
+        int const leftCount = clipSkyColumnEdge(screen, count, float(x), true, leftClipped);
+        int const columnCount = clipSkyColumnEdge(leftClipped, leftCount, float(x + 1), false, column);
+        if (columnCount < 3)
+            continue;
+
+        int const shade = getpalookup(mulscale16(depth, globvis2), globalshade);
+        if ((tile != activeTile || shade != activeShade) && drawpolyVertsCnt)
+            polymost_finishBufferedDrawing(GL_TRIANGLES);
+
+        auto const size = tilesiz[tile];
+        if (tile != activeTile)
+        {
+            setgotpic(tile);
+            if (!waloff[tile])
+                tileLoad(tile);
+            auto const pth = texcache_fetchIndexedArt(tile);
+            polymost_bindPth(pth);
+            buildgl_bindSamplerObject(0, pth->flags);
+            if (sky.yPeriod != size.y)
+                polymost_npotEmulation(true, float(sky.yPeriod) / size.y, 1.f / size.x);
+            else
+                polymost_npotEmulation(false, 1.f, 0.f);
+            activeTile = tile;
+        }
+        if (shade != activeShade)
+        {
+            polymost_setShade(shade, true);
+            activeShade = shade;
+        }
+
+        float const u = ((uint32_t(texX + global_cf_xpanning) % size.x) + 0.5f) / size.x;
+        double const vStep = int32_t(uint32_t(sky.yScale) * uint32_t(depth)) * yScale;
+        auto const emitVertex = [&](vec2f_t vertex) {
+            // Fragments land at y + 0.5. Classic advances to row y + 1.
+            double const row = vBase + (vertex.y - sky.horizon + 0.5) * vStep;
+            if (rolled)
+                vertex = roll(vertex, gstang);
+            polymost_bufferVert({ (vertex.x - centerX) / halfWidth, (centerY - vertex.y) / halfHeight, 1.f },
+                                { u, float(row / size.y) });
+        };
+        for (int i = 1; i + 1 < columnCount; ++i)
+        {
+            if (drawpolyVertsCnt + 3 > batchLimit)
+                polymost_finishBufferedDrawing(GL_TRIANGLES);
+            if (!drawpolyVertsCnt)
+                polymost_startBufferedDrawing(batchLimit);
+            emitVertex(column[0]);
+            emitVertex(column[i]);
+            emitVertex(column[i + 1]);
+        }
+    }
+    if (drawpolyVertsCnt)
+        polymost_finishBufferedDrawing(GL_TRIANGLES);
+
+    if (ambientOcclusionWorld)
+        glStencilFunc(GL_ALWAYS, kAmbientOcclusionWorldStencil | ambientOcclusionSpriteStencil, kAmbientOcclusionStencil);
+    polymost_npotEmulation(savedNpot.z != 0.f, savedNpot.y, savedNpot.x);
+    polymost_setClamp(savedClamp);
+    polymost_usePaletteIndexing(savedPalette);
+    polymost_setFogEnabled(savedFog);
+    polymost1VisFactor = savedVisFactor;
+    glUniform1f(polymost1VisFactorLoc, polymost1VisFactor);
+    polymost_setShade(globalshade);
+    globalpal = savedPal;
+
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+    polymost_updaterotmat();
+}
+
 static void polymost_flatskyrender(vec2f_t const* const dpxy, int32_t const n, int32_t method)
 {
     flatskyrender = 0;
@@ -6176,6 +6377,15 @@ static void polymost_flatskyrender(vec2f_t const* const dpxy, int32_t const n, i
     polymost_setClamp(0);
 
     flatskyrender = 1;
+}
+
+static void polymost_domostClassicSky(float x0, float y0, float x1, float y1)
+{
+    pow2xsplit = 0;
+    skyclamphack = 0;
+    classicSkyRender = true;
+    polymost_domost(x0, y0, x1, y1);
+    classicSkyRender = false;
 }
 
 static void polymost_drawalls(int32_t const bunch)
@@ -6379,7 +6589,9 @@ static void polymost_drawalls(int32_t const bunch)
             if (!usehightile || !hicfindskybox(globalpicnum, globalpal))
             {
                 float const ghorizbak = ghoriz;
-                if (r_flatsky && ! r_yshearing)
+                if (bloodhack)
+                    polymost_domostClassicSky(x0, fy0, x1, fy1);
+                else if (r_flatsky && ! r_yshearing)
                 {
                     pow2xsplit = 0;
                     skyclamphack = 0;
@@ -6808,7 +7020,9 @@ static void polymost_drawalls(int32_t const bunch)
             if (!usehightile || !hicfindskybox(globalpicnum, globalpal))
             {
                 float const ghorizbak = ghoriz;
-                if (r_flatsky && ! r_yshearing)
+                if (bloodhack)
+                    polymost_domostClassicSky(x1, cy1, x0, cy0);
+                else if (r_flatsky && ! r_yshearing)
                 {
                     pow2xsplit = 0;
                     skyclamphack = 0;

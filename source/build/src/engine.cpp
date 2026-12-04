@@ -74,12 +74,13 @@ int32_t g_loadedMapVersion = -1;  // -1: none (e.g. started new)
 static int32_t get_mapversion(void);
 
 // Handle nonpow2-ysize walls the old way?
-static FORCE_INLINE int32_t oldnonpow2(void)
+static FORCE_INLINE int32_t oldnonpow2(int32_t picnum)
 {
 #if !defined CLASSIC_NONPOW2_YSIZE_WALLS
+    UNREFERENCED_PARAMETER(picnum);
     return 1;
 #else
-    return ((g_loadedMapVersion < 10) && !(picanm[globalpicnum].tileflags & TILEFLAGS_TRUENPOT));
+    return ((g_loadedMapVersion < 10) && !(picanm[picnum].tileflags & TILEFLAGS_TRUENPOT));
 #endif
 }
 
@@ -4187,15 +4188,57 @@ next_most:
 }
 
 
+ClassicSkyMapping classicSkyMapping(int32_t picnum, vec2_16_t upscale, int32_t ypanning,
+                                    int32_t skyBits, int32_t horizonScale, int32_t yOffset, int32_t tileYScale)
+{
+    int32_t const height = tilesiz[picnum].y << upscale.y;
+    int32_t logHeight = (picsiz[picnum] >> 4) + upscale.y;
+    bool const legacyHeight = oldnonpow2(picnum);
+    if (legacyHeight && pow2long[logHeight] != height)
+        logHeight++;
+
+    ClassicSkyMapping sky = {};
+    sky.horizon = mulscale16(globalhoriz - (ydimen >> 1), horizonScale) + (ydimen >> 1);
+    sky.angleShift = max(0, 27 - upscale.y - (picsiz[picnum] & 15) - skyBits);
+#ifdef CLASSIC_NONPOW2_YSIZE_WALLS
+    if ((!legacyHeight && pow2long[logHeight] != height) || height > 512)
+    {
+        sky.yPeriod = height;
+        sky.yScale = (65536 << upscale.y) / height;
+        sky.yOffset = divscale32((height >> 1) + yOffset, height);
+    }
+    else
+#endif
+    {
+        sky.yPeriod = pow2long[logHeight];
+        sky.yShift = 32 - logHeight;
+        sky.yScale = 8 << (sky.yShift + upscale.y - 19);
+        sky.yOffset = uint64_t((height >> 1) + yOffset) << sky.yShift;
+    }
+    sky.yOffset += uint32_t(ypanning) << 24;
+    sky.yScale = divscale16(sky.yScale, tileYScale);
+    return sky;
+}
+
+void ClassicSkyMapping::column(int32_t x, int32_t &texX, int32_t &depth) const
+{
+    int32_t const angle = parallaxtype == 0 || no_radarang2
+        ? mulscale7(x - halfxdimen, mulscale16(xdimenrecip, viewingrange))
+        : radarang2[x];
+
+    texX = ((angle + qglobalang) & 0x7ffffff) >> angleShift;
+    depth = mulscale16(xdimscale, viewingrange);
+    if (parallaxtype == 2 && !no_radarang2)
+        depth = mulscale14(sintable[((angle >> 16) + 512) & 2047], depth);
+}
+
 //
 // parascan (internal)
 //
 static void parascan(char dastat, int32_t bunch)
 {
-    int32_t j, k, l, m, n, x, z, wallnum, nextsectnum, globalhorizbak;
+    int32_t j, l, m, n, x, z, wallnum, nextsectnum, globalhorizbak;
     int16_t *topptr, *botptr;
-
-    int32_t logtilesizy, tsizy;
 
     int32_t sectnum = thesector[bunchfirst[bunch]];
     auto const sec = (usectorptr_t)&sector[sectnum];
@@ -4231,59 +4274,24 @@ static void parascan(char dastat, int32_t bunch)
     tileUpdatePicnum(&globalpicnum, sectnum);
     setgotpic(globalpicnum);
 
-    logtilesizy = (picsiz[globalpicnum]>>4);
-    tsizy = tilesiz[globalpicnum].y;
-
-    if (tsizy==0)
+    if (tilesiz[globalpicnum].y == 0)
         return;
 
     vec2_16_t upscale = {};
     globalbufplc = tileLoadScaled(globalpicnum, &upscale);
 
     globalxpanning <<= upscale.x;
-    logtilesizy += upscale.y;
-    tsizy <<= upscale.y;
 
     int32_t dapyscale, dapskybits, dapyoffs, daptileyscale;
     int8_t const * const dapskyoff = getpsky(globalpicnum, &dapyscale, &dapskybits, &dapyoffs, &daptileyscale);
 
-    globalshiftval = logtilesizy;
-
-    // before proper non-power-of-two tilesizy drawing
-    if (oldnonpow2() && pow2long[logtilesizy] != tsizy)
-        globalshiftval++;
-#ifdef CLASSIC_NONPOW2_YSIZE_WALLS
-    // non power-of-two y size textures!
-    if ((!oldnonpow2() && pow2long[logtilesizy] != tsizy) || tsizy > 512)
-    {
-        globaltilesizy = tsizy;
-        globalyscale = (65536<<upscale.y) / tsizy;
-        globalshiftval = 0;
-        globalzd = divscale32(((tsizy>>1)+dapyoffs), tsizy) + (decltype(globalzd)(globalypanning)<<24);
-    }
-    else
-#endif
-    {
-        globalshiftval = 32-globalshiftval;
-        globalyscale = (8<<(globalshiftval+upscale.y-19));
-        globalzd = (decltype(globalzd)((tsizy >> 1) + dapyoffs) << globalshiftval) + (decltype(globalzd)(globalypanning) << 24);
-    }
-    globalyscale = divscale16(globalyscale,daptileyscale);
-
-    //if (globalorientation&256) globalyscale = -globalyscale, globalzd = -globalzd;
-
-    if (dapyscale != 65536)
-        globalhoriz = mulscale16(globalhoriz-(ydimen>>1),dapyscale) + (ydimen>>1);
-
-    k = 27 - upscale.y - (picsiz[globalpicnum]&15) - dapskybits;
-
-    // WGR2 SVN: select new episode after playing wgmicky1 with Polymer
-    //  (maybe switched to classic earlier).
-    //  --> rendmode==0, glrendermode == REND_POLYMER, we end up with globalpicnum==266,
-    //      picsiz...==9 and dapskybits==3
-    // FIXME ?
-    if (k < 0)
-        k = 0;
+    auto const sky = classicSkyMapping(globalpicnum, upscale, globalypanning, dapskybits, dapyscale, dapyoffs, daptileyscale);
+    globalshiftval = sky.yShift;
+    if (sky.yShift == 0)
+        globaltilesizy = sky.yPeriod;
+    globalyscale = sky.yScale;
+    globalzd = sky.yOffset;
+    globalhoriz = sky.horizon;
 
     x = -1;
 
@@ -4301,26 +4309,8 @@ static void parascan(char dastat, int32_t bunch)
         {
             if (x == -1) x = xb1[z];
 
-            if (parallaxtype == 0 || no_radarang2)
-            {
-                n = mulscale16(xdimenrecip,viewingrange);
-                for (j=xb1[z]; j<=xb2[z]; j++)
-                    lplc[j] = ((mulscale7(j-halfxdimen,n)+qglobalang)&0x7FFFFFF)>>k;
-            }
-            else
-            {
-                for (j=xb1[z]; j<=xb2[z]; j++)
-                    lplc[j] = ((radarang2[j]+qglobalang)&0x7FFFFFF)>>k;
-            }
-
-            if (parallaxtype == 2 && !no_radarang2)
-            {
-                n = mulscale16(xdimscale,viewingrange);
-                for (j=xb1[z]; j<=xb2[z]; j++)
-                    swplc[j] = mulscale14(sintable[((radarang2[j]>>16)+512)&2047],n);
-            }
-            else
-                clearbuf(&swplc[xb1[z]],xb2[z]-xb1[z]+1,mulscale16(xdimscale,viewingrange));
+            for (j = xb1[z]; j <= xb2[z]; j++)
+                sky.column(j, lplc[j], swplc[j]);
         }
         else if (x >= 0)
         {
@@ -4422,11 +4412,11 @@ static void setup_globals_wall2(uwallptr_t wal, uint8_t secvisibility, int32_t t
     globalshiftval = logtilesizy;
 
     // before proper non-power-of-two tilesizy drawing
-    if (oldnonpow2() && pow2long[logtilesizy] != tsizy)
+    if (oldnonpow2(globalpicnum) && pow2long[logtilesizy] != tsizy)
         globalshiftval++;
 #ifdef CLASSIC_NONPOW2_YSIZE_WALLS
     // non power-of-two y size textures!
-    if ((!oldnonpow2() && pow2long[logtilesizy] != tsizy) || tsizy > 512)
+    if ((!oldnonpow2(globalpicnum) && pow2long[logtilesizy] != tsizy) || tsizy > 512)
     {
         globaltilesizy = tsizy;
         globalyscale = divscale13(wal->yrepeat<<upscale.y, tsizy);

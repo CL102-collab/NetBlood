@@ -226,6 +226,17 @@ void set_globalang(fix16_t const ang);
 
 int32_t animateoffs(int tilenum, int fakevar);
 
+struct ClassicSkyMapping
+{
+    int32_t horizon, angleShift, yScale, yShift, yPeriod;
+    uint32_t yOffset;
+
+    void column(int32_t x, int32_t &texX, int32_t &depth) const;
+};
+
+ClassicSkyMapping classicSkyMapping(int32_t picnum, vec2_16_t upscale, int32_t ypanning,
+                                    int32_t skyBits, int32_t horizonScale, int32_t yOffset, int32_t tileYScale);
+
 static FORCE_INLINE int32_t bad_tspr(tspriteptr_t tspr)
 {
     // NOTE: tspr->owner >= MAXSPRITES (could be model) has to be handled by
