@@ -263,6 +263,16 @@ std::string stunStatus()
     return stun.status();
 }
 std::string stunError() { return setupError.empty() ? stun.error() : setupError; }
+uri::Endpoint numericEndpoint(ENetAddress address)
+{
+    char numeric[64];
+    if (enet_address_get_host_ip(&address, numeric, sizeof(numeric))) return {};
+    const uint8_t* bytes = address.host.s6_addr;
+    bool mapped = bytes[10] == 255 && bytes[11] == 255;
+    for (int i = 0; i < 10; ++i) mapped &= bytes[i] == 0;
+    if (mapped) Bsnprintf(numeric, sizeof(numeric), "%u.%u.%u.%u", bytes[12], bytes[13], bytes[14], bytes[15]);
+    return { numeric, address.port };
+}
 void startDiscovery()
 {
     if (!attached || !rnet::server() || equal(stunServer, "off")) return;
@@ -319,18 +329,8 @@ void updateDiscovery()
     std::string discovered;
     if (stun.discoveredAddress(observed, &discoveredPortChanges))
     {
-        char numeric[64];
-        if (!enet_address_get_host_ip(&observed, numeric, sizeof(numeric)))
-        {
-            const uint8_t* bytes = observed.host.s6_addr;
-            bool mapped = bytes[10] == 255 && bytes[11] == 255;
-            for (int i = 0; i < 10; ++i) mapped &= bytes[i] == 0;
-            if (mapped) Bsnprintf(numeric, sizeof(numeric), "%u.%u.%u.%u", bytes[12], bytes[13], bytes[14], bytes[15]);
-            uri::Endpoint endpoint;
-            endpoint.host = numeric;
-            endpoint.port = observed.port;
-            discovered = uri::format(endpoint);
-        }
+        auto const endpoint = numericEndpoint(observed);
+        if (!endpoint.host.empty()) discovered = uri::format(endpoint);
     }
     if (discoveredUri != discovered)
     {
@@ -771,9 +771,20 @@ bool handle(int player, uint8_t type, const uint8_t* data, size_t size)
 }
 const char* stunEndpoint(unsigned& portChanges)
 {
-    if (!rnet::server() || rnet::dedicated() || discoveredUri.empty()) return nullptr;
+    if (!rnet::server() || rnet::dedicated() || rnet::playback() || ud.recstat == 2 || discoveredUri.empty()) return nullptr;
     portChanges = discoveredPortChanges;
     return discoveredUri.c_str() + (sizeof("rednukem://") - 1);
+}
+std::string connectedServerEndpoint()
+{
+#ifndef NETCODE_DISABLE
+    if (!rnet::client() || rnet::playback() || ud.recstat == 2) return {};
+    const auto* serverPeer = rnet::peer(-1);
+    if (!serverPeer || serverPeer->state != ENET_PEER_STATE_CONNECTED) return {};
+    auto const endpoint = numericEndpoint(serverPeer->address);
+    if (!endpoint.host.empty()) return uri::address(endpoint);
+#endif
+    return {};
 }
 std::string joinUri()
 {

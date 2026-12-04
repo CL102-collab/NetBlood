@@ -353,7 +353,7 @@ void endpointText(int x, int y, int scale, const std::string& value, uint32_t po
     text(x + 4 * int(prefixLength) * scale, y, scale, value.substr(prefixLength), portColor);
 }
 
-void scoreboard(const char* endpoint, uint32_t portColor)
+void scoreboard(const std::string& endpoint, uint32_t portColor)
 {
     const auto& source = frozen ? finalRows : rows;
     std::vector<int> order;
@@ -363,7 +363,7 @@ void scoreboard(const char* endpoint, uint32_t portColor)
         return source[a].score > source[b].score;
     });
     int scale = std::max(1, std::min(xdim / 320, ydim / 220));
-    int width = 316 * scale, height = (32 + int(order.size()) * 10 + (endpoint ? 4 : 0)) * scale;
+    int width = 316 * scale, height = (32 + int(order.size()) * 10 + (endpoint.empty() ? 0 : 4)) * scale;
     int x = (xdim - width) / 2, y = (ydim - height) / 2;
     rect(x, y, width, height, 0x121820);
     text(x + 8*scale, y + 3*scale, scale, rules::intermission() ? "FINAL SCORES" : "SCOREBOARD", 0xffcc44);
@@ -395,8 +395,8 @@ void scoreboard(const char* endpoint, uint32_t portColor)
         text(x+284*scale,rowY,scale,row.lives < 0 ? "-" : std::to_string(row.lives),rgb);
         rowY += 10*scale;
     }
-    if (endpoint)
-        endpointText(x + width - (8 + 4 * int(Bstrlen(endpoint))) * scale, y + height - 10 * scale,
+    if (!endpoint.empty())
+        endpointText(x + width - (8 + 4 * int(endpoint.size())) * scale, y + height - 10 * scale,
                      scale, endpoint, portColor);
 }
 
@@ -413,8 +413,8 @@ void drawMatchOverlay(bool showScores)
 {
     if (xdim < 320 || ydim < 200) return;
     unsigned portChanges = 0;
-    const char* endpoint = presence::stunEndpoint(portChanges);
-    if (!showScores && (!endpoint || !hostingAlone())) return;
+    const char* listenEndpoint = presence::stunEndpoint(portChanges);
+    if (!showScores && (!listenEndpoint || !hostingAlone())) return;
 
     constexpr std::array<uint32_t, 8> colors = {
         0xffdf75, 0x8ab7ff, 0x9de875, 0xff8585, 0xd5a2ff, 0x77eddf, 0xffad6b, 0xff89dc,
@@ -428,10 +428,10 @@ void drawMatchOverlay(bool showScores)
     wx1 = wy1 = 0; wx2 = xdim << 12; wy2 = ydim << 12;
     startumost = upper.data(); startdmost = lower.data();
     if (showScores)
-        scoreboard(endpoint, portColor);
+        scoreboard(listenEndpoint ? listenEndpoint : presence::connectedServerEndpoint(), portColor);
     else
     {
-        std::string const message = std::string("Listening at ") + endpoint;
+        std::string const message = std::string("Listening at ") + listenEndpoint;
         int const scale = std::max(1, std::min(xdim / 320, ydim / 200));
         int const x = (xdim - 4 * int(message.size()) * scale) / 2;
         int const y = (ydim - 8 * scale) / 2;

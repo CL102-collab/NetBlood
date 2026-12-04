@@ -185,6 +185,10 @@ endpoint discovery, or set a STUN `host[:port]`. The command-line equivalent is
 `-stunserver VALUE`. `net_stunstatus` displays discovery status and the available
 `rednukem://` join link.
 
+On a client, the scoreboard footer shows the server IP address and UDP port used
+for that connection. Listen hosts see their STUN-discovered address when
+discovery succeeds.
+
 Rednukem enables Rich Presence automatically for Duke Nukem 3D and its PC add-ons
 when the Discord desktop app is running and signed in on the same computer.
 For other Rednukem games or to use a custom Discord application, set its public
