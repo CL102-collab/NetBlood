@@ -49,7 +49,8 @@ static const char *texcache_errors[TEXCACHEERRORS] = {
 
 void (*gloadtile_n64)(int32_t dapic, int32_t dapal, int32_t tintpalnum, int32_t dashade, int32_t dameth, pthtyp *pth, int32_t doalloc) = nullptr;
 
-static pthtyp *texcache_tryart(int32_t const dapicnum, int32_t const dapalnum, int32_t const dashade, int32_t dameth)
+static pthtyp *texcache_tryart(int32_t const dapicnum, int32_t const dapalnum, int32_t const dashade, int32_t dameth,
+                              bool allowTint = true)
 {
     const int32_t j = dapicnum&(GLTEXCACHEADSIZ-1);
     pthtyp *pth;
@@ -57,7 +58,7 @@ static pthtyp *texcache_tryart(int32_t const dapicnum, int32_t const dapalnum, i
     int32_t searchpalnum = dapalnum;
     polytintflags_t const tintflags = hictinting[dapalnum].f;
 
-    if (tintflags & (HICTINT_USEONART|HICTINT_ALWAYSUSEART))
+    if (allowTint && (tintflags & (HICTINT_USEONART|HICTINT_ALWAYSUSEART)))
     {
         tintpalnum = dapalnum;
         dameth &= ~DAMETH_INDEXED;
@@ -96,7 +97,7 @@ static pthtyp *texcache_tryart(int32_t const dapicnum, int32_t const dapalnum, i
     // load from art
     for (pth=texcache.list[j]; pth; pth=pth->next)
         if (pth->picnum == dapicnum &&
-            (dameth & DAMETH_INDEXED ? (pth->flags & PTH_INDEXED) &&
+            (dameth & DAMETH_INDEXED ? (pth->flags & (PTH_INDEXED | PTH_HIGHTILE)) == PTH_INDEXED &&
                                        (pth->flags & PTH_CLAMPED) == TO_PTH_CLAMPED(dameth) :
                  (pth->palnum == dapalnum && pth->shade == dashade &&
                  !(pth->flags & PTH_INDEXED) &&
@@ -126,6 +127,11 @@ static pthtyp *texcache_tryart(int32_t const dapicnum, int32_t const dapalnum, i
     texcache.list[j] = pth;
 
     return pth;
+}
+
+pthtyp *texcache_fetchIndexedArt(int32_t picnum)
+{
+    return texcache_tryart(picnum, 0, 0, DAMETH_INDEXED, false);
 }
 
 pthtyp *texcache_fetchmulti(pthtyp *pth, hicreplctyp *si, int32_t dapicnum, int32_t dameth)
