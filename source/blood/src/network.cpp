@@ -2750,11 +2750,19 @@ void netParsePasswordOption(const char* value)
 }
 void netApplyPasswordOption()
 {
-    // Dedicated hosting never inherits the remembered client credential.
-    // Keep explicit empty arguments distinct from an absent option.
-    serverPassword = gDedicated && hasPasswordOption ? passwordOption : std::string();
-    if (!gDedicated && hasPasswordOption)
+    if (!hasPasswordOption) return;
+    if (netIsServer())
+        serverPassword = passwordOption;
+    else
         Bstrncpyz(gNetPassword, passwordOption.c_str(), sizeof(gNetPassword));
+}
+bool netServerHasPassword()
+{
+    return !serverPassword.empty();
+}
+void netSetServerPassword(const char* value)
+{
+    serverPassword = value;
 }
 bool netValidateStunSetting(const char* value, std::string& error)
 {
@@ -3017,6 +3025,7 @@ void netBeginIntermission()
 
 void netResetToSinglePlayer(void)
 {
+    serverPassword.clear();
     myconnectindex = connecthead = 0;
     gInitialNetPlayers = gNetPlayers = numplayers = 1;
     for (int p = 0; p < kMaxPlayers; p++) connectpoint2[p] = -1;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise dedicated passwords, rejected admission and in-game credentials.
+"""Exercise host passwords, rejected admission and in-game credentials.
 
 Requires Blood 1.21 assets, a C++ compiler and X11/Xvfb. The actual executable
 handles password checks; independent ENet peers supply malformed handshakes.
@@ -141,16 +141,17 @@ def main():
     def saved(password):
         return {"network_cvars.cfg": ("password " + quote(password) + "\n").encode()}
 
-    def server(name, password=None, initial=None):
+    def server(name, password=None, initial=None, *, dedicated=True):
         port = free_port()
-        options = ["-dedicated", "-port", str(port), "-gametype", "bloodbath", "-map", "E1M1"]
+        options = ["-dedicated"] if dedicated else ["-server", "8"]
+        options += ["-port", str(port), "-gametype", "bloodbath", "-map", "E1M1"]
         if password is not None:
             options += ["-password", password]
-        game = Game(name, args, root, library, port, dedicated=True,
+        game = Game(name, args, root, library, port, dedicated=dedicated,
                     launch_arguments=options, initial_files=initial)
         games.append(game)
-        game.wait(lambda text: "Dedicated server running:" in text and "NET server_tick=" in text,
-                  "dedicated server", args.timeout)
+        game.wait(lambda text: "NET server_tick=" in text and (not dedicated or "Dedicated server running:" in text),
+                  "dedicated server" if dedicated else "listen server", args.timeout)
         return game, port
 
     def client(name, port, password=None, initial=None):
@@ -242,6 +243,29 @@ def main():
         guest.stop()
         open_server.stop()
         print("PASS: dedicated default remains open even with a remembered client password", flush=True)
+
+        remembered = saved("remembered client password")
+        open_listen, open_listen_port = server("open-listen", initial=remembered, dedicated=False)
+        probe("listen-open-with-remembered-password", open_listen_port, "open-missing")
+        open_listen.stop()
+
+        listen, listen_port = server("protected-listen", "listen initial", remembered, dedicated=False)
+        probe("listen-missing", listen_port, "missing")
+        listen_guest = client("listen-guest", listen_port, "listen initial")
+        joined(listen_guest)
+        listen.command_text('password "listen updated"')
+        probe("listen-old-password", listen_port, "wrong", "listen initial")
+        probe("listen-updated-password", listen_port, "accepted", "listen updated")
+        listen.command_text('password ""')
+        probe("listen-cleared-password", listen_port, "open-missing")
+        expect(listen, lambda rows: any(row["name"] == "listen-guest" for row in rows),
+               "changing or clearing the password disconnected the existing guest", args.timeout)
+        listen_guest.stop()
+        listen.stop()
+        require('password "remembered client password"' in (listen.path / "network_cvars.cfg").read_text(),
+                "the listen host changed the saved client password")
+        result["phases"]["listen-password-keeps-existing-guest-and-client-setting"] = True
+        print("PASS: listen host sets, changes and clears its password without disconnecting the guest", flush=True)
 
         protected, port = server("protected", "open sesame", saved("incorrect remembered value"))
         for mode, credential in (("missing", ""), ("empty", ""), ("wrong", "wrong"),

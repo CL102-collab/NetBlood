@@ -79,6 +79,7 @@ extern char gGameTitle[32];
 extern bool bVanilla;
 // A dedicated server owns no local player, video window, or audio device.
 extern bool gDedicated;
+extern bool gStartupScriptsLoaded;
 
 void QuitGame(void);
 void ShutDown(void);

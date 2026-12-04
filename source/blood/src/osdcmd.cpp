@@ -1006,12 +1006,20 @@ static int osdcmd_inittimer(osdcmdptr_t parm)
 
 static int osdcmd_cvar_set_game(osdcmdptr_t parm)
 {
-    if (parm->numparms && !Bstrcasecmp(parm->name, "password"))
+    if (!Bstrcasecmp(parm->name, "password"))
     {
         std::string error;
-        if (parm->numparms != 1 || !netValidatePassword(parm->parms[0], error))
+        if (parm->numparms && (parm->numparms != 1 || !netValidatePassword(parm->parms[0], error)))
         {
             OSD_Printf("password: %s\n", error.empty() ? "Expected one value; quote passwords containing spaces." : error.c_str());
+            return OSDCMD_OK;
+        }
+        // Saved settings and autoexec can contain the remembered join password.
+        if (netIsServer() && !gDedicated && gStartupScriptsLoaded)
+        {
+            if (parm->numparms)
+                netSetServerPassword(parm->parms[0]);
+            OSD_Printf("Server password is %s.\n", netServerHasPassword() ? "set" : "unset");
             return OSDCMD_OK;
         }
     }
@@ -1288,7 +1296,7 @@ int32_t registerosdcommands(void)
         { "net_snapshotrate", "server snapshots per second (simulation remains 30 Hz)", (void *)&gNetSnapshotRate, CVAR_INT, 1, 30 },
         { "net_lagometer", "show snapshot latency, interpolation and packet loss", (void *)&gNetLagometer, CVAR_BOOL, 0, 1 },
         { "net_stun_server", "next hosted game's STUN discovery: auto (Google), off, or host:port", (void *)gNetStunServer, CVAR_STRING|CVAR_FUNCPTR, 0, sizeof(gNetStunServer) },
-        { "password", "remembered client join password (case-sensitive, max 128 bytes); password \"\" clears it", (void *)gNetPassword, CVAR_STRING|CVAR_FUNCPTR, 0, sizeof(gNetPassword) },
+        { "password", "set the current listen server password or remember a client join password (case-sensitive, max 128 bytes); password \"\" clears it", (void *)gNetPassword, CVAR_STRING|CVAR_FUNCPTR, 0, sizeof(gNetPassword) },
         { "discord_enabled", "enable Discord Rich Presence and game invitations", (void *)&gDiscordEnabled, CVAR_BOOL, 0, 1 },
         { "discord_appid", "Discord application ID override (empty uses NetBlood's default)", (void *)gDiscordApplicationId, CVAR_STRING | CVAR_FUNCPTR, 0,
           sizeof(gDiscordApplicationId) },
