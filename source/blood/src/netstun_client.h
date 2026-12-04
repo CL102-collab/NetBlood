@@ -26,9 +26,9 @@ public:
     bool start(ENetHost* host, uint32_t now);
     // Up to eight resolved endpoints; empty disables discovery. Outstanding
     // transactions and old mappings are discarded when configuration changes.
-    // Each endpoint gets 10 seconds with one-second retransmissions. Refresh
-    // success, or retry an exhausted cycle, after 30 seconds. Mappings expire
-    // after 60 seconds without success; every endpoint attempt has a fresh ID.
+    // Each endpoint gets 10 seconds with one-second retransmissions and a fresh
+    // ID. Recheck a successful mapping after 10 seconds. Retry an exhausted
+    // cycle after 30 seconds. Mappings expire after 60 seconds without success.
     bool configure(const std::vector<ENetAddress>& endpoints, uint32_t now, std::string& error);
     void pump(uint32_t now);
     // Consumes cookie-bearing STUN packets before ENet decoding, even malformed

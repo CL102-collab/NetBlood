@@ -211,6 +211,9 @@ void stun()
 
 void stunFallbacks()
 {
+    constexpr uint32_t kMappingRefreshIntervalMs = 10000;
+    constexpr uint32_t kServerTimeoutMs = 10000;
+    constexpr uint32_t kDiscoveryRetryIntervalMs = 30000;
     Socket primary, fallback;
     Endpoint endpoint;
     std::vector<ENetAddress> config{primary.address, fallback.address};
@@ -233,7 +236,7 @@ void stunFallbacks()
         }
         if (fallback.receive(secondRequest, source)) CHECK(same(source, endpoint.address));
     }
-    CHECK(now - started == 10000 && firstRequests == 10 && !secondRequest.empty());
+    CHECK(now - started == kServerTimeoutMs && firstRequests == 10 && !secondRequest.empty());
     CHECK(!std::equal(firstRequest.begin() + 8, firstRequest.end(), secondRequest.begin() + 8));
     const auto firstResponse = stunResponse(firstRequest, 45555);
     const auto secondResponse = stunResponse(secondRequest, 45556);
@@ -248,7 +251,9 @@ void stunFallbacks()
     unsigned portChanges = 0;
     CHECK(endpoint.discovery.discoveredAddress(mapped, &portChanges) && mapped.port == 45556 && portChanges == 0);
     const uint32_t succeeded = now;
-    endpoint.discovery.pump(now = succeeded + 30000);
+    endpoint.discovery.pump(succeeded + kMappingRefreshIntervalMs - 1);
+    CHECK(!fallback.receive(packet, source) && !primary.receive(packet, source));
+    endpoint.discovery.pump(now = succeeded + kMappingRefreshIntervalMs);
     Bytes refreshed;
     CHECK(fallback.receive(refreshed, source)); // Refresh the successful endpoint first.
     CHECK(same(source, endpoint.address));
@@ -258,19 +263,27 @@ void stunFallbacks()
     CHECK(endpoint.discovery.discoveredAddress(mapped, &portChanges) && mapped.port == 45556 && portChanges == 0);
     fallback.send(endpoint.address, stunResponse(refreshed, 45557)); endpoint.service();
     CHECK(endpoint.discovery.discoveredAddress(mapped, &portChanges) && mapped.port == 45557 && portChanges == 1);
-    endpoint.discovery.pump(now += 30000);
+    endpoint.discovery.pump(now += kMappingRefreshIntervalMs);
     CHECK(fallback.receive(refreshed, source));
     fallback.send(endpoint.address, stunResponse(refreshed, 45557)); endpoint.service();
     CHECK(endpoint.discovery.discoveredAddress(mapped, &portChanges) && mapped.port == 45557 && portChanges == 1);
     ENetAddress refreshedAddress = mapped;
-    endpoint.discovery.pump(now += 30000);
+    endpoint.discovery.pump(now += kMappingRefreshIntervalMs);
     CHECK(fallback.receive(refreshed, source));
     fallback.send(endpoint.address, stunResponse(refreshed, 45557, 11)); endpoint.service();
     CHECK(endpoint.discovery.discoveredAddress(mapped, &portChanges) && mapped.port == 45557 && portChanges == 1);
     CHECK(!in6_equal(mapped.host, refreshedAddress.host));
-    endpoint.discovery.pump(now + 59999);
+    // Both servers time out during a refresh while the last mapping is still valid.
+    endpoint.discovery.pump(now += kMappingRefreshIntervalMs);
+    CHECK(fallback.receive(refreshed, source));
+    endpoint.discovery.pump(now += kServerTimeoutMs);
+    CHECK(primary.receive(packet, source));
+    endpoint.discovery.pump(now += kServerTimeoutMs);
+    endpoint.discovery.pump(now + kDiscoveryRetryIntervalMs - 1);
+    CHECK(!fallback.receive(packet, source) && !primary.receive(packet, source));
     CHECK(endpoint.discovery.discoveredAddress(mapped));
-    endpoint.discovery.pump(now + 60000);
+    endpoint.discovery.pump(now + kDiscoveryRetryIntervalMs);
+    CHECK(fallback.receive(packet, source));
     CHECK(!endpoint.discovery.discoveredAddress(mapped));
     endpoint.discovery.stop();
 

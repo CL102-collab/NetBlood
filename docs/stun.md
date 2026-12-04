@@ -53,6 +53,7 @@ endpoint from the game server so their Discord invitations can use its public
 address when they joined over a LAN/private address. Clients already connected
 to a public address keep sharing that working address and port.
 
+After each successful check, the host checks the mapping again in 10 seconds.
 Discovery metadata refreshes when the mapping changes and expires when STUN
 responses stop. It is separate from gameplay state and is excluded from packet
 demos. Offline games, demo playback and full servers remain non-joinable in

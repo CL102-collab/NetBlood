@@ -19,6 +19,9 @@ namespace netstun
 {
 namespace
 {
+constexpr uint32_t kMappingRefreshIntervalMs = 10000;
+constexpr uint32_t kDiscoveryRetryIntervalMs = 30000;
+
 bool randomBytes(uint8_t* bytes, size_t size)
 {
 #ifdef _WIN32
@@ -75,12 +78,14 @@ struct Client::Impl
     ENetAddress observed{};
     unsigned portChanges = 0;
     uint32_t now = 0, attemptStarted = 0, idleStarted = 0, lastSend = 0, lastSuccess = 0;
+    uint32_t idleInterval = kDiscoveryRetryIntervalMs;
     size_t endpointIndex = 0, attempts = 0;
     bool waiting = false, sent = false, haveAddress = false;
     std::string diagnostic;
 
     void begin()
     {
+        idleInterval = kDiscoveryRetryIntervalMs;
         if (!randomBytes(transaction.data(), transaction.size()))
         {
             waiting = false;
@@ -110,7 +115,7 @@ struct Client::Impl
     {
         if (!host || endpoints.empty()) return;
         if (haveAddress && elapsed(now, lastSuccess) >= 60000) haveAddress = false;
-        if (!waiting && elapsed(now, idleStarted) >= 30000)
+        if (!waiting && elapsed(now, idleStarted) >= idleInterval)
         {
             attempts = 0;
             begin();
@@ -201,6 +206,7 @@ int Client::intercept(ENetHost* host)
                 m->haveAddress = true;
                 m->waiting = false;
                 m->lastSuccess = m->idleStarted = m->now;
+                m->idleInterval = kMappingRefreshIntervalMs;
                 m->diagnostic.clear();
             }
             else m->diagnostic = "STUN returned an invalid unicast address.";
