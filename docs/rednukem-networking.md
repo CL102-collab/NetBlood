@@ -136,11 +136,12 @@ per-player cooldown. Votes cannot interrupt the match intermission.
 differ by at most one; it is enabled by default. A passed shuffle vote assigns
 balanced random teams and restarts the current map.
 
-Hold the **Show DukeMatch Scores** control or use `scores` to toggle the
-scoreboard. It shows server-supplied names, teams, scores, lives, ping,
-connection time, and country flags. Country lookup uses the bundled offline
-database; private and unknown addresses have no country flag. Empty names are
-assigned an available **Duke00–Duke99** name.
+Press **F11** to open the scoreboard and press it again to close it. The
+**Show DukeMatch Scores** control can be remapped. The `scores` console command
+toggles the same scoreboard. It shows server-supplied names, teams, scores,
+lives, ping, connection time, and country flags. Country lookup uses the bundled
+offline database. Private and unknown addresses have no country flag. Players
+who leave their name blank receive an available **Duke00–Duke99** name.
 
 The frag grid at the top of the screen is hidden by default. Enter
 `r_playerfrags 1` in the console to show it in deathmatch or team deathmatch.

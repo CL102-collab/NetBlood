@@ -782,6 +782,7 @@ void gameTick() {
             if (RRRA && g_player[local].ps->on_motorcycle) P_GetInputMotorcycle(local);
             else if (RRRA && g_player[local].ps->on_boat) P_GetInputBoat(local);
             else P_GetInput(local);
+            social::scoreboardInput();
             Command cmd; cmd.sequence = ++inputSequence; cmd.input = localInput;
             netwire::Writer encoded; writeInput(encoded, cmd);
             netwire::Reader decoded(encoded.data.data(), encoded.data.size()); cmd = readInput(decoded);
@@ -815,7 +816,7 @@ void gameTick() {
 void draw() {
     if (dedicated()) return;
     rules::draw();
-    if (active() && loaded) social::draw(BUTTON(gamefunc_Show_DukeMatch_Scores));
+    if (active() && loaded) social::draw();
     if (client() && !inGame()) {
         printext256(16, std::max(16, ydim / 2), whitecol, blackcol, "CONNECTING / LOADING SERVER CONTENT", 0);
     }

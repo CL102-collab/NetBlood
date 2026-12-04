@@ -40,6 +40,7 @@ uint32_t generation = 0, rosterSent = 0, snapshotSequence = 0, snapshotTime = 0;
 uint32_t snapshotMap = 0;
 uint64_t order = 0;
 bool chatTeam = false, haveSnapshot = false, frozen = false, forceScores = false;
+bool drawScores = false;
 bool voteRunning = false;
 int32_t autoBalance = 1;
 uint8_t voteAction = 0;
@@ -76,6 +77,14 @@ struct Reader
 
 bool playerSlot(int player) { return unsigned(player) < MAXPLAYERS; }
 bool member(int player) { return playerSlot(player) && connected(player) && generations[player]; }
+
+bool scoreboardAvailable()
+{
+    int const player = localPlayer();
+    if (!playerSlot(player) || !g_player[player].ps || OSD_GetRowsCur() > 0) return false;
+    constexpr int blockedModes = MODE_MENU | MODE_TYPE | MODE_SENDTOWHOM;
+    return (g_player[player].ps->gm & (MODE_GAME | blockedModes)) == MODE_GAME;
+}
 
 void notice(const std::string& message)
 {
@@ -725,7 +734,23 @@ void snapshot(uint32_t sequence, unsigned pending, bool rateDelayed)
 
 void frame(int timingOffsetMs) { netLagFrame(timingOffsetMs); }
 
-void draw(bool show)
+void scoreboardInput()
+{
+    if (BUTTONJUSTPRESSED(gamefunc_Show_DukeMatch_Scores) && !ud.pause_on
+        && !rules::intermission() && scoreboardAvailable())
+        forceScores = !forceScores;
+}
+
+void prepareDraw()
+{
+    bool const showScores = active() && inGame() && (rules::intermission() || (forceScores && scoreboardAvailable()));
+    // The classic renderer can leave old pixels where no world geometry is drawn.
+    if (drawScores && !showScores && videoGetRenderMode() == REND_CLASSIC)
+        videoClearScreen(0);
+    drawScores = showScores;
+}
+
+void draw()
 {
     if (!active() || dedicated()) return;
     if (!rules::intermission()) frozen = false;
@@ -736,7 +761,9 @@ void draw(bool show)
         netLagometerDisconnect(age > 1000 && inGame());
         netLagDraw(scale(ydim, fragbarheight(), 200));
     }
-    drawMatchOverlay(show || forceScores || rules::intermission());
+    drawMatchOverlay(drawScores);
+    // The scoreboard can cover the frame and status bar outside the 3D view.
+    if (drawScores) pub = pus = NUMPAGES;
     int32_t left = int32_t(voteUntil - timerGetTicks());
     if (left <= 0) voteRunning = false;
     if (voteRunning && left > 0 && left <= int32_t(netvote::DurationMs))

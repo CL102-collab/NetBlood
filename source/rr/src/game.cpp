@@ -9190,6 +9190,7 @@ MAIN_LOOP_RESTART:
         {
             int const smoothRatio = calc_smoothratio(totalclock, ototalclock);
 
+            rnet::social::prepareDraw();
             G_DrawRooms(screenpeek, smoothRatio);
             if (videoGetRenderMode() >= REND_POLYMOST)
                 G_DrawBackground();

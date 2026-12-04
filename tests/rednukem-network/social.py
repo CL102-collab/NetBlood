@@ -150,13 +150,12 @@ def main():
                 client.wait(lambda text: 'Duke00: PUBLIC_TOKEN' in text, 'public chat', args.timeout)
             server.command_text('say OPERATOR_TOKEN')
             clients[1].wait(lambda text: 'SERVER: OPERATOR_TOKEN' in text, 'dedicated announcement', args.timeout)
-            clients[0].key(KEY_SCOREBOARD, True)
+            clients[0].tap_key(KEY_SCOREBOARD, args.timeout)
             try:
-                clients[0].input_barrier(args.timeout)
                 clients[0].tap_key(KEY_SCREENSHOT, args.timeout)
                 clients[0].wait(lambda text: 'Saved screenshot to ' in text, 'scoreboard screenshot', args.timeout)
             finally:
-                clients[0].key(KEY_SCOREBOARD, False)
+                clients[0].tap_key(KEY_SCOREBOARD, args.timeout)
             result['scoreboard_screenshots'] = [str(path) for path in clients[0].path.rglob('*.png')]
             require(result['scoreboard_screenshots'], 'scoreboard screenshot missing')
 
