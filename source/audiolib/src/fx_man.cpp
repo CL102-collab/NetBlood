@@ -41,10 +41,6 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 # include "driver_sdl.h"
 #endif
 
-#ifdef __linux__
-# include "driver_alsa.h"
-#endif
-
 int FX_ErrorCode = FX_Ok;
 int FX_Installed;
 int FX_MixRate;
@@ -85,10 +81,6 @@ static int osdcmd_cvar_set_audiolib(osdcmdptr_t parm)
     else if (ASS_MIDISoundDriver == ASS_WinMM && !Bstrcasecmp(parm->name, "mus_mme_device"))
         MIDI_Restart();
 #endif
-#ifdef __linux__
-    else if (ASS_MIDISoundDriver == ASS_ALSA && (!Bstrcasecmp(parm->name, "mus_alsa_clientid") || !Bstrcasecmp(parm->name, "mus_alsa_portid")))
-        MIDI_Restart();
-#endif
     else if (ASS_MIDISoundDriver == ASS_SF2 && (!Bstrcasecmp(parm->name, "mus_sf2_bank") || !Bstrcasecmp(parm->name, "mus_sf2_sampleblocksize")))
         MIDI_Restart();
     else if (!Bstrcasecmp(parm->name, "mus_al_stereo"))
@@ -121,8 +113,8 @@ void FX_InitCvars(void)
     static osdcvardata_t cvars_audiolib [] ={
         { "mus_emidicard", "force a specific EMIDI instrument set", (void*) &ASS_EMIDICard, CVAR_INT | CVAR_FUNCPTR, -1, 10 },
 #ifdef __linux__
-        { "mus_alsa_clientid", "specify the ALSA MIDI client ID", (void*) &ALSA_ClientID, CVAR_INT | CVAR_FUNCPTR, 0, 255 },
-        { "mus_alsa_portid", "specify the ALSA MIDI port ID", (void*) &ALSA_PortID, CVAR_INT | CVAR_FUNCPTR, 0, 15 },
+        { "mus_alsa_clientid", "select the ALSA MIDI client ID on sound restart", (void*) &ALSA_ClientID, CVAR_INT, 0, 255 },
+        { "mus_alsa_portid", "select the ALSA MIDI port ID on sound restart", (void*) &ALSA_PortID, CVAR_INT, 0, 255 },
 #endif
         { "mus_al_additivemode", "enable/disable alternate additive AdLib timbre mode", (void*) &AL_AdditiveMode, CVAR_BOOL, 0, 1 },
         { "mus_al_postamp", "controls post-synthesization OPL3 volume amplification", (void*) &AL_PostAmp, CVAR_FLOAT, 1, 6 },

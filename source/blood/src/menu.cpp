@@ -42,6 +42,10 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "sound.h"
 #include "view.h"
 
+#ifdef __linux__
+#include <algorithm>
+#endif
+
 void SaveGame(CGameMenuItemZEditBitmap *, CGameMenuEvent *);
 
 void SaveGameProcess(CGameMenuItemChain *);
@@ -677,6 +681,9 @@ constexpr int32_t nMusicDeviceValues[] = {
     ASS_WinMM,
 #endif
     ASS_SF2,
+#ifdef __linux__
+    ASS_ALSA,
+#endif
     kMusicDeviceOgg,
 };
 
@@ -686,8 +693,14 @@ const char *pzMusicDeviceStrings[] = {
     "SYSTEM MIDI",
 #endif
     ".SF2 SYNTH",
+#ifdef __linux__
+    "ALSA MIDI",
+#endif
     "OGG",
 };
+#ifdef __linux__
+static std::vector<alsa_mididevinfo_t> alsaMidiPorts;
+#endif
 static char sf2bankfile[BMAX_PATH];
 static char oggMusicFolder[BMAX_PATH];
 static char oggMusicStartFolder[BMAX_PATH];
@@ -739,6 +752,9 @@ CGameMenuItemZCycle itemOptionsSoundMusicDevice("MIDI DRIVER:", 3, 66, 140, 180,
 constexpr int32_t kMusicDeviceOptionY = 150;
 CGameMenuItemChain itemOptionsSoundSF2Bank("SF2 BANK", 3, 66, kMusicDeviceOptionY, 180, 0, &menuOptionsSoundSF2, 0, NULL, 0);
 CGameMenuItemChain itemOptionsSoundOggFolder("SELECT FOLDER", 3, 66, kMusicDeviceOptionY, 180, 0, &menuOptionsSoundOgg, 0, SetupOggMusicFolder, 0);
+#ifdef __linux__
+static CGameMenuItemZCycle itemOptionsSoundAlsaPort("MIDI PORT:", 3, 66, kMusicDeviceOptionY, 180, 0, nullptr, nullptr, 0, 0);
+#endif
 CGameMenuItemChain itemOptionsSoundApplyChanges("APPLY CHANGES", 3, 66, 160, 180, 0, NULL, 0, SetSound, 0);
 
 
@@ -1533,6 +1549,9 @@ void SetupOptionsMenu(void)
     menuOptionsSound.Add(&itemOptionsSoundMusicDevice, false);
     menuOptionsSound.Add(&itemOptionsSoundSF2Bank, false);
     menuOptionsSound.Add(&itemOptionsSoundOggFolder, false);
+#ifdef __linux__
+    menuOptionsSound.Add(&itemOptionsSoundAlsaPort, false);
+#endif
 
     menuOptionsSound.Add(&itemOptionsSoundApplyChanges, false);
     menuOptionsSound.Add(&itemBloodQAV, false);
@@ -2449,6 +2468,33 @@ void UpdateNumVoices(CGameMenuItemSlider *pItem)
     UNREFERENCED_PARAMETER(pItem);
 }
 
+#ifdef __linux__
+static void SetupAlsaMidiPorts()
+{
+    alsaMidiPorts = ALSADrv_MIDI_ListPorts();
+    if (alsaMidiPorts.empty())
+    {
+        itemOptionsSoundAlsaPort.Add("NO DEVICES FOUND", false);
+        return;
+    }
+
+    auto const isConfigured = [](alsa_mididevinfo_t const &port) {
+        return port.clntid == ALSA_ClientID && port.portid == ALSA_PortID;
+    };
+    if (alsaMidiPorts.size() > kMaxGameCycleItems)
+    {
+        auto const limit = alsaMidiPorts.begin() + kMaxGameCycleItems;
+        auto const configured = std::find_if(limit, alsaMidiPorts.end(), isConfigured);
+        if (configured != alsaMidiPorts.end())
+            std::iter_swap(limit - 1, configured);
+        alsaMidiPorts.erase(limit, alsaMidiPorts.end());
+    }
+
+    for (auto const &port : alsaMidiPorts)
+        itemOptionsSoundAlsaPort.Add(port.name, isConfigured(port));
+}
+#endif
+
 void UpdateMusicDevice(CGameMenuItemZCycle *pItem)
 {
     UNREFERENCED_PARAMETER(pItem);
@@ -2457,6 +2503,14 @@ void UpdateMusicDevice(CGameMenuItemZCycle *pItem)
     itemOptionsSoundSF2Bank.bNoDraw = !itemOptionsSoundSF2Bank.bEnable;
     itemOptionsSoundOggFolder.bEnable = device == kMusicDeviceOgg;
     itemOptionsSoundOggFolder.bNoDraw = !itemOptionsSoundOggFolder.bEnable;
+#ifdef __linux__
+    if (device == ASS_ALSA && itemOptionsSoundAlsaPort.m_nItems == 0)
+        SetupAlsaMidiPorts();
+    itemOptionsSoundAlsaPort.bNoDraw = device != ASS_ALSA;
+    itemOptionsSoundAlsaPort.bEnable = device == ASS_ALSA && !alsaMidiPorts.empty();
+    if (!itemOptionsSoundAlsaPort.bEnable && menuOptionsSound.IsFocusItem(&itemOptionsSoundAlsaPort))
+        menuOptionsSound.SetFocusItem(&itemOptionsSoundMusicDevice);
+#endif
 }
 
 void SetSound(CGameMenuItemChain *pItem)
@@ -2468,6 +2522,14 @@ void SetSound(CGameMenuItemChain *pItem)
     MixRate = nSoundRateValues[itemOptionsSoundSampleRate.m_nFocus];
     NumVoices = itemOptionsSoundNumVoices.nValue;
     MusicDevice = nMusicDeviceValues[itemOptionsSoundMusicDevice.m_nFocus];
+#ifdef __linux__
+    if (MusicDevice == ASS_ALSA && !alsaMidiPorts.empty())
+    {
+        auto const &port = alsaMidiPorts[itemOptionsSoundAlsaPort.m_nFocus];
+        ALSA_ClientID = port.clntid;
+        ALSA_PortID = port.portid;
+    }
+#endif
     Bstrcpy(SF2_BankFile, sf2bankfile);
     Bstrcpy(gOggMusicFolder, oggMusicFolder);
 
@@ -2512,6 +2574,9 @@ void SetupOptionsSound(CGameMenuItemChain *pItem)
         }
     }
 
+#ifdef __linux__
+    itemOptionsSoundAlsaPort.Clear();
+#endif
     UpdateMusicDevice(NULL);
 }
 

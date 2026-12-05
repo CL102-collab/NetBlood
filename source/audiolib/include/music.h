@@ -72,6 +72,7 @@ struct alsa_mididevinfo_t
 };
 
 std::vector<alsa_mididevinfo_t> const ALSADrv_MIDI_ListPorts();
+bool ALSADrv_MIDI_IsPortActive(int client, int port);
 
 extern int32_t ALSA_ClientID;
 extern int32_t ALSA_PortID;

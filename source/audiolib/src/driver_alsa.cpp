@@ -24,10 +24,12 @@
 
 #include "driver_alsa.h"
 
+#include "baselayer.h"
 #include "midi.h"
 #include "multivoc.h"
 
 #include <alsa/asoundlib.h>
+#include <atomic>
 #include <math.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -57,16 +59,20 @@ static snd_seq_t *seq;
 static int        seq_port  = -1;
 static int        seq_queue = -1;
 static int        queueRunning;
+static int        connectedClient = -1;
+static int        connectedPort   = -1;
 
 static pthread_t thread;
 static int       threadRunning;
-static int       threadQuit;
+static std::atomic<bool> threadQuit{false};
 static void (*threadService)(void);
 
 static unsigned int threadTimer;
 static unsigned int threadQueueTimer;
 static int          threadQueueTicks;
 #define THREAD_QUEUE_INTERVAL 20    // 1/20 sec
+
+static std::vector<alsa_mididevinfo_t> listPorts(snd_seq_t *handle);
 
 int ALSADrv_GetError(void) { return ErrorCode; }
 
@@ -123,7 +129,10 @@ static inline void sequence_event(snd_seq_event_t *ev, bool sync_output_queue)
 
     snd_seq_ev_set_subs(ev);
     snd_seq_ev_set_source(ev, seq_port);
-    snd_seq_ev_schedule_tick(ev, seq_queue, 0, threadTimer);
+    if (queueRunning)
+        snd_seq_ev_schedule_tick(ev, seq_queue, 0, threadTimer);
+    else
+        snd_seq_ev_set_direct(ev);  // Deliver channel resets even after stopping playback.
     result = snd_seq_event_output(seq, ev);
 
     if (result < 0)
@@ -273,7 +282,7 @@ int ALSADrv_MIDI_Init(midifuncs * funcs)
         return ALSAErr_Error;
     }
 
-    std::vector<alsa_mididevinfo_t> alsaDevices = ALSADrv_MIDI_ListPorts();
+    auto const alsaDevices = listPorts(seq);
     bool deviceFound = false;
     for (const alsa_mididevinfo_t &device : alsaDevices)
         if (device.clntid == ALSA_ClientID && device.portid == ALSA_PortID)
@@ -300,7 +309,7 @@ int ALSADrv_MIDI_Init(midifuncs * funcs)
         return ALSAErr_Error;
     }
 
-    snd_seq_set_client_name(seq, "EDuke32");
+    snd_seq_set_client_name(seq, AppProperName);
 
     seq_queue = snd_seq_alloc_queue(seq);
     if (seq_queue < 0)
@@ -319,6 +328,8 @@ int ALSADrv_MIDI_Init(midifuncs * funcs)
         ErrorCode = ALSAErr_ConnectTo;
         return ALSAErr_Error;
     }
+    connectedClient = ALSA_ClientID;
+    connectedPort   = ALSA_PortID;
 
     funcs->NoteOff           = Func_NoteOff;
     funcs->NoteOn            = Func_NoteOn;
@@ -347,6 +358,7 @@ void ALSADrv_MIDI_Shutdown(void)
     seq_queue = -1;
     seq_port  = -1;
     seq       = 0;
+    connectedClient = connectedPort = -1;
 }
 
 int ALSADrv_MIDI_StartPlayback(void)
@@ -354,14 +366,14 @@ int ALSADrv_MIDI_StartPlayback(void)
     ALSADrv_MIDI_HaltPlayback();
 
     threadService = ALSADrv_MIDI_Service;
-    threadQuit = 0;
+    threadQuit = false;
 
     ALSADrv_MIDI_QueueStart();
 
     if (pthread_create(&thread, NULL, threadProc, NULL))
     {
         LOG_F(ERROR, "Unable to create thread for ALSA playback.");
-        ALSADrv_MIDI_HaltPlayback();
+        ALSADrv_MIDI_QueueStop();
         return ALSAErr_PlayThread;
     }
 
@@ -374,7 +386,7 @@ void ALSADrv_MIDI_HaltPlayback(void)
     if (!threadRunning)
         return;
 
-    threadQuit = 1;
+    threadQuit = true;
 
     void *ret;
     if (pthread_join(thread, &ret))
@@ -435,15 +447,20 @@ void ALSADrv_MIDI_QueueStop(void)
 
     if (queueRunning)
     {
+        // Clear pending notes before submitting the stop event itself.
+        result = snd_seq_drop_output(seq);
+        if (result < 0)
+            LOG_F(ERROR, "Unable to drop ALSA output: snd_seq_drop_output error %d", result);
+
         result = snd_seq_stop_queue(seq, seq_queue, NULL);
 
         if (result < 0)
             LOG_F(ERROR, "Unable to stop ALSA queue: snd_seq_stop_queue error %d", result);
 
-        do { } while ((result = snd_seq_drop_output(seq)) > 0);
+        do { } while ((result = snd_seq_drain_output(seq)) > 0);
 
         if (result < 0)
-            LOG_F(ERROR, "Unable to drop ALSA output: snd_seq_drop_output error %d", result);
+            LOG_F(ERROR, "Unable to drain ALSA output: snd_seq_drain_output error %d", result);
 
         snd_seq_sync_output_queue(seq);
 
@@ -451,26 +468,14 @@ void ALSADrv_MIDI_QueueStop(void)
     }
 }
 
-
-std::vector<alsa_mididevinfo_t> const ALSADrv_MIDI_ListPorts(void)
+bool ALSADrv_MIDI_IsPortActive(int client, int port)
 {
-    int result;
-    bool requiredInit;
+    return seq && connectedClient == client && connectedPort == port;
+}
+
+static std::vector<alsa_mididevinfo_t> listPorts(snd_seq_t *handle)
+{
     std::vector<alsa_mididevinfo_t> devices;
-
-    if (seq == 0)
-    {
-        requiredInit = true;
-
-        result = snd_seq_open(&seq, "default", SND_SEQ_OPEN_OUTPUT, 0);
-        if (result < 0)
-        {
-            LOG_F(ERROR, "Unable to initialize ALSA: snd_seq_open error %d", result);
-            return devices;
-        }
-    }
-    else
-        requiredInit = false;
 
     snd_seq_client_info_t *cinfo;
     snd_seq_port_info_t *pinfo;
@@ -480,7 +485,7 @@ std::vector<alsa_mididevinfo_t> const ALSADrv_MIDI_ListPorts(void)
 
     snd_seq_client_info_set_client(cinfo, -1);
 
-    while (snd_seq_query_next_client(seq, cinfo) >= 0)
+    while (snd_seq_query_next_client(handle, cinfo) >= 0)
     {
         // Ignore 'ALSA oddities' that we don't want to use.
         int const client = snd_seq_client_info_get_client(cinfo);
@@ -491,7 +496,7 @@ std::vector<alsa_mididevinfo_t> const ALSADrv_MIDI_ListPorts(void)
         snd_seq_port_info_set_client(pinfo, client);
         snd_seq_port_info_set_port(pinfo, -1);
 
-        while (snd_seq_query_next_port(seq, pinfo) >= 0)
+        while (snd_seq_query_next_port(handle, pinfo) >= 0)
         {
             /* port must understand MIDI messages */
             if (!(snd_seq_port_info_get_type(pinfo) & SND_SEQ_PORT_TYPE_MIDI_GENERIC))
@@ -509,13 +514,21 @@ std::vector<alsa_mididevinfo_t> const ALSADrv_MIDI_ListPorts(void)
         }
     }
 
-    if (requiredInit)
-    {
-        if (seq)
-            snd_seq_close(seq);
+    return devices;
+}
 
-        seq = 0;
+std::vector<alsa_mididevinfo_t> const ALSADrv_MIDI_ListPorts(void)
+{
+    // The playback thread uses its own sequencer handle.
+    snd_seq_t *handle;
+    int const result = snd_seq_open(&handle, "default", SND_SEQ_OPEN_OUTPUT, 0);
+    if (result < 0)
+    {
+        LOG_F(ERROR, "Unable to enumerate ALSA MIDI ports: snd_seq_open error %d", result);
+        return {};
     }
 
+    auto devices = listPorts(handle);
+    snd_seq_close(handle);
     return devices;
 }
