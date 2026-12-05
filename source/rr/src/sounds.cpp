@@ -110,7 +110,10 @@ void S_MusicStartup(void)
     }
     else if ((status = MUSIC_Init(ASS_AutoDetect)) == MUSIC_Ok)
     {
-        ud.config.MusicDevice = MIDI_GetDevice();
+#ifdef __linux__
+        if (ud.config.MusicDevice != ASS_ALSA)
+#endif
+            ud.config.MusicDevice = MIDI_GetDevice();
     }
     else
     {

@@ -1430,6 +1430,24 @@ static MenuEntry_t ME_SOUND_OPL3STEREO = MAKE_MENUENTRY( "OPL3 stereo mode:", &M
 
 static MenuRangeInt32_t MEO_SOUND_NUMVOICES = MAKE_MENURANGE( &soundvoices, &MF_Redfont, 16, 256, 0, 16, 1 );
 static MenuEntry_t ME_SOUND_NUMVOICES = MAKE_MENUENTRY( "Voices:", &MF_Redfont, &MEF_BigOptionsRt, &MEO_SOUND_NUMVOICES, RangeInt32 );
+
+#ifdef __linux__
+static int32_t alsaDevice;
+static std::vector<alsa_mididevinfo_t> alsaDevices;
+static std::vector<char const *> alsaDeviceNames = { "No Devices Found" };
+static MenuOptionSet_t MEOS_SOUND_ALSADEVICE = MAKE_MENUOPTIONSETDYN( alsaDeviceNames.data(), nullptr, 1, 0x0 );
+static MenuOption_t MEO_SOUND_ALSADEVICE = MAKE_MENUOPTION( &MF_Redfont, &MEOS_SOUND_ALSADEVICE, &alsaDevice );
+static MenuEntry_t ME_SOUND_ALSADEVICE = MAKE_MENUENTRY( "Device:", &MF_Redfont, &MEF_BigOptionsRt, &MEO_SOUND_ALSADEVICE, Option );
+
+static bool Menu_AlsaDeviceChanged()
+{
+    if (musicdevice != ASS_ALSA || alsaDevices.empty())
+        return false;
+
+    auto const &device = alsaDevices[alsaDevice];
+    return !ALSADrv_MIDI_IsPortActive(device.clntid, device.portid);
+}
+#endif
 #endif
 
 static char const *MEOSN_SOUND_MIDIDRIVER[] = {
@@ -1438,6 +1456,9 @@ static char const *MEOSN_SOUND_MIDIDRIVER[] = {
     "Windows MME",
 #endif
     ".sf2 synth",
+#ifdef __linux__
+    "ALSA MIDI",
+#endif
 };
 static int32_t MEOSV_SOUND_MIDIDRIVER[] = {
     ASS_OPL3,
@@ -1445,6 +1466,9 @@ static int32_t MEOSV_SOUND_MIDIDRIVER[] = {
     ASS_WinMM,
 #endif
     ASS_SF2,
+#ifdef __linux__
+    ASS_ALSA,
+#endif
 };
 
 static MenuOptionSet_t MEOS_SOUND_MIDIDRIVER = MAKE_MENUOPTIONSET( MEOSN_SOUND_MIDIDRIVER, MEOSV_SOUND_MIDIDRIVER, 0x2 );
@@ -1477,6 +1501,9 @@ static MenuEntry_t *MEL_SOUND_DEVSETUP[] = {
 #ifndef EDUKE32_SIMPLE_MENU
     &ME_SOUND_NUMVOICES,
     &ME_SOUND_MIDIDRIVER,
+#ifdef __linux__
+    &ME_SOUND_ALSADEVICE,
+#endif
     &ME_SOUND_OPL3STEREO,
     &ME_SOUND_SF2,
 #endif
@@ -2763,6 +2790,7 @@ static void Menu_Pre(MenuID_t cm)
     case MENU_SOUND:
     case MENU_SOUND_INGAME:
     case MENU_SOUND_DEVSETUP:
+    {
         MenuEntry_DisableOnCondition(&ME_SOUND_VOLUME_FX, !ud.config.SoundToggle);
         MenuEntry_DisableOnCondition(&ME_SOUND_VOLUME_MUSIC, !ud.config.MusicToggle);
         MenuEntry_DisableOnCondition(&ME_SOUND_DUKETALK, !ud.config.SoundToggle);
@@ -2771,13 +2799,20 @@ static void Menu_Pre(MenuID_t cm)
         MenuEntry_DisableOnCondition(&ME_SOUND_NUMVOICES, !ud.config.SoundToggle);
         MenuEntry_HideOnCondition(&ME_SOUND_OPL3STEREO, musicdevice != ASS_OPL3);
         MenuEntry_HideOnCondition(&ME_SOUND_SF2, musicdevice != ASS_SF2);
+#ifdef __linux__
+        MenuEntry_HideOnCondition(&ME_SOUND_ALSADEVICE, musicdevice != ASS_ALSA);
+        MenuEntry_DisableOnCondition(&ME_SOUND_ALSADEVICE, !ud.config.MusicToggle || alsaDevices.empty());
 #endif
-        MenuEntry_DisableOnCondition(&ME_SOUND_RESTART, soundrate == ud.config.MixRate &&
-                                                        soundvoices == ud.config.NumVoices &&
-                                                        musicdevice == ud.config.MusicDevice &&
-                                                        opl3stereo == AL_Stereo &&
-                                                        !Bstrcmp(sf2bankfile, SF2_BankFile));
+#endif
+        bool const soundChanged = soundrate != ud.config.MixRate || soundvoices != ud.config.NumVoices;
+        bool musicChanged = musicdevice != ud.config.MusicDevice || opl3stereo != AL_Stereo ||
+                            Bstrcmp(sf2bankfile, SF2_BankFile);
+#if defined(__linux__) && !defined(EDUKE32_SIMPLE_MENU)
+        musicChanged |= Menu_AlsaDeviceChanged();
+#endif
+        MenuEntry_DisableOnCondition(&ME_SOUND_RESTART, !soundChanged && !musicChanged);
         break;
+    }
 
     case MENU_SAVESETUP:
         MenuEntry_DisableOnCondition(&ME_SAVESETUP_MAXAUTOSAVES, !ud.autosavedeletion);
@@ -4388,13 +4423,32 @@ static int32_t Menu_Cheat_Skill(char const * const number)
 
 static void Menu_RefreshSoundProperties()
 {
-    ud.config.MixRate     = FX_MixRate;
-    ud.config.MusicDevice = MIDI_GetDevice();
+    ud.config.MixRate = FX_MixRate;
+#ifdef __linux__
+    if (ud.config.MusicDevice != ASS_ALSA)
+#endif
+        ud.config.MusicDevice = MIDI_GetDevice();
 
     soundrate   = ud.config.MixRate;
     soundvoices = ud.config.NumVoices;
     musicdevice = ud.config.MusicDevice;
     opl3stereo  = AL_Stereo;
+
+#if defined(__linux__) && !defined(EDUKE32_SIMPLE_MENU)
+    alsaDevices = ALSADrv_MIDI_ListPorts();
+    alsaDeviceNames.clear();
+    alsaDevice = 0;
+    for (auto const &device : alsaDevices)
+    {
+        if (device.clntid == ALSA_ClientID && device.portid == ALSA_PortID)
+            alsaDevice = int32_t(alsaDeviceNames.size());
+        alsaDeviceNames.push_back(device.name);
+    }
+    if (alsaDeviceNames.empty())
+        alsaDeviceNames.push_back("No Devices Found");
+    MEOS_SOUND_ALSADEVICE.optionNames = alsaDeviceNames.data();
+    MEOS_SOUND_ALSADEVICE.numOptions  = int32_t(alsaDeviceNames.size());
+#endif
 }
 
 static int Menu_HostNumber(const char *text, int maxValue)
@@ -4658,36 +4712,50 @@ static void Menu_EntryLinkActivate(MenuEntry_t *entry)
     }
     else if (entry == &ME_SOUND_RESTART)
     {
-        if (ud.config.MixRate != soundrate || ud.config.NumVoices != soundvoices)
+        bool const restartSound = ud.config.MixRate != soundrate || ud.config.NumVoices != soundvoices;
+        bool const applyMusic = ud.config.MusicToggle;
+        bool restartMusic = restartSound;
+        if (applyMusic)
         {
+            restartMusic |= ud.config.MusicDevice != musicdevice ||
+                            (musicdevice == ASS_SF2 && Bstrcmp(SF2_BankFile, sf2bankfile));
+#if defined(__linux__) && !defined(EDUKE32_SIMPLE_MENU)
+            restartMusic |= Menu_AlsaDeviceChanged();
+#endif
+        }
+
+        if (restartMusic)
             S_MusicShutdown();
+        if (restartSound)
             S_SoundShutdown();
 
-            ud.config.MixRate = soundrate;
-            ud.config.NumVoices = soundvoices;
-
-            S_SoundStartup();
-            S_MusicStartup();
-
-            S_ClearSoundLocks();
-        }
-
-        if (ud.config.MusicToggle)
+        if (applyMusic)
         {
-            int const needsReInit = (ud.config.MusicDevice != musicdevice || (musicdevice == ASS_SF2 && Bstrcmp(SF2_BankFile, sf2bankfile)));
-
             AL_Stereo = opl3stereo;
             Bstrcpy(SF2_BankFile, sf2bankfile);
-
-            if (needsReInit)
+#if defined(__linux__) && !defined(EDUKE32_SIMPLE_MENU)
+            if (musicdevice == ASS_ALSA && !alsaDevices.empty())
             {
-                S_MusicShutdown();
-                ud.config.MusicDevice = musicdevice;
-                S_MusicStartup();
+                auto const &device = alsaDevices[alsaDevice];
+                ALSA_ClientID = device.clntid;
+                ALSA_PortID   = device.portid;
             }
-
-            S_RestartMusic();
+#endif
+            ud.config.MusicDevice = musicdevice;
         }
+
+        if (restartSound)
+        {
+            ud.config.MixRate = soundrate;
+            ud.config.NumVoices = soundvoices;
+            S_SoundStartup();
+        }
+        if (restartMusic)
+            S_MusicStartup();
+        if (restartSound)
+            S_ClearSoundLocks();
+        if (ud.config.MusicToggle)
+            S_RestartMusic();
 
         Menu_RefreshSoundProperties();
     }
@@ -5839,7 +5907,7 @@ static void Menu_AboutToStartDisplaying(Menu_t * m)
             if (!p) p = Bstrrchr(sf2bankfile,  '\\');
             if (p == sf2bankfile) { Bmemmove(sf2bankfile, p+1, Bstrlen(p)); }
         }
-        else if (m_previousMenu->menuID == MENU_SOUND)
+        else if (m_previousMenu->menuID == MENU_SOUND || m_previousMenu->menuID == MENU_SOUND_INGAME)
             Menu_RefreshSoundProperties();
         break;
 
