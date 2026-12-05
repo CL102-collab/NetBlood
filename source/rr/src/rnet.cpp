@@ -853,7 +853,11 @@ void gameTick() {
     auto budget = TickCatchUpBudget;
     while (budget-- && now >= nextTick) {
         nextTick += TickInterval;
-        if (!server()) G_TickQuotes();
+        if (!server()) {
+            G_TickQuotes();
+            // Start the HUD countdown once the map's first snapshot is available.
+            if (inGame() && g_levelTextTime > 0) --g_levelTextTime;
+        }
         if (!dedicated() && !playback() && loaded && (server() || lastApplied)) {
             if (RRRA && g_player[local].ps->on_motorcycle) P_GetInputMotorcycle(local);
             else if (RRRA && g_player[local].ps->on_boat) P_GetInputBoat(local);
