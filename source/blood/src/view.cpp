@@ -196,6 +196,25 @@ int gViewSize = 2;
 int32_t gShowPlayerFrags = 0;
 bool gShowScoreboard = false;
 
+static double scoreboardJoinHintUntil = 0;
+
+void viewResetScoreboardJoinHint()
+{
+    scoreboardJoinHintUntil = 0;
+}
+
+static bool viewScoreboardJoinHintActive()
+{
+    if (gNetMode != NETWORK_CLIENT || !netClientHasSnapshot() || netCinematicActive()
+        || gInputMode != INPUT_MODE_0 || gGameMenuMgr.m_bActive || OSD_GetRowsCur() > 0)
+        return false;
+
+    double const now = timerGetFractionalTicks();
+    if (scoreboardJoinHintUntil == 0)
+        scoreboardJoinHintUntil = now + 3000;
+    return now < scoreboardJoinHintUntil;
+}
+
 bool gPrediction = true;
 
 VIEW predict, predictOld;
@@ -4905,14 +4924,19 @@ RORHACK:
         netLagDraw(playerHudHeight);
         // Start below the map title, then stack the left-side notices.
         int leftHudY = netDrawMapVote(70);
-        if (!intermission && !gShowScoreboard && gGameOptions.nGameType != kGameTypeSinglePlayer
-            && gMe && gMe->pXSprite && gMe->pXSprite->health == 0
-            && !netCoopPlayerIsDowned(myconnectindex))
+        if (!intermission && !gShowScoreboard && gGameOptions.nGameType != kGameTypeSinglePlayer)
         {
-            viewDrawText(3, "F11 shows scoreboard", 8, leftHudY, -128, 0, 0, 1, RS_ALIGN_L);
-            leftHudY += 9;
-            // A reduced viewport can leave the hint on the frame border.
-            viewUpdatePages();
+            bool const joinHint = viewScoreboardJoinHintActive();
+            bool const deathHint = gMe && gMe->pXSprite && gMe->pXSprite->health == 0
+                && !netCoopPlayerIsDowned(myconnectindex);
+            if (joinHint || deathHint)
+            {
+                viewDrawText(3, joinHint ? "Press F11 for scoreboard" : "F11 shows scoreboard",
+                    8, leftHudY, -128, 0, 0, 1, RS_ALIGN_L);
+                leftHudY += 9;
+                // A reduced viewport can leave the hint on the frame border.
+                viewUpdatePages();
+            }
         }
         viewDrawCoopStatus(leftHudY);
         if (IsPlayerSprite(gView->pSprite) && (gView->hand == 1))

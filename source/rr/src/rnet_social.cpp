@@ -40,7 +40,8 @@ uint32_t generation = 0, rosterSent = 0, snapshotSequence = 0, snapshotTime = 0;
 uint32_t snapshotMap = 0;
 uint64_t order = 0;
 bool chatTeam = false, haveSnapshot = false, frozen = false, forceScores = false;
-bool drawScores = false;
+bool drawScores = false, drawScoreboardHint = false;
+double scoreboardHintUntil = 0;
 bool voteRunning = false;
 int32_t autoBalance = 1;
 uint8_t voteAction = 0;
@@ -473,6 +474,7 @@ void init()
     rows = {}; finalRows = {}; generations = {}; chatTime = {}; joinOrder = {}; cooldown = {};
     vote = {}; generation = rosterSent = snapshotSequence = snapshotTime = snapshotMap = 0; order = 0;
     chatTeam = haveSnapshot = frozen = forceScores = false;
+    scoreboardHintUntil = 0;
     voteRunning = false;
     voteLabel.clear(); voteArgument.clear(); voteUntil = 0;
     voteYes = voteNo = voteEligible = 0;
@@ -744,10 +746,20 @@ void scoreboardInput()
 void prepareDraw()
 {
     bool const showScores = active() && inGame() && (rules::intermission() || (forceScores && scoreboardAvailable()));
+    bool showScoreboardHint = false;
+    if (client() && inGame() && !showScores && !rules::intermission()
+        && !rules::cinematicPlaying() && scoreboardAvailable())
+    {
+        auto const now = timerGetFractionalTicks();
+        if (scoreboardHintUntil == 0) scoreboardHintUntil = now + 3000;
+        showScoreboardHint = now < scoreboardHintUntil;
+    }
     // The classic renderer can leave old pixels where no world geometry is drawn.
-    if (drawScores && !showScores && videoGetRenderMode() == REND_CLASSIC)
+    if (((drawScores && !showScores) || (drawScoreboardHint && !showScoreboardHint))
+        && videoGetRenderMode() == REND_CLASSIC)
         videoClearScreen(0);
     drawScores = showScores;
+    drawScoreboardHint = showScoreboardHint;
 }
 
 void draw()
@@ -764,11 +776,16 @@ void draw()
     drawMatchOverlay(drawScores);
     // The scoreboard can cover the frame and status bar outside the 3D view.
     if (drawScores) pub = pus = NUMPAGES;
+    int const labelY = std::max(25, fragbarheight() + 1);
+    if (drawScoreboardHint)
+    {
+        gametext(8, labelY + 16, "Press F11 for scoreboard");
+        pub = pus = NUMPAGES;
+    }
     int32_t left = int32_t(voteUntil - timerGetTicks());
     if (left <= 0) voteRunning = false;
     if (voteRunning && left > 0 && left <= int32_t(netvote::DurationMs))
     {
-        int const labelY = std::max(25, fragbarheight() + 1);
         minitext(8,labelY,voteLabel.c_str(),0,2|8|16);
         char label[100];
         uint32_t bit = playerSlot(localPlayer()) ? 1u << localPlayer() : 0;

@@ -3154,6 +3154,7 @@ void netInitialize(bool bConsole)
 void netDeinitialize(void)
 {
     gShowScoreboard = false;
+    viewResetScoreboardJoinHint();
     netLagCompensationReset();
     netServerCancelIntermission();
     stopLocalCinematic();

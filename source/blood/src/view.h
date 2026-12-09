@@ -190,6 +190,7 @@ void viewDisplayMessage(void);
 void viewSetErrorMessage(const char *pMessage);
 void DoLensEffect(void);
 void UpdateDacs(int nPalette, bool bNoTint = false);
+void viewResetScoreboardJoinHint();
 void viewDrawScreen(bool worldOnly = false);
 // Capture the current 3D view as opaque, column-major base-palette pixels.
 bool viewCaptureSavePreview(uint8_t *pixels, int width, int height);
