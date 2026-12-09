@@ -25,15 +25,13 @@ struct Life
     LifeState state = Alive;
     unsigned hold = 0;
     bool useWasDown = false;
-    uint8_t standingHeight = 36;
 };
-inline bool knockDown(Life& life, uint8_t standingHeight)
+inline bool knockDown(Life& life)
 {
     if (life.state != Alive || life.remaining <= 0) return false;
     life.state = Down;
     life.hold = 0;
     life.useWasDown = true;
-    life.standingHeight = standingHeight;
     return true;
 }
 // Entering a downed state with Use held must not accidentally spend a life.

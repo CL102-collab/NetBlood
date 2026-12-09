@@ -2126,6 +2126,9 @@ static int P_DisplayAccess(int accessShade)
 
 void P_DisplayWeapon(void)
 {
+    if (rnet::rules::downed(screenpeek) || rnet::rules::spectating(screenpeek))
+        return;
+
     if (REALITY)
         return RT_P_DisplayWeapon();
 

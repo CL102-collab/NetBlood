@@ -31,7 +31,7 @@ int main()
 
     Life player;
     assert(player.remaining == 4 && canRespawn(player));
-    assert(knockDown(player, 36));
+    assert(knockDown(player));
     for (int i=0;i<150;++i) assert(!giveUp(player,true,90));
     assert(player.remaining == 4 && !canRespawn(player));
     assert(!giveUp(player,false,90));
@@ -44,8 +44,8 @@ int main()
 
     for (int lives=4;lives>0;--lives)
     {
-        assert(knockDown(player,36));
-        assert(!knockDown(player,36));
+        assert(knockDown(player));
+        assert(!knockDown(player));
         assert(!giveUp(player,false,90));
         for (int i=0;i<89;++i) assert(!giveUp(player,true,90));
         assert(giveUp(player,true,90));
@@ -61,7 +61,7 @@ int main()
         else
             assert(player.state == Out && !canRespawn(player));
     }
-    assert(!knockDown(player,36));
+    assert(!knockDown(player));
     assert(!giveUp(player,true,90));
     assert(player.remaining == 0);
     std::puts("Rednukem co-op life and wide score rules passed");

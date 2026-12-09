@@ -113,6 +113,15 @@ std::string identity(int n)
     std::string ip = address(n);
     return ip + "\n" + g_player[n].user_name;
 }
+void settleView(DukePlayer_t& p)
+{
+    p.opos = p.pos;
+    p.oq16ang = p.q16ang;
+    p.oq16horiz = p.q16horiz;
+    p.oq16horizoff = p.q16horizoff;
+    p.opyoff = p.pyoff;
+    p.orotscrnang = p.rotscrnang;
+}
 void stopBody(int n)
 {
     if (!usable(n)) return;
@@ -123,16 +132,34 @@ void stopBody(int n)
     actor[p->i].extra = -1;
     if (life[n].state == Down)
     {
+        if (p->newowner >= 0) G_ClearCameraView(p);
         sprite[p->i].extra = p->last_extra = 1;
-        sprite[p->i].yrepeat = std::max(1, int(life[n].standingHeight)/2);
         sprite[p->i].cstat = (sprite[p->i].cstat & ~32768) | 257;
         p->dead_flag = 0;
+        // Movement no longer advances the previous camera position when downed.
+        settleView(*p);
     }
     else if (life[n].state == Out)
     {
         sprite[p->i].extra = p->last_extra = 0;
         sprite[p->i].cstat = 32768;
     }
+}
+void restoreBody(int n)
+{
+    stopBody(n);
+    auto* p = g_player[n].ps;
+    auto& body = sprite[p->i];
+    body.cstat = (body.cstat & ~32768) | 257;
+    body.extra = p->last_extra = std::min(50, p->max_player_health);
+    p->dead_flag = 0;
+    p->frag_ps = n;
+    p->wackedbyactor = -1;
+    p->hurt_delay = 30;
+    p->pals = {};
+    p->loogcnt = 0;
+    p->rotscrnang = 0;
+    settleView(*p);
 }
 void restoreInventory(int n)
 {
@@ -205,19 +232,9 @@ void resetLifeLimit()
     // eliminated bodies in place, preserving all weapons, inventory and keys.
     for (int n=0;n<MAXPLAYERS;++n)
     {
-        Life previous=life[n];
+        LifeState const previous = life[n].state;
         life[n]=Life(); life[n].remaining=settings.lifeLimit;
-        if (!usable(n) || previous.state==Alive) continue;
-        auto* p=g_player[n].ps;
-        auto& body=sprite[p->i];
-        body.yrepeat=std::max(1,int(previous.standingHeight));
-        body.cstat=(body.cstat & ~32768) | 257;
-        body.extra=p->last_extra=std::min(50,p->max_player_health);
-        p->dead_flag=0; p->hurt_delay=30; p->extra_extra8=0;
-        p->frag_ps=n; p->wackedbyactor=-1;
-        p->vel.x=p->vel.y=p->vel.z=0;
-        p->kickback_pic=p->quick_kick=p->knee_incs=0;
-        actor[p->i].extra=-1;
+        if (usable(n) && previous != Alive) restoreBody(n);
     }
     departed.clear();
 }
@@ -409,7 +426,7 @@ bool death(int n)
     if (life[n].state==Dead) return false;
     if (server() && life[n].state==Alive)
     {
-        knockDown(life[n],sprite[g_player[n].ps->i].yrepeat);
+        knockDown(life[n]);
         stopBody(n); state();
         char line[128]; Bsnprintf(line,sizeof(line),"%s is down! Use nearby to revive.",g_player[n].user_name); announce(line);
     }
@@ -523,10 +540,12 @@ void tick()
             if (l.state==Down)
             {
                 stopBody(n);
+                // The normal player tick, which decays these effects, is suspended.
+                if (p->pals.f > 0) --p->pals.f;
+                if (p->loogcnt > 0) --p->loogcnt;
                 bool use=TEST_SYNC_KEY(g_player[n].inputBits->bits,SK_OPEN);
                 if (giveUp(l,use,3u*TickRate))
                 {
-                    sprite[p->i].yrepeat=l.standingHeight;
                     p->last_extra=sprite[p->i].extra=0; p->dead_flag=0;
                     P_FragPlayer(n); stopBody(n); changed=true;
                 }
@@ -538,10 +557,8 @@ void tick()
                     if (klabs(h->pos.x-p->pos.x)+klabs(h->pos.y-p->pos.y)>1024 || klabs(h->pos.z-p->pos.z)>(48<<8)) continue;
                     if (!cansee(h->pos.x,h->pos.y,h->pos.z,h->cursectnum,p->pos.x,p->pos.y,p->pos.z,p->cursectnum)) continue;
                     revive(l);
-                    sprite[p->i].yrepeat=l.standingHeight;
-                    sprite[p->i].extra=p->last_extra=std::min(50,p->max_player_health); p->dead_flag=0;
-                    p->frag_ps=n; p->wackedbyactor=-1;
-                    p->hurt_delay=30; changed=true;
+                    restoreBody(n);
+                    changed=true;
                     char line[128]; Bsnprintf(line,sizeof(line),"%s revived %s.",g_player[helper].user_name,g_player[n].user_name); announce(line);
                 }
             }

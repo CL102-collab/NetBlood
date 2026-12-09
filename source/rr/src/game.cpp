@@ -5463,8 +5463,14 @@ default_case1:
 
         Bassert(i >= 0);
 
-        const DukePlayer_t *const ps = (pSprite->statnum != STAT_ACTOR && pSprite->picnum == APLAYER && pSprite->owner >= 0) ? g_player[P_GetP(pSprite)].ps : NULL;
-        if (ps && ps->newowner == -1)
+        int const bodyPlayer = (pSprite->statnum != STAT_ACTOR && pSprite->picnum == APLAYER && pSprite->owner >= 0)
+            ? P_GetP(pSprite) : -1;
+        const DukePlayer_t *const ps = bodyPlayer >= 0 ? g_player[bodyPlayer].ps : nullptr;
+        bool const downedBody = ps && ps->i == i && rnet::rules::downed(bodyPlayer);
+
+        // Downed players skip normal movement updates. Interpolating from the
+        // last standing position would replay that movement every frame cycle.
+        if (!downedBody && ps && ps->newowner == -1)
         {
             t->x -= mulscale16(65536-smoothratio,ps->pos.x-ps->opos.x);
             t->y -= mulscale16(65536-smoothratio,ps->pos.y-ps->opos.y);
@@ -5476,8 +5482,8 @@ default_case1:
                 pSprite->yrepeat = 17;
             }
         }
-        else if ((pSprite->statnum == STAT_DEFAULT && pSprite->picnum != CRANEPOLE) || pSprite->statnum == STAT_PLAYER ||
-                 pSprite->statnum == STAT_STANDABLE || pSprite->statnum == STAT_PROJECTILE || pSprite->statnum == STAT_MISC || pSprite->statnum == STAT_ACTOR)
+        else if (!downedBody && ((pSprite->statnum == STAT_DEFAULT && pSprite->picnum != CRANEPOLE) || pSprite->statnum == STAT_PLAYER ||
+                 pSprite->statnum == STAT_STANDABLE || pSprite->statnum == STAT_PROJECTILE || pSprite->statnum == STAT_MISC || pSprite->statnum == STAT_ACTOR))
         {
             t->x -= mulscale16(65536-smoothratio,pSprite->x-actor[i].bpos.x);
             t->y -= mulscale16(65536-smoothratio,pSprite->y-actor[i].bpos.y);
@@ -5767,7 +5773,7 @@ default_case1:
 
             if (!REALITY && t->pal == 1) t->z -= (18<<8);
 
-            if (g_player[playerNum].ps->over_shoulder_on > 0 && g_player[playerNum].ps->newowner < 0)
+            if (!downedBody && g_player[playerNum].ps->over_shoulder_on > 0 && g_player[playerNum].ps->newowner < 0)
             {
                 t->ang = fix16_to_int(
                 g_player[playerNum].ps->q16ang
@@ -5811,7 +5817,7 @@ default_case1:
 
             if (!REALITY && (g_netServer || ud.multimode > 1) && (display_mirror || screenpeek != playerNum || pSprite->owner == -1))
             {
-                if (ud.showweapons && sprite[g_player[playerNum].ps->i].extra > 0 && g_player[playerNum].ps->curr_weapon > 0
+                if (!downedBody && ud.showweapons && sprite[g_player[playerNum].ps->i].extra > 0 && g_player[playerNum].ps->curr_weapon > 0
                         && spritesortcnt < maxspritesonscreen)
                 {
                     tspritetype *const newTspr       = &tsprite[spritesortcnt];
@@ -5948,6 +5954,28 @@ PALONLY:
 
             if (t->z > actor[i].floorz && t->xrepeat < 32)
                 t->z = actor[i].floorz;
+
+            if (downedBody)
+            {
+                if (DUKE)
+                {
+                    // Use the stock stationary crouch pose instead of the CON
+                    // action that happened to be active at the time of the hit.
+                    constexpr int crouchOffset = 86;
+                    uint16_t cstat = t->cstat;
+                    int const angle = t->ang - getangle(t->x - ourx, t->y - oury);
+                    int const crouchTile = APLAYER + crouchOffset + getofs_viewtype_mirrored<5>(cstat, angle);
+                    if (renderbounds::frameIndex(tilesiz, crouchTile) && tilesiz[crouchTile].x && tilesiz[crouchTile].y)
+                    {
+                        t->picnum = crouchTile;
+                        t->cstat = cstat;
+                        scrofs_action = 0;
+                        break;
+                    }
+                }
+
+                t->yrepeat = std::max(1, int(t->yrepeat) / 2);
+            }
 
             if (RRRA)
             {
