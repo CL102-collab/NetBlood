@@ -50,6 +50,7 @@ static hashtable_t h_osd = { OSDMAXSYMBOLS >> 1, NULL };
 
 static osdcallbacks_t user_callbacks;
 static osdcallbacks_t default_callbacks;
+static OSDTextInputMode (*osdTextInputMode)();
 
 static hashtable_t h_cvars      = { OSDMAXSYMBOLS >> 1, NULL };
 bool m32_osd_tryscript = false;  // whether to try executing m32script on unkown command in the osd
@@ -242,7 +243,10 @@ int OSD_Exec(const char *szScript)
 }
 
 int OSD_ParsingScript(void) { return osd->execdepth; }
-int OSD_OSDKey(void)        { return osd->keycode; }
+int OSD_OSDKey(void)
+{
+    return osd && OSD_GetTextInputMode() == OSDTextInputMode::Inactive ? osd->keycode : 0;
+}
 int OSD_GetCols(void)       { return osd->draw.cols; }
 int OSD_IsMoving(void)      { return (osdrowscur != -1 && osdrowscur != osd->draw.rows); }
 int OSD_GetRowsCur(void)    { return osdrowscur; }
@@ -973,6 +977,18 @@ void OSD_CaptureKey(uint8_t scanCode)
     osd->keycode = scanCode;
 }
 
+void OSD_SetTextInputCallback(OSDTextInputMode (*callback)())
+{
+    osdTextInputMode = callback;
+}
+
+OSDTextInputMode OSD_GetTextInputMode()
+{
+    if (!osd || (osd->flags & OSD_CAPTURE) || !osdTextInputMode)
+        return OSDTextInputMode::Inactive;
+    return osdTextInputMode();
+}
+
 //
 // OSD_FindDiffPoint() -- Finds the length of the longest common prefix of 2 strings, stolen from ZDoom
 //
@@ -1377,7 +1393,7 @@ int OSD_HandleScanCode(uint8_t scanCode, int keyDown)
 
     osddraw_t &draw = osd->draw;
 
-    if (scanCode == osd->keycode && (keystatus[sc_LeftShift] || (osd->flags & OSD_CAPTURE) || (osd->flags & OSD_PROTECTED) != OSD_PROTECTED))
+    if (scanCode != 0 && scanCode == OSD_OSDKey() && (keystatus[sc_LeftShift] || (osd->flags & OSD_CAPTURE) || (osd->flags & OSD_PROTECTED) != OSD_PROTECTED))
     {
         if (keyDown)
         {

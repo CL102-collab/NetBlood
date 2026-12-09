@@ -283,6 +283,11 @@ void OSD_SetParameters(int promptShade, int promptPal, int editShade, int editPa
 // sets the scancode for the key which activates the onscreen display
 void OSD_CaptureKey(uint8_t scanCode);
 
+enum class OSDTextInputMode { Inactive, Text, Numeric };
+// Let the game's text editor receive keys while the console is closed.
+void OSD_SetTextInputCallback(OSDTextInputMode (*callback)());
+OSDTextInputMode OSD_GetTextInputMode();
+
 // handles keyboard input when capturing input. returns 0 if key was handled
 // or the scancode if it should be handled by the game.
 int OSD_HandleScanCode(uint8_t scanCode, int keyDown);

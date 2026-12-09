@@ -2182,6 +2182,8 @@ static void Menu_PopulateJoystick(void)
     M_JOYSTICKAXES.numEntries = joystick.numAxes;
 }
 
+static OSDTextInputMode Menu_TextInputMode();
+
 /*
 This function prepares data after ART and CON have been processed.
 It also initializes some data in loops rather than statically at compile time.
@@ -2189,6 +2191,8 @@ It also initializes some data in loops rather than statically at compile time.
 void Menu_Init(void)
 {
     int32_t i, j, k;
+
+    OSD_SetTextInputCallback(Menu_TextInputMode);
 
     // prepare menu fonts
     // check if tilenum is -1 in case it was set in EVENT_SETDEFAULTS
@@ -6071,6 +6075,31 @@ int32_t Menu_DetermineSpecialState(MenuEntry_t *entry)
     }
 
     return 0;
+}
+
+static OSDTextInputMode Menu_TextInputMode()
+{
+    if ((unsigned) myconnectindex >= MAXPLAYERS || !g_player[myconnectindex].ps
+        || !(g_player[myconnectindex].ps->gm & MODE_MENU))
+        return OSDTextInputMode::Inactive;
+
+    if (m_currentMenu->type == TextForm)
+        return ((MenuTextForm_t const *) m_currentMenu->object)->input ? OSDTextInputMode::Text : OSDTextInputMode::Inactive;
+    if (m_currentMenu->type != Menu)
+        return OSDTextInputMode::Inactive;
+
+    auto const *menu = (MenuMenu_t const *) m_currentMenu->object;
+    if ((unsigned) menu->currentEntry >= (unsigned) menu->numEntries)
+        return OSDTextInputMode::Inactive;
+
+    auto const *entry = menu->entrylist[menu->currentEntry];
+    if (!entry || entry->type != String)
+        return OSDTextInputMode::Inactive;
+
+    auto const *editor = (MenuString_t const *) entry->entry;
+    if (!editor->editfield)
+        return OSDTextInputMode::Inactive;
+    return editor->flags & INPUT_NUMERIC ? OSDTextInputMode::Numeric : OSDTextInputMode::Text;
 }
 
 int32_t Menu_IsTextInput(Menu_t *cm)

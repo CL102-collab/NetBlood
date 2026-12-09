@@ -3037,7 +3037,7 @@ int32_t handleevents_pollsdl(void)
                             case '`': keyvalue = '~'; break;
                         }
                     }
-                    else if (ev.key.keysym.mod & KMOD_NUM) // && !(ev.key.keysym.mod & KMOD_SHIFT)
+                    else if ((ev.key.keysym.mod & KMOD_NUM) || OSD_GetTextInputMode() == OSDTextInputMode::Numeric)
                     {
                         switch (keyvalue)
                         {
