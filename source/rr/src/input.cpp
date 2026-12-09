@@ -156,6 +156,10 @@ int32_t I_EnterText(char *t, int32_t maxlength, int32_t flags)
         {
             if (ch == asc_Enter)
             {
+                // A buffered Enter can arrive before user input is sampled.
+                // Consume its key state so it cannot activate the next menu.
+                KB_ClearKeyDown(sc_Enter);
+                KB_ClearKeyDown(sc_kpad_Enter);
                 I_AdvanceTriggerClear();
                 return 1;
             }
