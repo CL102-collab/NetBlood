@@ -761,6 +761,7 @@ bool apply(const std::vector<uint8_t>& bytes, int localSlot, std::string& error)
 #endif
     numyaxbunches = w.bunches;
     yax_update(w.bunches > 0 ? 2 : 1);
+    bool const havePreviousSnapshot = inGame();
     int tail = -1, count = 0;
     connecthead = -1;
     std::fill_n(connectpoint2,MAXPLAYERS,int16_t(-1));
@@ -770,6 +771,9 @@ bool apply(const std::vector<uint8_t>& bytes, int localSlot, std::string& error)
         const auto& p = w.players[i];
         DukePlayer_t previous = *g_player[i].ps;
         *g_player[i].ps = p.state;
+        // The sender may never render this player's view. Use our previous
+        // snapshot's roll as the interpolation endpoint instead.
+        g_player[i].ps->orotscrnang = p.state.rotscrnang;
         // Preserve a full frame of previous authoritative camera position for
         // the engine's existing interpolation without running client gameplay.
         if (p.playing && previous.i == p.state.i && previous.cursectnum >= 0)
@@ -778,6 +782,8 @@ bool apply(const std::vector<uint8_t>& bytes, int localSlot, std::string& error)
             g_player[i].ps->oq16ang = previous.q16ang;
             g_player[i].ps->oq16horiz = previous.q16horiz;
             g_player[i].ps->oq16horizoff = previous.q16horizoff;
+            if (havePreviousSnapshot && g_player[i].connected)
+                g_player[i].ps->orotscrnang = previous.rotscrnang;
         }
         *g_player[i].inputBits = p.input;
         g_player[i].pcolor = p.color; g_player[i].pteam = p.team;

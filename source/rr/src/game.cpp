@@ -1545,7 +1545,9 @@ void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
 #ifdef USE_OPENGL
                 renderSetRollAngle(pPlayer->orotscrnang + mulscale16(((pPlayer->rotscrnang - pPlayer->orotscrnang + 1024)&2047)-1024, smoothRatio));
 #endif
-                pPlayer->orotscrnang = pPlayer->rotscrnang;
+                // Snapshot playback advances the previous roll when a snapshot arrives.
+                if (!network || rnet::server())
+                    pPlayer->orotscrnang = pPlayer->rotscrnang;
             }
 #ifdef USE_OPENGL
             else
