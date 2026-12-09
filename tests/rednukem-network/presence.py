@@ -301,7 +301,9 @@ def main():
         result['phases']['cold-uri-protected-join'] = True
         uri_client.stop()
         require(peer.connections == 2, 'dedicated or opted-out portable clients unexpectedly contacted Discord')
-        cold.command_text('net_disconnect')
+        # Menu input is processed on rendered frames. Disable the frame cap so
+        # the SDL polling barriers keep each tap down through a menu update.
+        cold.command_text('net_disconnect\nr_maxfps -2')
         # Multiplayer -> Join a Game -> Password -> Port -> Connect.
         for key in (KEY_HOME, KEY_DOWN, KEY_ENTER, KEY_HOME, KEY_DOWN, KEY_ENTER,
                     KEY_HOME, KEY_DOWN, KEY_DOWN, KEY_ENTER):
