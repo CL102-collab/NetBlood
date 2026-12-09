@@ -751,6 +751,7 @@ void startup() {
     if (!pendingConnect.empty()) beginConnect();
 }
 void disconnect(const std::string& reason) {
+    bool const wasLoaded = loaded;
     cancelPasswordPrompt();
     Bmemset(serverPassword, 0, sizeof(serverPassword));
     presence::detachHost(); rules::shutdown(); content::shutdown(); netDemoStopRecording(); netDemoStopPlayback();
@@ -769,6 +770,7 @@ void disconnect(const std::string& reason) {
     for (int p = 0; p < MAXPLAYERS; ++p) g_player[p].playerquitflag = p == 0;
     g_networkMode = NET_CLIENT;
     if (initialized && !dedicated()) {
+        if (wasLoaded) P_SetGamePalette(g_player[0].ps, BASEPAL, 0);
         g_player[0].ps->gm = MODE_MENU; Menu_Open(0); Menu_Change(MENU_MAIN);
     }
     if (!reason.empty()) { lastError = reason; OSD_Printf("NET error: %s\n", reason.c_str()); }

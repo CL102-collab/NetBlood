@@ -9238,13 +9238,21 @@ MAIN_LOOP_RESTART:
         }
         else */if (!rnet::dedicated() && (engineFPSLimit() || g_saveRequested))
         {
-            int const smoothRatio = calc_smoothratio(totalclock, ototalclock);
-
             rnet::social::prepareDraw();
-            G_DrawRooms(screenpeek, smoothRatio);
-            if (videoGetRenderMode() >= REND_POLYMOST)
+            int const mode = g_player[myconnectindex].ps->gm;
+            if ((mode & (MODE_MENU | MODE_GAME | MODE_DEMO)) == MODE_MENU)
+            {
                 G_DrawBackground();
-            G_DisplayRest(smoothRatio);
+                M_DisplayMenus();
+            }
+            else
+            {
+                int const smoothRatio = calc_smoothratio(totalclock, ototalclock);
+                G_DrawRooms(screenpeek, smoothRatio);
+                if (videoGetRenderMode() >= REND_POLYMOST)
+                    G_DrawBackground();
+                G_DisplayRest(smoothRatio);
+            }
             rnet::draw();
             videoNextPage();
 
