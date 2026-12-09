@@ -1230,9 +1230,20 @@ static void G_ReadGLFrame(void)
 }
 #endif
 
+// Explosions light the view when their sprite is drawn. Keep this presentation
+// effect separate from the authoritative visibility sent in network snapshots.
+static constexpr int16_t kNoExplosionFlash = INT16_MAX;
+static struct
+{
+    uint32_t map = 0;
+    int player = -1;
+    int16_t visibility = kNoExplosionFlash;
+} g_networkExplosionFlash;
+
 void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
 {
     DukePlayer_t *const pPlayer = g_player[playerNum].ps;
+    bool const network = rnet::active();
 
 #ifdef USE_OPENGL
     // Early exits, mirrors and security cameras must never inherit the previous
@@ -1290,10 +1301,22 @@ void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
     else
         smoothRatio = calc_smoothratio(totalclock, ototalclock);
 
-    if (RRRA && g_fogType)
-        pPlayer->visibility = ud.const_visibility;
+    bool const fogVisibility = RRRA && g_fogType;
+    int playerVis = pPlayer->visibility;
+    if (network)
+    {
+        uint32_t const map = rnet::mapSerial();
+        if (g_networkExplosionFlash.map != map || g_networkExplosionFlash.player != playerNum)
+            g_networkExplosionFlash = { map, playerNum, kNoExplosionFlash };
+        playerVis = fogVisibility ? ud.const_visibility : std::min(playerVis, int(g_networkExplosionFlash.visibility));
+    }
+    else
+    {
+        g_networkExplosionFlash.player = -1;
+        if (fogVisibility)
+            playerVis = pPlayer->visibility = ud.const_visibility;
+    }
 
-    int const playerVis = pPlayer->visibility;
     g_visibility        = (playerVis <= 0) ? 0 : (int32_t)(playerVis * (numplayers > 1 ? 1.f : r_ambientlightrecip));
 
     CAMERA(sect) = pPlayer->cursectnum;
@@ -1875,32 +1898,28 @@ void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
 #endif
     G_RestoreInterpolations();
 
-    if (!RRRA || !g_fogType)
+    if (!fogVisibility && (!network || g_networkExplosionFlash.visibility != kNoExplosionFlash))
     {
-        // Totalclock count of last step of p->visibility converging towards
-        // ud.const_visibility.
+        // Offline visibility and the local explosion flash advance with real
+        // time. Network gameplay visibility advances in G_DoMoveThings.
         static int32_t lastvist;
-        const int32_t visdif = ud.const_visibility-pPlayer->visibility;
 
         // Check if totalclock was cleared (e.g. restarted game).
         if (totalclock < lastvist)
             lastvist = 0;
 
-        // Every 2nd totalclock increment (each 1/60th second), ...
-        while (totalclock >= lastvist+2)
+        // Reduce the difference by a quarter every 1/60th second.
+        if (totalclock >= lastvist+2)
         {
-            // ... approximately three-quarter the difference between
-            // p->visibility and ud.const_visibility.
-            const int32_t visinc = visdif>>2;
-
-            if (klabs(visinc) == 0)
-            {
-                pPlayer->visibility = ud.const_visibility;
-                break;
-            }
-
-            pPlayer->visibility += visinc;
-            lastvist = (int32_t) totalclock;
+            int const visibility = network ? int(g_networkExplosionFlash.visibility) : int(pPlayer->visibility);
+            int const change = (ud.const_visibility - visibility) >> 2;
+            int const nextVisibility = change ? visibility + change : ud.const_visibility;
+            if (network)
+                g_networkExplosionFlash.visibility = nextVisibility == ud.const_visibility ? kNoExplosionFlash : nextVisibility;
+            else
+                pPlayer->visibility = nextVisibility;
+            if (change)
+                lastvist = (int32_t) totalclock;
         }
     }
 
@@ -6421,7 +6440,10 @@ rrcoolexplosion1:
             if (RR && !RRRA && (pSprite->picnum == RPG2 || pSprite->picnum == RRTILE1790)) break;
             if (t->picnum == EXPLOSION2)
             {
-                g_player[screenpeek].ps->visibility = -127;
+                if (rnet::active())
+                    g_networkExplosionFlash.visibility = -127;
+                else
+                    g_player[screenpeek].ps->visibility = -127;
                 //g_restorePalette = 1;   // JBF 20040101: why?
                 if (RR)
                     t->pal = 0;
@@ -9423,6 +9445,17 @@ int G_DoMoveThings(void)
     for (bssize_t TRAVERSE_CONNECT(i))
     {
         if (rnet::server() && !rnet::playing(i)) continue;
+        if (rnet::server())
+        {
+            // Advance both 60 Hz fade steps in this 30 Hz game tick. Do this
+            // before player input so a new shot can start a full-strength flash.
+            auto* const player = g_player[i].ps;
+            for (int step = 0; step < TICSPERFRAME / 2; ++step)
+            {
+                int const change = (ud.const_visibility - player->visibility) >> 2;
+                player->visibility = change ? player->visibility + change : ud.const_visibility;
+            }
+        }
         if (!rnet::active() && (g_player[i].inputBits->extbits&(1<<6)))
         {
             g_player[i].ps->team = g_player[i].pteam;

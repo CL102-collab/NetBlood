@@ -150,7 +150,15 @@ void restoreBody(int n)
     stopBody(n);
     auto* p = g_player[n].ps;
     auto& body = sprite[p->i];
+    auto& bodyActor = actor[p->i];
+    auto const* actorScript = g_tile[body.picnum].execPtr;
+    // Revival bypasses the CON respawn path that selects the starting action.
+    AC_ACTION_ID(bodyActor.t_data) = actorScript ? actorScript[1] : 0;
+    AC_ACTION_COUNT(bodyActor.t_data) = 0;
+    AC_CURFRAME(bodyActor.t_data) = 0;
+    AC_ACTIONTICS(&body, &bodyActor) = 0;
     body.cstat = (body.cstat & ~32768) | 257;
+    body.pal = p->palookup;
     body.extra = p->last_extra = std::min(50, p->max_player_health);
     p->dead_flag = 0;
     p->frag_ps = n;

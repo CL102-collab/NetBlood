@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Verify native attacker credit is cleared by co-op revival.
+"""Verify co-op revival restores the actor action and clears attacker credit.
 
 Quick Kick emits a CON radius attack (which excludes its emitting player).
 Crouch supplies a later self-inflicted death. The test first proves the radius
@@ -44,9 +44,16 @@ def main():
     source=args.binary;args.binary=root/'rednukem-tested';shutil.copy2(source,args.binary)
     runner.generate(root/'fixture')
     with (root/'fixture'/'fixture.con').open('a') as script:
-        script.write('actor 1405 100\nifhitweapon resetcount\n'
+        # A normal respawn chooses the starting action. Revival bypasses that
+        # script path, so report a lingering death action through player health.
+        script.write('action RNET_STAND 0 1 5 1 1\n'
+                     'action RNET_DEATH 106 5 1 1 10\n'
+                     'actor 1405 100 RNET_STAND\n'
+                     'ifdead { ifhitspace { action RNET_STAND resetplayer } break }\n'
+                     'ifaction RNET_DEATH { strength 49 break }\n'
+                     'ifhitweapon ifdead { action RNET_DEATH break }\n'
                      'ifp 512 hitradius 2048 1000 1000 1000 1000\n'
-                     'ifp 8 strength 0\nifdead ifhitspace resetplayer\nenda\n')
+                     'ifp 8 { action RNET_DEATH strength 0 }\nenda\n')
     library=runner.build_driver(root)
     with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as probe:
         probe.bind(('127.0.0.1',0));port=probe.getsockname()[1]
@@ -83,8 +90,9 @@ def main():
         clients[1].key(8,True)
         try:wait_row(server,'NET lives ',lambda row:row['down']=='0','attacker revives victim',args.timeout,0)
         finally:clients[1].key(8,False);clients[1].input_barrier()
-        require(latest(server,'NET player ',0)['health']=='50','revive health was not50')
         time.sleep(1)
+        revived=latest(server,'NET player ',0)
+        require(revived['health']=='50',f'revived actor did not retain 50 health with its starting action: {revived}')
         down(clients[0],server,0,args.timeout)
         spend_life(clients[0],server,0,3,args.timeout)
         suicide=wait_row(server,'NET score ',lambda row:row['total']=='-1','self-kill penalty after revival',args.timeout,0)
