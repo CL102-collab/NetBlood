@@ -877,6 +877,14 @@ void gameTick() {
                 send(-1, Input, out.data, false);
                 predict(cmd.input);
             } else { slots[local].held = cmd.input; slots[local].applied = cmd.sequence; }
+        } else if (!dedicated() && playback() && inGame()
+                   && !(g_player[local].ps->gm & (MODE_MENU | MODE_TYPE | MODE_SENDTOWHOM))
+                   && OSD_GetRowsCur() <= 0) {
+            // Read viewer controls without applying input to the recorded view.
+            CONTROL_ProcessBinds();
+            ControlInfo ignored;
+            CONTROL_GetInput(&ignored);
+            social::scoreboardInput();
         }
         if (server() && loaded) {
             ++serverTick;
