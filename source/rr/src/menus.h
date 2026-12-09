@@ -300,6 +300,7 @@ typedef struct MenuRangeInt32_t
     int32_t steps;
 
     uint8_t flags;
+    int32_t const *displayValues = nullptr; // Optional integer labels indexed by value minus min.
 } MenuRangeInt32_t;
 typedef struct MenuRangeFloat_t
 {

@@ -153,10 +153,10 @@ clients and retained across map changes, and clients cannot override them.
 and weapon lowering caused by gameplay still work.
 
 In the graphical host setup, select **Cooperative** and set **Number of Lives**
-between **Friendly Fire** and **Player Keys**. It defaults to **3 lives per
-player per level**. Dedicated co-op servers use `-lives N` and default to **4**.
-Both settings accept 0 to 255 and count the initial life. Set the limit to **0**
-for unlimited ordinary respawns.
+between **Friendly Fire** and **Player Keys**. It accepts 0 to 10 and defaults
+to **3 lives per player per level**. Dedicated co-op servers use `-lives N`,
+accept 0 to 255 and default to **4**. Both settings count the initial life.
+Set the limit to **0** for unlimited ordinary respawns.
 
 With a positive life limit, lethal damage puts a player into a kneeling state.
 A living teammate can approach and press **Use** to revive them with **50 health**,

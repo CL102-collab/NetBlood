@@ -1669,9 +1669,10 @@ static rnet::rules::HostSettings MenuHostRules;
 static int32_t MenuHostPlayers = MAXPLAYERS;
 static char MenuHostPort[MAXPORTSTRINGLENGTH];
 static char MenuHostPassword[sizeof(g_netPassword)];
-static char MenuHostScoreLimit[6] = "0";
-static char MenuHostLifeLimit[4];
-static char MenuHostTimeLimit[6] = "0";
+static constexpr int32_t MenuHostScoreLimits[] = { 0, 10, 25, 50, 100 };
+static constexpr int32_t MenuHostTimeLimits[] = { 0, 5, 10, 15, 20, 30, 60 };
+static int32_t MenuHostScoreLimitIndex;
+static int32_t MenuHostTimeLimitIndex;
 static int32_t MenuHostEpisode;
 static int32_t MenuHostLevel;
 static char MenuHostMap[BMAX_PATH];
@@ -1719,10 +1720,14 @@ static MenuString_t MEO_NETLISTEN_PORT = MAKE_MENUSTRING( MenuHostPort, &MF_Blue
 static MenuEntry_t ME_NETLISTEN_PORT = MAKE_MENUENTRY( "Port", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_PORT, String );
 static MenuRangeInt32_t MEO_NETLISTEN_DIFFICULTY = MAKE_MENURANGE( &MenuHostRules.difficulty, &MF_Bluefont, 0, 4, 0, 5, DisplayTypeInteger );
 static MenuEntry_t ME_NETLISTEN_DIFFICULTY = MAKE_MENUENTRY( "Difficulty", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_DIFFICULTY, RangeInt32 );
-static MenuString_t MEO_NETLISTEN_LIMIT = MAKE_MENUSTRING( MenuHostScoreLimit, &MF_Bluefont, sizeof(MenuHostScoreLimit), INPUT_NUMERIC );
-static MenuEntry_t ME_NETLISTEN_LIMIT = MAKE_MENUENTRY( "Score Limit", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_LIMIT, String );
-static MenuString_t MEO_NETLISTEN_TIME = MAKE_MENUSTRING( MenuHostTimeLimit, &MF_Bluefont, sizeof(MenuHostTimeLimit), INPUT_NUMERIC );
-static MenuEntry_t ME_NETLISTEN_TIME = MAKE_MENUENTRY( "Time Limit (min)", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_TIME, String );
+static MenuRangeInt32_t MEO_NETLISTEN_LIVES = MAKE_MENURANGE( &MenuHostRules.lifeLimit, &MF_Bluefont, 0, 10, 0, 11, DisplayTypeInteger );
+static MenuRangeInt32_t MEO_NETLISTEN_SCORE = MAKE_MENURANGE( &MenuHostScoreLimitIndex, &MF_Bluefont,
+    0, ARRAY_SIZE(MenuHostScoreLimits) - 1, 0, ARRAY_SIZE(MenuHostScoreLimits), DisplayTypeInteger, MenuHostScoreLimits );
+static MenuFont_t MF_NetListenLongLabel;
+static MenuEntry_t ME_NETLISTEN_LIMIT = MAKE_MENUENTRY( "Number of Lives", &MF_NetListenLongLabel, &MEF_BigOptionsRt, &MEO_NETLISTEN_LIVES, RangeInt32 );
+static MenuRangeInt32_t MEO_NETLISTEN_TIME = MAKE_MENURANGE( &MenuHostTimeLimitIndex, &MF_Bluefont,
+    0, ARRAY_SIZE(MenuHostTimeLimits) - 1, 0, ARRAY_SIZE(MenuHostTimeLimits), DisplayTypeInteger, MenuHostTimeLimits );
+static MenuEntry_t ME_NETLISTEN_TIME = MAKE_MENUENTRY( "Time Limit Minutes", &MF_NetListenLongLabel, &MEF_BigOptionsRt, &MEO_NETLISTEN_TIME, RangeInt32 );
 MAKE_MENU_TOP_ENTRYLINK( MenuHostMapLabel, MEF_BigOptionsRt, NETLISTEN_USERMAP, MENU_NETLISTENMAP );
 static MenuLink_t MEO_NETLISTEN_PASSWORD = { MENU_NETLISTENPASSWORD, MA_None, };
 static MenuEntry_t ME_NETLISTEN_PASSWORD = MAKE_MENUENTRY( "Password (optional)", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_PASSWORD, Link );
@@ -2311,7 +2316,6 @@ void Menu_Init(void)
     if (MenuHostEpisode != MAXVOLUMES)
         MenuHostLevel = MEOS_NetListenLevels[MenuHostEpisode].optionValues[0];
     Bsnprintf(MenuHostPort, sizeof(MenuHostPort), "%u", unsigned(g_netPort));
-    Bsnprintf(MenuHostLifeLimit, sizeof(MenuHostLifeLimit), "%d", MenuHostRules.lifeLimit);
     NetEpisode = MEOSV_NetEpisodes[0];
     MMF_Top_Episode.pos.y = (58 + (3-k)*6)<<16;
     if (g_skillCnt == 0)
@@ -2593,6 +2597,10 @@ void Menu_Init(void)
                 MEL_GAMESETUP[i] = &ME_GAMESETUP_AIM_AUTO_DN64;
         }
     }
+
+    // Fit the longer rule labels beside the standard sliders and their values.
+    MF_NetListenLongLabel = MF_Redfont;
+    MF_NetListenLongLabel.zoom = scale(MF_Redfont.zoom, 5, 6);
 }
 
 static void Menu_Run(Menu_t *cm, vec2_t origin);
@@ -2860,8 +2868,8 @@ static void Menu_Pre(MenuID_t cm)
     {
         bool const coop = MenuHostRules.mode == 0;
         ME_NETLISTEN_LIMIT.name = coop ? "Number of Lives" : "Score Limit";
-        MEO_NETLISTEN_LIMIT.variable = coop ? MenuHostLifeLimit : MenuHostScoreLimit;
-        MEO_NETLISTEN_LIMIT.bufsize = coop ? sizeof(MenuHostLifeLimit) : sizeof(MenuHostScoreLimit);
+        ME_NETLISTEN_LIMIT.font = coop ? &MF_NetListenLongLabel : &MF_Redfont;
+        ME_NETLISTEN_LIMIT.entry = coop ? &MEO_NETLISTEN_LIVES : &MEO_NETLISTEN_SCORE;
         MenuEntry_DisableOnCondition(&ME_NETLISTEN_KEYS, !coop);
         break;
     }
@@ -4470,19 +4478,14 @@ static void Menu_StartListenGame()
     auto rules = MenuHostRules;
     bool const coop = rules.mode == 0;
     int const port = Menu_HostNumber(MenuHostPort, 65535);
-    int const limit = coop ? Menu_HostNumber(MenuHostLifeLimit, 255) : Menu_HostNumber(MenuHostScoreLimit, 65535);
-    rules.timeLimit = Menu_HostNumber(MenuHostTimeLimit, 10080);
 
     if (port < 1)
         MenuHostError = "Port must be 1 to 65535.";
-    else if (limit < 0)
-        MenuHostError = coop ? "Number of lives must be 0 to 255." : "Score limit must be 0 to 65535.";
-    else if (rules.timeLimit < 0)
-        MenuHostError = "Time limit must be 0 to 10080.";
     else
     {
-        rules.fragLimit = coop ? 0 : limit;
-        rules.lifeLimit = coop ? limit : 0;
+        rules.fragLimit = coop ? 0 : MenuHostScoreLimits[MenuHostScoreLimitIndex];
+        rules.lifeLimit = coop ? MenuHostRules.lifeLimit : 0;
+        rules.timeLimit = MenuHostTimeLimits[MenuHostTimeLimitIndex];
         std::string const map = MenuHostEpisode == MAXVOLUMES ? MenuHostMap
             : "E" + std::to_string(MenuHostEpisode + 1) + "L" + std::to_string(MenuHostLevel + 1);
         if (rnet::startListen(map, MenuHostPlayers, port, MenuHostPassword, rules, MenuHostError))
@@ -6760,7 +6763,8 @@ static int32_t M_RunMenu_Menu(Menu_t *cm, MenuMenu_t *menu, MenuEntry_t *current
                             switch (object->flags & DisplayTypeMask)
                             {
                                 case DisplayTypeInteger:
-                                    Bsprintf(tempbuf, "%d", *object->variable);
+                                    Bsprintf(tempbuf, "%d", object->displayValues
+                                             ? object->displayValues[*object->variable - object->min] : *object->variable);
                                     break;
                                 case DisplayTypePercent:
                                     Bsprintf(tempbuf, "%d%%", roundscale(*object->variable, 100, onehundredpercent));

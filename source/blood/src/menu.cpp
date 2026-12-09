@@ -349,7 +349,7 @@ CGameMenuItemZCycle itemNetStart5("MONSTERS:", 3, 66, 90, 180, 0, 0, zMonsterStr
 CGameMenuItemZCycle itemNetStart6("WEAPONS:", 3, 66, 100, 180, 0, 0, zWeaponStrings, 4, 0);
 CGameMenuItemZCycle itemNetStart7("ITEMS:", 3, 66, 110, 180, 0, 0, zItemStrings, 3, 0);
 CGameMenuItemZBool itemNetStart8("FRIENDLY FIRE:", 3, 66, 120, 180, true, 0, NULL, NULL);
-static CGameMenuItemSlider itemNetStartLives("NUMBER OF LIVES:", 3, 66, 130, 180, 3, 0, 255, 1, NULL, -1, -1, kMenuSliderValue);
+static CGameMenuItemSlider itemNetStartLives("NUMBER OF LIVES:", 3, 66, 130, 180, 3, 0, 10, 1, NULL, -1, -1, kMenuSliderValue);
 CGameMenuItemZCycle itemNetStart9("PLAYER KEYS:", 3, 66, 140, 180, 0, 0, zPlayerKeysStrings, 3, 0);
 CGameMenuItemZBool itemNetStart10("V1.0x WEAPONS BALANCE:", 3, 66, 150, 180, false, 0, NULL, NULL);
 CGameMenuItemChain itemNetStart11("USER MAP", 3, 66, 160, 180, 0, &menuMultiUserMaps, 0, NULL, 0);

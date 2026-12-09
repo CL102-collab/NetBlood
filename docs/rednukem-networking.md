@@ -52,10 +52,11 @@ From the main menu, choose **Multiplayer → Host a Game** to start a graphical
 host. Set the player limit, UDP port, game mode, episode and map, friendly fire,
 and weapon behavior. Editions with custom map support offer **User Map** under
 Episode. **More Rules** includes monster behavior, difficulty, item and inventory
-respawns, keys, auto aim, and time limits. It also offers **Number of Lives**
-(default 3) in co-op and **Score Limit** in competitive modes. Set a password if
-needed, then select **Start Game**. Use **End Game** to stop hosting and return to
-the title menu.
+respawns, keys, auto aim, and **Time Limit Minutes** (0, 5, 10, 15, 20, 30, or 60).
+Co-op offers **Number of Lives** (0–10, default 3). Competitive modes offer
+**Score Limit** (0, 10, 25, 50, or 100). A limit of 0 is unlimited. Set a password
+if needed, then select **Start Game**. Use **End Game** to stop hosting and
+return to the title menu.
 
 **Multiplayer → Join a Game** accepts a server address, port, and optional masked
 password. Protected connections, including Discord invitations and URI links,
