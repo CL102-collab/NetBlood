@@ -144,6 +144,8 @@ extern int gNetSnapshotRate;
 bool netIsLive();
 bool netIsServer();
 bool netIsClient();
+// Remains true while displaying the final frame after a packet demo ends.
+bool netIsDemoPlayback();
 // Authoritative Bloodbath permissions; offline and other game modes allow both.
 bool netAllowHolsterWeapon();
 bool netAllowChaseView();

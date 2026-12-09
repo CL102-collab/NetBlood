@@ -592,7 +592,7 @@ void ctrlGetInput(void)
         gInput.q16mlook = fix16_clamp(fix16_sadd(gInput.q16mlook, input.q16mlook), F16(-127) >> 2, F16(127) >> 2);
     }
 
-    if (gMe && gMe->pXSprite->health != 0 && !gPaused)
+    if (gMe && gMe->pXSprite->health != 0 && !gPaused && !netIsDemoPlayback())
     {
 
 #ifdef NOONE_EXTENSIONS

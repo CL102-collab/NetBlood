@@ -2732,6 +2732,8 @@ bool netIsServer()
 { return gNetMode == NETWORK_SERVER; }
 bool netIsClient()
 { return gNetMode == NETWORK_CLIENT || demoPlayback; }
+bool netIsDemoPlayback()
+{ return demoPlayback; }
 bool netValidatePassword(const char* value, std::string& error)
 {
     if (!value)

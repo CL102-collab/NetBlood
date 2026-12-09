@@ -4291,6 +4291,7 @@ void viewDrawScreen(bool worldOnly)
         viewResizeView(gViewSize);
     viewUpdateCoopSpectator();
     bool const intermission = netIntermissionActive();
+    bool const demoPlayback = gDemo.at1 || netIsDemoPlayback();
     int nPalette = 0;
     static ClockTicks lastUpdate;
     int defaultHoriz = gCenterHoriz ? 100 : 90;
@@ -4432,7 +4433,8 @@ void viewDrawScreen(bool worldOnly)
                 gViewSpritePredictLoc.z = interpolate(pView->at58, gViewSpritePredictLoc.z, gInterpolate);
             }
         }
-        if (!intermission && gView == gMe && (numplayers <= 1 || gPrediction) && gView->pXSprite->health != 0 && !gDemo.at1 && !VanillaMode())
+        if (!intermission && !demoPlayback && gView == gMe && (numplayers <= 1 || gPrediction)
+            && gView->pXSprite->health != 0 && !VanillaMode())
         {
             fix16_t q16look;
             cA = gViewAngle;
@@ -4909,7 +4911,8 @@ RORHACK:
                         cA = interpolateangfix16(pView->at30, cA, gInterpolate);
                     }
                 }
-                if (!intermission && gView == gMe && (numplayers <= 1 || gPrediction) && gView->pXSprite->health != 0)
+                if (!intermission && !demoPlayback && gView == gMe && (numplayers <= 1 || gPrediction)
+                    && gView->pXSprite->health != 0)
                     cA = gViewAngle;
                 nAng = fix16_to_int(cA);
             }
