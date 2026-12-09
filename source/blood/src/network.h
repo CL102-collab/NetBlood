@@ -136,7 +136,7 @@ void netGetInput(void);
 void netPlayerQuit(int nPlayer);
 void netUpdate(void);
 void netDeinitialize(void);
-void netBroadcastNewGame(void);
+void netBroadcastNewGame(int coopLives);
 
 // Authoritative protocol lifecycle; offline FIFO/demo behavior is unchanged.
 extern int gNetPacketCopies;
@@ -147,7 +147,7 @@ bool netIsClient();
 // Authoritative Bloodbath permissions; offline and other game modes allow both.
 bool netAllowHolsterWeapon();
 bool netAllowChaseView();
-int netCoopLifeLimit(); // Zero outside dedicated co-op sessions.
+int netCoopLifeLimit(); // Zero outside limited co-op sessions.
 int netCoopLivesRemaining(int player); // Includes the current life; -1 if unlimited.
 bool netCoopPlayerIsSpectator(int player);
 bool netCoopPlayerIsDowned(int player);

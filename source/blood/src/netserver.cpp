@@ -555,11 +555,13 @@ void netServerAdvanceMap()
 
 void netServerRestartLevel()
 {
-    if (!gDedicated || !netIsServer()) return;
+    if (!netIsServer()) return;
     netServerCancelIntermission();
     pendingAdvance = preserveInventory = false;
     gGameOptions.uGameFlags &= ~(kGameFlagContinuing | kGameFlagEnding | kGameFlagPlayOutro);
     netPrepareCurrentMapSettings();
+    // The listen host has already registered the current custom map.
+    if (!gDedicated) gPacketStartGame.userMap = 0;
     gStartNewGame = true;
 }
 

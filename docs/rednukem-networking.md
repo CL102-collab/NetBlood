@@ -52,9 +52,10 @@ From the main menu, choose **Multiplayer → Host a Game** to start a graphical
 host. Set the player limit, UDP port, game mode, episode and map, friendly fire,
 and weapon behavior. Editions with custom map support offer **User Map** under
 Episode. **More Rules** includes monster behavior, difficulty, item and inventory
-respawns, keys, auto aim, and score and time limits. Set a password if needed,
-then select **Start Game**. Use **End Game** to stop hosting and return to the
-title menu.
+respawns, keys, auto aim, and time limits. It also offers **Number of Lives**
+(default 3) in co-op and **Score Limit** in competitive modes. Set a password if
+needed, then select **Start Game**. Use **End Game** to stop hosting and return to
+the title menu.
 
 **Multiplayer → Join a Game** accepts a server address, port, and optional masked
 password. Protected connections, including Discord invitations and URI links,
@@ -91,7 +92,7 @@ controls these settings; clients cannot override them. Boolean arguments accept
 | `-respawninventory` | `on`/`off`; default `off`. |
 | `-losekeys` | `on`/`off`; default `on`; `-keepkeys` sets the inverse. |
 | `-holsterweapon`, `-chaseview` | `on`/`off`; default `off` for dedicated deathmatch. Co-op, teams, and graphical hosts permit both. |
-| `-lives` | 0–255; default 4. Positive limits apply to dedicated co-op; 0 permits unlimited respawning. |
+| `-lives` | 0–255 for co-op. The command-line default is 4. Set 0 for unlimited respawning. |
 | `-maprotation` | Comma-separated maps, for example `E1L1,E1L2,arena.map`. |
 | `-maplist` | A local text file containing one map per line; `#` and `;` start comments. |
 
@@ -107,7 +108,7 @@ for example `server_rule friendlyfire on` or `server_rule timelimit 20`.
 restarts the current map with starting equipment. `changelevel 1 2` selects
 episode 1, level 2; `map arena.map` loads a custom map.
 
-With a positive dedicated co-op life limit, lethal damage leaves a player
+With a positive co-op life limit, lethal damage leaves a player
 downed. A living teammate can approach and press **Use** to revive them with
 up to 50 health, preserving equipment and the current life. Revival requires
 close range and line of sight. A downed player can instead hold **Use for three
@@ -121,9 +122,8 @@ resets everyone's budget and returns downed or eliminated players to play.
 Reconnecting with the same address and name
 during a level retains the remaining lives and downed/eliminated state. Normal
 co-op progression carries health and equipment into the next level and clears
-the old level's keys; restarts reset equipment. Graphical hosts retain unlimited
-co-op respawning. Supported episode and RRRA cinematics are coordinated across
-players; a dedicated server never renders them.
+the old level's keys. Restarts reset equipment. Supported episode and RRRA
+cinematics are coordinated across players and rendered on graphical instances.
 
 ## Chat, voting, scoreboard, and lagometer
 

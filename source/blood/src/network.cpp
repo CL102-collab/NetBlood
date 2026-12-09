@@ -198,6 +198,7 @@ struct ClientSlot
 ClientSlot                   slots[kMaxPlayers];
 struct CoopReconnect { std::string identity; netcoop::LifeState lives; bool downed; };
 std::deque<CoopReconnect>     coopReconnects;
+int                          listenCoopLives = 0;
 uint64_t                     nextJoinOrder = 0;
 netscoreboard::State          scoreboard;
 netintermission::State        intermission;
@@ -1040,6 +1041,7 @@ netwire::ServerRules serverRules()
     rules.maxPlayers = gInitialNetPlayers;
     rules.autoAim = serverAutoAim();
     rules.mapVoteEnabled = netServerSettings().mapVoteEnabled;
+    rules.coopLives = netCoopLifeLimit();
     if (gDedicated)
     {
         auto const& settings = netServerSettings();
@@ -1047,8 +1049,6 @@ netwire::ServerRules serverRules()
         rules.scoreLimit = settings.scoreLimit;
         rules.rotationIndex = uint32_t(settings.rotationIndex);
         rules.rotationCount = uint32_t(settings.rotationCount);
-        if (gGameOptions.nGameType == kGameTypeCoop)
-            rules.coopLives = settings.coopLives;
         if (gGameOptions.nGameType == kGameTypeBloodBath)
         {
             rules.allowHolsterWeapon = settings.holsterWeapon;
@@ -2891,7 +2891,7 @@ bool netAllowChaseView()
 int netCoopLifeLimit()
 {
     if (!netIsLive() || gGameOptions.nGameType != kGameTypeCoop) return 0;
-    return netIsServer() ? (gDedicated ? netServerSettings().coopLives : 0) : int(clientServerRules.coopLives);
+    return netIsServer() ? (gDedicated ? netServerSettings().coopLives : listenCoopLives) : int(clientServerRules.coopLives);
 }
 int netCoopLivesRemaining(int p)
 {
@@ -3174,6 +3174,7 @@ void netDeinitialize(void)
     scoreboardDirty = true;
     restoreClientLevels();
     coopReconnects.clear();
+    listenCoopLives = 0;
     netMapClear();
     Bytes().swap(serverMapBytes);
     Bytes().swap(clientMapBytes);
@@ -3567,7 +3568,7 @@ void netOnLevelChanging()
     netServerCancelIntermission();
     intermission = {};
     coopReconnects.clear();
-    unsigned const lives = gDedicated && netServerSettings().gameType == kGameTypeCoop ? netServerSettings().coopLives : 0;
+    unsigned const lives = netCoopLifeLimit();
     for (auto& slot : slots)
     {
         slot.coopLives.reset(lives);
@@ -3968,7 +3969,7 @@ void netPrepareCurrentMapSettings()
     netServerApplySettings();
     configureStart(gGameOptions);
 }
-void netBroadcastNewGame(void)
+void netBroadcastNewGame(int coopLives)
 {
     if (!netIsServer())
         return;
@@ -3979,6 +3980,7 @@ void netBroadcastNewGame(void)
         LOG_F(ERROR, "NET invalid server map/rule settings");
         return;
     }
+    listenCoopLives = ClipRange(coopLives, 0, 255);
     gGameOptions.nGameType   = settings.gameType;
     gGameOptions.nEpisode    = settings.episodeId;
     gGameOptions.nLevel      = settings.levelId;

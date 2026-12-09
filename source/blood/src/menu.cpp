@@ -81,6 +81,7 @@ void ResetKeysClassic(CGameMenuItemChain *);
 void SetMessages(CGameMenuItemZBool *);
 void LoadGame(CGameMenuItemZEditBitmap *, CGameMenuEvent *);
 void SetupNetLevels(CGameMenuItemZCycle *);
+static void UpdateNetStartLives(CGameMenuItemZCycle *);
 void StartNetGame(CGameMenuItemChain *);
 void SetParentalLock(CGameMenuItemZBool *);
 void TenProcess(CGameMenuItem7EA1C *);
@@ -340,14 +341,15 @@ CGameMenuItemTitle itemNetStartUserMapTitle("USER MAP", 1, 160, 20, 2038);
 CGameMenuFileSelect menuMultiUserMap("", 3, 0, 0, 0, "./", "*.map", zUserMapName);
 
 CGameMenuItemMultiplayerTitle itemNetStartTitle("MULTIPLAYER", 1, 160, 20, 2038);
-CGameMenuItemZCycle itemNetStart1("GAME:", 3, 66, 60, 180, 0, 0, zNetGameTypes, 3, 0);
-CGameMenuItemZCycle itemNetStart2("EPISODE:", 3, 66, 70, 180, 0, SetupNetLevels, NULL, 0, 0);
-CGameMenuItemZCycle itemNetStart3("LEVEL:", 3, 66, 80, 180, 0, ClearUserMapNameOnLevelChange, NULL, 0, 0);
-CGameMenuItemZCycle itemNetStart4("DIFFICULTY:", 3, 66, 90, 180, 0, 0, zDiffStrings, 5, 0);
-CGameMenuItemZCycle itemNetStart5("MONSTERS:", 3, 66, 100, 180, 0, 0, zMonsterStrings, 3, 0);
-CGameMenuItemZCycle itemNetStart6("WEAPONS:", 3, 66, 110, 180, 0, 0, zWeaponStrings, 4, 0);
-CGameMenuItemZCycle itemNetStart7("ITEMS:", 3, 66, 120, 180, 0, 0, zItemStrings, 3, 0);
-CGameMenuItemZBool itemNetStart8("FRIENDLY FIRE:", 3, 66, 130, 180, true, 0, NULL, NULL);
+CGameMenuItemZCycle itemNetStart1("GAME:", 3, 66, 50, 180, 0, UpdateNetStartLives, zNetGameTypes, 3, 0);
+CGameMenuItemZCycle itemNetStart2("EPISODE:", 3, 66, 60, 180, 0, SetupNetLevels, NULL, 0, 0);
+CGameMenuItemZCycle itemNetStart3("LEVEL:", 3, 66, 70, 180, 0, ClearUserMapNameOnLevelChange, NULL, 0, 0);
+CGameMenuItemZCycle itemNetStart4("DIFFICULTY:", 3, 66, 80, 180, 0, 0, zDiffStrings, 5, 0);
+CGameMenuItemZCycle itemNetStart5("MONSTERS:", 3, 66, 90, 180, 0, 0, zMonsterStrings, 3, 0);
+CGameMenuItemZCycle itemNetStart6("WEAPONS:", 3, 66, 100, 180, 0, 0, zWeaponStrings, 4, 0);
+CGameMenuItemZCycle itemNetStart7("ITEMS:", 3, 66, 110, 180, 0, 0, zItemStrings, 3, 0);
+CGameMenuItemZBool itemNetStart8("FRIENDLY FIRE:", 3, 66, 120, 180, true, 0, NULL, NULL);
+static CGameMenuItemSlider itemNetStartLives("NUMBER OF LIVES:", 3, 66, 130, 180, 3, 0, 255, 1, NULL, -1, -1, kMenuSliderValue);
 CGameMenuItemZCycle itemNetStart9("PLAYER KEYS:", 3, 66, 140, 180, 0, 0, zPlayerKeysStrings, 3, 0);
 CGameMenuItemZBool itemNetStart10("V1.0x WEAPONS BALANCE:", 3, 66, 150, 180, false, 0, NULL, NULL);
 CGameMenuItemChain itemNetStart11("USER MAP", 3, 66, 160, 180, 0, &menuMultiUserMaps, 0, NULL, 0);
@@ -1188,6 +1190,7 @@ void SetupNetStartMenu(void)
     menuNetStart.Add(&itemNetStart6, false);
     menuNetStart.Add(&itemNetStart7, false);
     menuNetStart.Add(&itemNetStart8, false);
+    menuNetStart.Add(&itemNetStartLives, false);
     menuNetStart.Add(&itemNetStart9, false);
     menuNetStart.Add(&itemNetStart10, false);
     menuNetStart.Add(&itemNetStart11, false);
@@ -1816,6 +1819,7 @@ void UpdateNetworkMenus(void)
         &itemNetStart11, &itemNetStart12 };
     for (auto *item : serverSettings)
         item->bEnable = !client;
+    UpdateNetStartLives(&itemNetStart1);
     itemOptionsGameCycleAutoAim.bEnable = !client;
     itemOptionsGameCycleAutoAim.m_nFocus = client ? gProfile[myconnectindex].nAutoAim : gAutoAim;
     itemOptionsGameBoolWeaponsV10X.bEnable = itemOptionsGameBoolVanillaMode.bEnable = !netIsLive();
@@ -3218,6 +3222,11 @@ void SetupNetLevels(CGameMenuItemZCycle *pItem)
     SetupLevelMenuItem(pItem->m_nFocus);
 }
 
+static void UpdateNetStartLives(CGameMenuItemZCycle *pItem)
+{
+    itemNetStartLives.bEnable = !netIsClient() && pItem->m_nFocus + 1 == kGameTypeCoop;
+}
+
 void StartNetGame(CGameMenuItemChain *pItem)
 {
     UNREFERENCED_PARAMETER(pItem);
@@ -3244,7 +3253,7 @@ void StartNetGame(CGameMenuItemChain *pItem)
 
     gGameOptions.nGameType = gPacketStartGame.gameType;
     gGameOptions.uGameFlags = kGameFlagNone;
-    netBroadcastNewGame();
+    netBroadcastNewGame(itemNetStartLives.nValue);
     gStartNewGame = 1;
     gGameMenuMgr.Deactivate();
 }

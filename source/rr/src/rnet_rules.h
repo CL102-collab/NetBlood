@@ -10,6 +10,7 @@ struct HostSettings
 {
     int mode = 0, friendlyFire = 0, fragLimit = 0, timeLimit = 0, difficulty = 2;
     int autoAim = 1, weaponStay = 1, items = 0, monsters = -1, inventory = 0, keys = 0;
+    int lifeLimit = 3;
 };
 
 void setHostSettings(const HostSettings& host);

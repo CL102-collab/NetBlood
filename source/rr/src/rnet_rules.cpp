@@ -54,7 +54,7 @@ bool monstersSet = false;
 std::array<int, 16> originalOptions;
 
 bool validPlayer(int n) { return unsigned(n) < MAXPLAYERS && g_player[n].ps; }
-bool finiteLives() { return active() && coop() && settings.lifeLimit > 0 && (dedicated() || client() || playback()); }
+bool finiteLives() { return active() && coop() && settings.lifeLimit > 0; }
 bool usable(int n)
 {
     return validPlayer(n) && playing(n) && unsigned(g_player[n].ps->i) < MAXSPRITES
@@ -297,6 +297,7 @@ void setHostSettings(const HostSettings& host)
     settings.monsters = host.monsters < 0 ? (coop() ? 1 : 0) : clamp(host.monsters, 0, 2);
     settings.inventory = host.inventory != 0;
     settings.keys = host.keys != 0;
+    settings.lifeLimit = clamp(host.lifeLimit, 0, 255);
     mapIndex = maps.empty() ? 0 : maps.size() - 1;
 }
 

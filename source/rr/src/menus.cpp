@@ -1670,6 +1670,7 @@ static int32_t MenuHostPlayers = MAXPLAYERS;
 static char MenuHostPort[MAXPORTSTRINGLENGTH];
 static char MenuHostPassword[sizeof(g_netPassword)];
 static char MenuHostScoreLimit[6] = "0";
+static char MenuHostLifeLimit[4];
 static char MenuHostTimeLimit[6] = "0";
 static int32_t MenuHostEpisode;
 static int32_t MenuHostLevel;
@@ -1718,8 +1719,8 @@ static MenuString_t MEO_NETLISTEN_PORT = MAKE_MENUSTRING( MenuHostPort, &MF_Blue
 static MenuEntry_t ME_NETLISTEN_PORT = MAKE_MENUENTRY( "Port", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_PORT, String );
 static MenuRangeInt32_t MEO_NETLISTEN_DIFFICULTY = MAKE_MENURANGE( &MenuHostRules.difficulty, &MF_Bluefont, 0, 4, 0, 5, DisplayTypeInteger );
 static MenuEntry_t ME_NETLISTEN_DIFFICULTY = MAKE_MENUENTRY( "Difficulty", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_DIFFICULTY, RangeInt32 );
-static MenuString_t MEO_NETLISTEN_SCORE = MAKE_MENUSTRING( MenuHostScoreLimit, &MF_Bluefont, sizeof(MenuHostScoreLimit), INPUT_NUMERIC );
-static MenuEntry_t ME_NETLISTEN_SCORE = MAKE_MENUENTRY( "Score Limit", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_SCORE, String );
+static MenuString_t MEO_NETLISTEN_LIMIT = MAKE_MENUSTRING( MenuHostScoreLimit, &MF_Bluefont, sizeof(MenuHostScoreLimit), INPUT_NUMERIC );
+static MenuEntry_t ME_NETLISTEN_LIMIT = MAKE_MENUENTRY( "Score Limit", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_LIMIT, String );
 static MenuString_t MEO_NETLISTEN_TIME = MAKE_MENUSTRING( MenuHostTimeLimit, &MF_Bluefont, sizeof(MenuHostTimeLimit), INPUT_NUMERIC );
 static MenuEntry_t ME_NETLISTEN_TIME = MAKE_MENUENTRY( "Time Limit (min)", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_TIME, String );
 MAKE_MENU_TOP_ENTRYLINK( MenuHostMapLabel, MEF_BigOptionsRt, NETLISTEN_USERMAP, MENU_NETLISTENMAP );
@@ -1749,7 +1750,7 @@ static MenuEntry_t *MEL_NETLISTENRULES[] = {
     &ME_NETLISTEN_INVENTORY,
     &ME_NETLISTEN_KEYS,
     &ME_NETLISTEN_AUTOAIM,
-    &ME_NETLISTEN_SCORE,
+    &ME_NETLISTEN_LIMIT,
     &ME_NETLISTEN_TIME,
 };
 
@@ -2310,6 +2311,7 @@ void Menu_Init(void)
     if (MenuHostEpisode != MAXVOLUMES)
         MenuHostLevel = MEOS_NetListenLevels[MenuHostEpisode].optionValues[0];
     Bsnprintf(MenuHostPort, sizeof(MenuHostPort), "%u", unsigned(g_netPort));
+    Bsnprintf(MenuHostLifeLimit, sizeof(MenuHostLifeLimit), "%d", MenuHostRules.lifeLimit);
     NetEpisode = MEOSV_NetEpisodes[0];
     MMF_Top_Episode.pos.y = (58 + (3-k)*6)<<16;
     if (g_skillCnt == 0)
@@ -2855,9 +2857,14 @@ static void Menu_Pre(MenuID_t cm)
     }
 
     case MENU_NETLISTENRULES:
-        MenuEntry_DisableOnCondition(&ME_NETLISTEN_SCORE, MenuHostRules.mode == 0);
-        MenuEntry_DisableOnCondition(&ME_NETLISTEN_KEYS, MenuHostRules.mode != 0);
+    {
+        bool const coop = MenuHostRules.mode == 0;
+        ME_NETLISTEN_LIMIT.name = coop ? "Number of Lives" : "Score Limit";
+        MEO_NETLISTEN_LIMIT.variable = coop ? MenuHostLifeLimit : MenuHostScoreLimit;
+        MEO_NETLISTEN_LIMIT.bufsize = coop ? sizeof(MenuHostLifeLimit) : sizeof(MenuHostScoreLimit);
+        MenuEntry_DisableOnCondition(&ME_NETLISTEN_KEYS, !coop);
         break;
+    }
 
     case MENU_NETOPTIONS:
         if (MEOSV_NetEpisodes[MEO_NETOPTIONS_EPISODE.currentOption] == MAXVOLUMES)
@@ -4460,21 +4467,25 @@ static int Menu_HostNumber(const char *text, int maxValue)
 
 static void Menu_StartListenGame()
 {
+    auto rules = MenuHostRules;
+    bool const coop = rules.mode == 0;
     int const port = Menu_HostNumber(MenuHostPort, 65535);
-    MenuHostRules.fragLimit = Menu_HostNumber(MenuHostScoreLimit, 65535);
-    MenuHostRules.timeLimit = Menu_HostNumber(MenuHostTimeLimit, 10080);
+    int const limit = coop ? Menu_HostNumber(MenuHostLifeLimit, 255) : Menu_HostNumber(MenuHostScoreLimit, 65535);
+    rules.timeLimit = Menu_HostNumber(MenuHostTimeLimit, 10080);
 
     if (port < 1)
         MenuHostError = "Port must be 1 to 65535.";
-    else if (MenuHostRules.fragLimit < 0)
-        MenuHostError = "Score limit must be 0 to 65535.";
-    else if (MenuHostRules.timeLimit < 0)
+    else if (limit < 0)
+        MenuHostError = coop ? "Number of lives must be 0 to 255." : "Score limit must be 0 to 65535.";
+    else if (rules.timeLimit < 0)
         MenuHostError = "Time limit must be 0 to 10080.";
     else
     {
+        rules.fragLimit = coop ? 0 : limit;
+        rules.lifeLimit = coop ? limit : 0;
         std::string const map = MenuHostEpisode == MAXVOLUMES ? MenuHostMap
             : "E" + std::to_string(MenuHostEpisode + 1) + "L" + std::to_string(MenuHostLevel + 1);
-        if (rnet::startListen(map, MenuHostPlayers, port, MenuHostPassword, MenuHostRules, MenuHostError))
+        if (rnet::startListen(map, MenuHostPlayers, port, MenuHostPassword, rules, MenuHostError))
             return;
     }
     I_ClearAllInput();
