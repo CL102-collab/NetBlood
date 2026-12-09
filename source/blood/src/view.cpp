@@ -1658,9 +1658,11 @@ void viewDrawAimedPlayerName(void)
         if (!IsPlayerSprite(pSprite))
             return;
         int const nPlayer = playerSlotFromSpriteType(pSprite->type);
-        char *szName = gProfile[nPlayer].name;
-        int nPalette = (gPlayer[nPlayer].teamId&3)+11;
-        viewDrawText(4, szName, 160, 125, -128, nPalette, 1, 1);
+        PLAYER *pPlayer = &gPlayer[nPlayer];
+        if (powerupCheck(pPlayer, kPwUpShadowCloak) > 0)
+            return;
+        int const nPalette = (pPlayer->teamId&3)+11;
+        viewDrawText(4, gProfile[nPlayer].name, 160, 125, -128, nPalette, 1, 1);
     }
 }
 
