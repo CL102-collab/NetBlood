@@ -37,8 +37,11 @@ Custom endpoints default to port 3478. Use `off` to disable discovery on the
 command line; `-stunserver=` also supplies an empty value.
 
 Changes take effect the next time the game starts hosting. `-stunserver`
-takes precedence over saved and autoexec settings when hosting starts. Clients
-connecting to an ordinary dedicated server do not contact public STUN themselves.
+takes precedence over the configured value. For a dedicated launch, place
+`net_stun_server` in the [pre-network cvar file](networking.md#settings-read-from-configuration-scripts)
+to set initial discovery from a script. The dedicated `autoexec.cfg` runs
+after the socket opens. Clients connecting to an ordinary dedicated server
+do not contact public STUN themselves.
 
 Run `net_stun_status` to see the discovery state and the mapped endpoint.
 The server also prints a `netblood://IP:port` link when discovery succeeds.

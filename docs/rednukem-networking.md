@@ -41,12 +41,10 @@ The same executable provides both a graphical host and a dedicated server:
 ./rednukem -client 192.168.1.10 -password example-password
 ```
 
-On Windows, use `rednukem.exe`. Select your installed game and addon with the
-usual Rednukem resource options, such as `-j`, `-g`, `-game_dir`, `-x`, and `-h`.
-`-v1 -l1` selects episode 1, level 1; `-map arena.map` selects a custom map.
-`-connect` is an alias for `-client`; an address can include its port.
-The default UDP port is **23513**, and server capacity is **1–16** players,
-defaulting to 16. `-dedicated` enables hosting without requiring `-server`.
+On Windows, use `rednukem.exe`. Use `-client HOST[:PORT]` or `-connect HOST[:PORT]`
+to join from the command line. A port in the address takes precedence over
+`-port`. See [Dedicated server startup settings](#dedicated-server-startup-settings)
+for the server, map, and game-data options.
 
 From the main menu, choose **Multiplayer → Host a Game** to start a graphical
 host. Set the player limit, UDP port, game mode, episode and map, friendly fire,
@@ -82,40 +80,119 @@ a complete snapshot before entering play. The server continues while they load.
 Forward the server's UDP port when required by your network. STUN discovers a
 public endpoint; it does not relay traffic or bypass restrictive NAT/CGNAT.
 
-## Match rules and map rotation
+## Dedicated server startup settings
 
-Game types are `coop`, `deathmatch` (also `dukematch`), and `teams`. The server
-controls the match rules. Command-line hosts can set Auto Aim and override
-permission with `-server` or `-dedicated`. Boolean arguments accept
-`on`/`off`, `yes`/`no`, or `1`/`0`.
+### Hosting and network
 
-| Argument | Values and default |
+| Argument | Values and defaults |
 | --- | --- |
-| `-gametype` | `coop` (default), `deathmatch`, `teams`. |
-| `-friendlyfire` | `on`/`off`; default `off`. Applies to co-op and teammates. |
-| `-scorelimit`, `-fraglimit` | 0–65535; default 0, meaning no score limit. |
-| `-timelimit` | 0–10080 minutes; default 0, meaning no time limit. |
-| `-difficulty` | 0–4; default 2. |
-| `-autoaim` | Server mode. `off` (default), `on`, or `hitscan` (Hitscan Only). |
-| `-autoaimoverride` | `on` or `off` (default). Allows clients to change their own auto aim. |
-| `-weaponsstay` | `norespawn`, `permanent` (default), `respawn`, `markers`. |
-| `-itemsstay` | `norespawn` (default), `respawn`, `markers`. |
-| `-monsters` | `none`, `spawn`, `respawn`; defaults to `spawn` in co-op and `none` otherwise. |
-| `-respawninventory` | `on`/`off`; default `off`. |
-| `-losekeys` | `on`/`off`; default `on`; `-keepkeys` sets the inverse. |
-| `-holsterweapon`, `-chaseview` | `on`/`off`; default `off` for dedicated deathmatch. Co-op, teams, and graphical hosts permit both. |
-| `-lives` | 0–255 for co-op. The command-line default is 4. Set 0 for unlimited respawning. |
-| `-maprotation` | Comma-separated maps, for example `E1L1,E1L2,arena.map`. |
-| `-maplist` | A local text file containing one map per line; `#` and `;` start comments. |
+| `-dedicated` | Start a headless server with up to 16 players by default. |
+| `-server [PLAYERS]` | Set a capacity of 1–16 alongside `-dedicated`. Used alone, starts a graphical host that occupies one slot. The default capacity is 16. |
+| `-port PORT` | UDP port 1–65535. Default `23513`. |
+| `-password TEXT` | Require a join password of up to 128 bytes. Quote passwords containing spaces. Omit the option or pass `""` to allow open joins. |
+| `-stunserver VALUE` | Choose automatic STUN discovery, a custom server, or `off`. Uses the values and defaults of `net_stunserver` below. |
+| `-discord-server-address URI` | Override the public `rednukem://` join link for this server. See `discord_server_address` below. |
+| `-noinstancechecking` | On Windows, skip the startup prompt when another game process is running. |
 
-Map lists support up to 256 entries; list files are limited to 128 KiB. A
-rotation wraps after its last entry. Without a rotation, co-op advances through
-the episode and competitive modes reload the current map. Reaching a score or
-time limit opens a **15-second intermission** with the final scoreboard and a
-countdown. Gameplay stops during the intermission while networking continues.
+### Match rules and map rotation
+
+These settings also apply to graphical hosts started with `-server`. Boolean
+arguments accept `on`/`off`, `yes`/`no`, or `1`/`0`, regardless of case for words.
+
+| Argument | Values and defaults |
+| --- | --- |
+| `-gametype MODE` | `coop` (default), `deathmatch` (alias `dukematch`), or `teams`. |
+| `-friendlyfire on\|off` | Permit players to damage teammates in co-op and teams. Default `off`. |
+| `-scorelimit N`, `-fraglimit N` | 0–65535 for deathmatch and teams. Default `0` means unlimited. |
+| `-timelimit MINUTES` | 0–10080 minutes. Default `0` means unlimited. |
+| `-difficulty N`, `-s N`, `-sN` | Difficulty 0–4. Default `2`. |
+| `-autoaim MODE` | `off` (default), `on`, or `hitscan` (Hitscan Only). |
+| `-autoaimoverride on\|off` | Allow clients to change their own auto aim. Default `off`. |
+| `-weaponsstay MODE` | `norespawn`, `permanent` (default), `respawn`, or `markers`. |
+| `-weaponstay on\|off` | Older form for `-weaponsstay permanent` (`on`) or `norespawn` (`off`). |
+| `-itemsstay MODE` | `norespawn` (default), `respawn`, or `markers`. Both respawn modes also restore inventory pickups. |
+| `-respawnitems on\|off`, `-itemrespawn on\|off` | Older forms for `-itemsstay respawn` (`on`) or `norespawn` (`off`). |
+| `-monsters MODE` | `none`, `spawn`, or `respawn`. Defaults to `spawn` in co-op and `none` in deathmatch and teams. |
+| `-respawnmonsters on\|off`, `-monsterrespawn on\|off` | Older forms for `-monsters respawn` (`on`) or `spawn` (`off`). |
+| `-nodudes` | Disable monsters, equivalent to `-monsters none`. |
+| `-respawninventory on\|off` | Enable inventory pickup respawns independently of item respawns. Default `off`. |
+| `-losekeys on\|off`, `-keepkeys on\|off` | Co-op key policy on death. By default keys are lost. Use `-losekeys off` or `-keepkeys on` to retain them. |
+| `-holsterweapon on\|off`, `-chaseview on\|off` | Allow weapon holstering or chase view in dedicated deathmatch. Both default to `off` there. Co-op, teams, and graphical hosts allow both. |
+| `-lives N` | Lives per player per level in co-op. Range 0–255, default `4`. Set `0` for unlimited respawns. |
+
+`permanent` keeps weapon pickups available. `respawn` restores collected
+pickups after a delay, and `markers` shows their locations during that delay.
+Monster `spawn` enables the map's enemies. Monster `respawn` also brings killed
+enemies back. Use these named rules for a network match because the server
+applies them over the legacy `-cN`, `-m`, and `-tN` options.
+
+#### Starting map and rotation
+
+| Argument | Values and defaults |
+| --- | --- |
+| `-vN`, `-lN` | Select a one-based episode (1–7) and level (1–64). Default `-v1 -l1`. Use an episode and level available in the loaded game. |
+| `-map FILE`, bare `.map` filename | Start on an explicit map in a registered edition. With `-map`, the `.map` suffix is optional. |
+| `-maprotation LIST` | Comma-separated map filenames or episode aliases such as `E1L1,E1L2,arena.map`. Omit padding around commas. |
+| `-maplist FILE` | Read a local rotation file of up to 128 KiB. Use one map per line. Blank lines and comments starting with `#` or `;` are ignored, including comments after a map. Relative paths start from the launch directory. |
+
+A valid explicit map takes precedence. Otherwise, the server uses the first
+rotation entry if configured, or the selected episode and level. The last
+`-maprotation` or `-maplist` supplied sets the rotation. A rotation holds up to
+256 entries, each at most 240 bytes and free of `..`. It wraps after the last
+entry. If the starting map is in the rotation, the next map follows it. A
+starting map outside the rotation is followed by the first entry. Without a
+rotation, co-op advances to the next available episode map and competitive
+modes reload the current map.
+
+### Game data and configuration
+
+| Argument | Purpose |
+| --- | --- |
+| `-gamegrp FILE` | Select the main game archive, such as `DUKE3D.GRP` or `REDNECK.GRP`. The engine normally detects installed game archives. |
+| `-j DIR` | Add a game-data search directory. Repeat the flag for multiple directories. |
+| `-game_dir DIR` | Select a mod directory and add it to the search path. A relative mod directory also loads its archives. |
+| `-g FILE`, `-grp FILE` | Add a GRP, ZIP, PK3, or PK4 archive. Repeat to set the load order. A bare archive filename also adds it. |
+| `-addon N` | Select a detected Duke add-on. `1` is Duke It Out in D.C., `2` is Duke: Nuclear Winter, and `3` is Duke Caribbean: Life's a Beach. `0` leaves selection to normal game-data detection. |
+| `-x FILE`, `-mx FILE` | Select the main CON script or add a CON module, respectively. A bare `.con` filename selects the main script. |
+| `-h FILE`, `-mh FILE` | Select the main DEF file or add a DEF module, respectively. A bare `.def` filename selects the main file. |
+| `-rts FILE` | Select a Remote Ridicule sound bank for taunts. A bare `.rts` filename also works. |
+| `-clipmap FILE` | Add a sprite clipping map in builds that support clip shapes. |
+| `-noautoload` | Skip the `autoload` directories. Rednukem loads explicit archives and archives in a relative mod directory separately. |
+| `-usecwd` | Use the launch directory for game data and configuration. |
+| `-cfg FILE` | Select an alternate configuration file. Default `rednukem.cfg`. |
+| `-cachesize KIB` | Request an art cache in KiB. Default 196608 KiB (192 MiB) on standard builds, or 8192 KiB (8 MiB) on GEKKO. A loaded DEF can override the request, and the engine can reduce it to fit detected memory. |
+
+The short options `-g`, `-h`, `-j`, and `-x` also accept the value joined
+directly to the flag.
+
+### Network console settings
+
+For startup console settings, use `settings.cfg` or the matching
+`<name>_settings.cfg` when using `-cfg <name>.cfg`. Rednukem runs that script
+and then `autoexec.cfg` before the server starts. Enter each setting as a
+console command, such as `net_snapshotrate 30`. An explicit `-stunserver` or
+`-discord-server-address` takes precedence over the corresponding value in
+either script. A `password` command in a startup script can replace the launch
+password.
+
+| Console setting | Values and defaults |
+| --- | --- |
+| `net_stunserver VALUE` | `auto` (default) uses Google's public STUN servers on UDP 19302. Choose `off` or a custom `HOST[:PORT]`. Custom ports range from 1 to 65535 and default to 3478. Put IPv6 literals in brackets. |
+| `discord_server_address URI` | Advertise an explicit public `rednukem://` link of up to 128 bytes after normalization. An omitted port uses `23513`. Default `""` advertises the STUN-discovered link when available. |
+| `net_packetcopies COUNT` | Total UDP datagrams per transmission, including the original. Range 1–8, default `1`. |
+| `net_snapshotrate RATE` | Server snapshots per second. Range 1–30, default `20`. Simulation runs at 30 Hz. |
+| `sv_autoteambalance 0\|1` | Keep team sizes within one player in teams mode. Default `1` enables balancing. |
+
+### Managing a running server
+
+Reaching a score or time limit opens a **15-second intermission** with the
+final scoreboard and a countdown. Gameplay stops during the intermission
+while networking continues.
 
 Use `server_rule NAME VALUE` in the server console to change an exposed rule,
 for example `server_rule friendlyfire on` or `server_rule autoaimoverride on`.
+Use `password TEXT` to change the password for future joins or `password ""`
+to open the server.
 `maplist` displays the rotation, `nextmap` advances it, and `restartmap`
 restarts the current map with starting equipment. `changelevel 1 2` selects
 episode 1, level 2; `map arena.map` loads a custom map.
@@ -152,9 +229,9 @@ players must approve. Late joiners cannot vote in an existing ballot, and
 departures do not lower its threshold. Accepted vote calls have a two-minute
 per-player cooldown. Votes cannot interrupt the match intermission.
 
-`sv_autoteambalance 1` enables automatic balancing in team games so team sizes
-differ by at most one; it is enabled by default. A passed shuffle vote assigns
-balanced random teams and restarts the current map.
+Team balancing is controlled by `sv_autoteambalance` in the
+[network console settings](#network-console-settings). A passed shuffle vote
+assigns balanced random teams and restarts the current map.
 
 Press **F11** to open the scoreboard and press it again to close it. The
 **Show DukeMatch Scores** control can be remapped. The `scores` console command
@@ -201,10 +278,9 @@ a player joins or starts a packet recording.
 
 ## STUN, Discord, and connection links
 
-`net_stunserver` defaults to `auto`. Use `net_stunserver off` to disable public
-endpoint discovery, or set a STUN `host[:port]`. The command-line equivalent is
-`-stunserver VALUE`. `net_stunstatus` displays discovery status and the available
-`rednukem://` join link.
+`net_stunstatus` (alias `net_stun_status`) displays discovery status and the
+available `rednukem://` join link. Set discovery with `-stunserver` or
+[`net_stunserver`](#network-console-settings).
 
 On a client, the scoreboard footer shows the server IP address and UDP port used
 for that connection. Listen hosts see their STUN-discovered address when
@@ -221,10 +297,14 @@ Presence publishes the map, mode, session time, and party size, and supports
 joining and inviting through Discord.
 It registers a per-user Discord launcher; `discord_register` retries that
 registration. Duke Nukem 3D invitations can start the game from a shared
-Rednukem installation with multiple games. Dedicated servers skip Discord.
-Use `discord_server_address rednukem://public-host:23513` (or
-`-discord-server-address URI`) to configure an explicit advertised address.
-`discord_enabled 0` disables the integration.
+Rednukem installation with multiple games. Discord Rich Presence runs on
+graphical instances. Use `discord_enabled 0` or `-discord-disabled` to disable
+it.
+
+Both graphical and dedicated hosts can use
+`discord_server_address rednukem://public-host:23513` (or
+`-discord-server-address URI`) to advertise an explicit join link. Use
+`discord_server_address ""` to return to the STUN-discovered link.
 
 On Windows and Linux, Rednukem automatically registers `rednukem://` links for
 your OS user on startup if there is no configured handler. Linux requires
@@ -273,15 +353,14 @@ play and legacy demos but cannot host or join this multiplayer protocol.
 
 Use the graphical game's console or dedicated-server standard input. On
 Windows, the dedicated server accepts commands from a terminal or a
-standard-input pipe.
+standard-input pipe. Set packet copies and snapshot rate with the
+[network console settings](#network-console-settings).
 
 | Command or setting | Purpose |
 | --- | --- |
 | `net_status` | Session role, map generation, server tick, players, rules, life states, and snapshot diagnostics. |
 | `net_disconnect` | Leave the session or packet-demo playback. |
 | `net_audiostatus` | Logical sound instances, loops, and received/playback counts. |
-| `net_packetcopies 1` | Total UDP datagrams per transmission, including the original. Range 1–8. |
-| `net_snapshotrate 20` | Server snapshots per second; range 1–30, default 20. Simulation remains at 30 Hz. |
 | `quit` | Exit the game or dedicated server. |
 
 The wire format encodes numeric fields explicitly in little-endian order.

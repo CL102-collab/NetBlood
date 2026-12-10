@@ -198,6 +198,9 @@ the dedicated clients use Vulkan.
 
 ## Dedicated startup rules
 
+See the [Blood dedicated server startup settings](../../docs/networking.md#dedicated-server-startup-settings)
+for the complete option reference.
+
 Dedicated and graphical servers are open by default. Add
 `-password "open sesame"` to require an exact, case-sensitive password. Omit
 the parameter or pass `-password ""` to leave the server open. Clients can
@@ -271,45 +274,7 @@ For cooperative episode play:
   -weaponsstay markers -itemsstay respawn -monsters respawn
 ```
 
-Episode numbers start at 1 and must name a cooperative episode in the selected
-INI. Normal and secret exits follow that episode's definitions; finishing the
-episode starts it again. `-map`, `-maplist`, and `-episode` are mutually
-exclusive.
-
-| Parameter | Values and defaults |
-| --- | --- |
-| `-port` | UDP port 1–65535; default 23513 |
-| `-gametype` | `coop` (default), `bloodbath`, `teams` |
-| `-maxplayers` | 1–16; default 8; `-server N` remains an alias for the cap |
-| `-timelimit` | Integer minutes 0–10080; 0 (default) means unlimited |
-| `-scorelimit` | 0–2147483647; 0 (default) means unlimited; Bloodbath or teams only |
-| `-autoaim` | Server autoaim mode, `off` (default), `on`, or `hitscan` (Hitscan Only) |
-| `-autoaimoverride` | `on` or `off` (default), allows clients to change their own autoaim |
-| `-weaponsstay` | `norespawn`, `permanent` (default), `respawn`, `markers` |
-| `-itemsstay` | `norespawn` (default), `respawn`, `markers` |
-| `-monsters` | `none`, `spawn`, `respawn`; default `spawn` in co-op, `none` in Bloodbath or teams |
-| `-nodudes` | No value; disables monsters, equivalent to `-monsters none` on dedicated servers |
-| `-friendlyfire` | `on` or `off` (default); teammate damage in co-op and teams |
-| `-holsterweapon` | `on` or `off` (default); permission to holster in Bloodbath |
-| `-chaseview` | `on` or `off` (default); permission to use chase view in Bloodbath |
-| `-mapvote` | `on` (default) or `off`; enables player map, restart and team-shuffle votes |
-| `-maplist` | A `.txt` filename, up to 256 maps and 128 KiB |
-| `-episode` | Cooperative episode, numbered from 1 |
-| `-difficulty` | Cooperative difficulty 0–4; default 2; `-s` remains supported |
-| `-losekeys` | `on` (default) or `off`; cooperative play only |
-| `-lives` | Total lives per player per level, 1–255; default 4; `0` enables legacy unlimited respawn; dedicated co-op only |
-
-Weapon, item and monster modes apply to co-op, Bloodbath and teams. For weapons
-and items, `norespawn` removes pickups after collection, `respawn` restores
-them after a delay, and `markers` adds pickup location markers during that
-delay. `permanent` keeps weapons available after collection. Monster `spawn`
-enables normal map monsters; `respawn` also brings killed monsters back after
-a delay, and `none` disables them. Map-specific respawn flags can force or
-suppress normal respawn behavior. Ammo uses the weapon mode for respawn and
-the item mode for marker visibility. Repeated options use the last value;
-this also applies when mixing `-nodudes` with `-monsters`.
-
-`net_status` reports these effective modes as integers:
+`net_status` reports the effective pickup and monster modes as integers:
 
 | Field | Mode values |
 | --- | --- |
