@@ -376,9 +376,19 @@ void scoreboard(const std::string& endpoint, uint32_t portColor)
     int width = 316 * scale, height = (32 + int(order.size()) * 10 + (endpoint.empty() ? 0 : 4)) * scale;
     int x = (xdim - width) / 2, y = (ydim - height) / 2;
     rect(x, y, width, height, 0x121820);
-    text(x + 8*scale, y + 3*scale, scale, rules::intermission() ? "FINAL SCORES" : "SCOREBOARD", 0xffcc44);
-    if (rules::intermission())
+    bool const intermission = rules::intermission();
+    text(x + 8*scale, y + 3*scale, scale, intermission ? "FINAL SCORES" : "SCOREBOARD", 0xffcc44);
+    if (int const limit = rules::scoreLimit())
+        text(x + 104*scale, y + 3*scale, scale, "SCORE LIMIT " + std::to_string(limit));
+    int const seconds = rules::matchSecondsRemaining();
+    if (intermission)
         text(x + 192*scale, y + 3*scale, scale, "NEXT MAP IN " + std::to_string(rules::remainingSeconds()));
+    else if (seconds >= 0)
+    {
+        char timer[32];
+        std::snprintf(timer, sizeof(timer), "TIME LEFT %d:%02d", seconds / 60, seconds % 60);
+        text(x + 192*scale, y + 3*scale, scale, timer, 0xffcc44);
+    }
     int rowY = y + 14*scale;
     text(x+8*scale,rowY,scale,"LOC"); text(x+24*scale,rowY,scale,"PING");
     text(x+48*scale,rowY,scale,"TIME"); text(x+80*scale,rowY,scale,"NAME");

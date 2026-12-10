@@ -41,7 +41,7 @@ std::array<std::string, MAXPLAYERS> identities;
 std::map<std::string, Life> departed;
 std::vector<std::string> maps;
 size_t mapIndex = 0;
-uint32_t startedAt = 0, finishAt = 0, lastStateTick = 0;
+uint32_t startedAt = 0, startedAtMap = 0, finishAt = 0, lastStateTick = 0;
 bool ending = false, restartAfter = false, watching = false, pendingCinema = false;
 bool cinemaRunning = false, levelExit = false;
 bool introPending = false;
@@ -63,6 +63,7 @@ bool usable(int n)
 void put16(std::vector<uint8_t>& out, unsigned n) { out.push_back(n); out.push_back(n >> 8); }
 void put32(std::vector<uint8_t>& out, uint32_t n) { for (int i=0;i<4;++i) out.push_back(n >> (i*8)); }
 uint32_t get32(const uint8_t* p) { return uint32_t(p[0]) | uint32_t(p[1])<<8 | uint32_t(p[2])<<16 | uint32_t(p[3])<<24; }
+uint32_t timeLimitTicks() { return uint32_t(settings.timeLimit) * 60u * TickRate; }
 void announce(const char* text)
 {
     initprintf("NET rules: %s\n", text);
@@ -80,7 +81,15 @@ std::vector<uint8_t> encodeState()
     out.push_back(settings.keys); out.push_back(canHolster()); out.push_back(canChase());
     out.push_back(finiteLives() ? settings.lifeLimit : 0);
     out.push_back(ending); out.push_back(watching);
-    put32(out, ending && finishAt > rnet::tick() ? finishAt-rnet::tick() : 0);
+    uint32_t const now = rnet::tick();
+    uint32_t clock = 0;
+    if (ending)
+        clock = finishAt > now ? finishAt - now : 0;
+    else if (settings.timeLimit && (server() || startedAtMap == mapSerial()))
+        // The intermission field was unused during play. Zero still means an
+        // older peer or recording supplied no round start tick.
+        clock = startedAt + 1;
+    put32(out, clock);
     for (int i=0;i<MAXPLAYERS;++i)
     {
         out.push_back(life[i].remaining); out.push_back(life[i].state);
@@ -273,6 +282,17 @@ bool teams() { return settings.mode == 2; }
 bool intermission() { return active() && ending; }
 bool frozen() { return active() && (ending || watching); }
 unsigned remainingSeconds() { return ending && finishAt>rnet::tick() ? (finishAt-rnet::tick()+TickRate-1)/TickRate : 0; }
+int matchSecondsRemaining()
+{
+    if (!settings.timeLimit || intermission()) return -1;
+
+    // Older servers and demos carry the level's simulation clock in snapshots.
+    uint32_t const elapsed = server() || startedAtMap == mapSerial() ? rnet::tick() - startedAt
+        : uint32_t(std::max(0, int32_t(lockclock))) / TICSPERFRAME;
+    uint32_t const limit = timeLimitTicks();
+    return elapsed < limit ? int((limit - elapsed + TickRate - 1) / TickRate) : 0;
+}
+int scoreLimit() { return coop() ? 0 : settings.fragLimit; }
 int lives(int n) { return finiteLives() && validPlayer(n) ? life[n].remaining : -1; }
 int32_t score(int n) { return validPlayer(n) ? scores[n].total : 0; }
 std::vector<uint8_t> demoState() { return encodeState(); }
@@ -386,6 +406,7 @@ void shutdown()
         ud.marker=originalOptions[14]; ud.m_marker=originalOptions[15];
     }
     flagsSaved=false; ending=watching=pendingCinema=levelExit=introPending=false; departed.clear();
+    startedAtMap = 0;
     scores.fill(Score());
     for (auto& saved:carried) saved.pending=false;
 }
@@ -576,7 +597,7 @@ void tick()
         if (any && allOut) { beginIntermission(true); return; }
         if (changed || rnet::tick()-lastStateTick>=TickRate/3) state();
     }
-    if (settings.timeLimit && rnet::tick()-startedAt>=uint32_t(settings.timeLimit)*60u*TickRate) { beginIntermission(); return; }
+    if (settings.timeLimit && rnet::tick()-startedAt>=timeLimitTicks()) { beginIntermission(); return; }
     if (!coop() && settings.fragLimit)
     {
         int64_t teamScores[2]={0,0};
@@ -642,7 +663,17 @@ bool message(int player,uint8_t type,const uint8_t* data,size_t size)
         settings.fragLimit=data[6]|unsigned(data[7])<<8; settings.timeLimit=data[8]|unsigned(data[9])<<8;
         settings.difficulty=data[10]; settings.autoAim=data[11]; settings.weaponStay=data[12]; settings.items=data[13];
         settings.monsters=data[14]; settings.inventory=data[15]; settings.keys=data[16]; settings.holster=data[17]; settings.chase=data[18];
-        settings.lifeLimit=data[19]; ending=data[20]!=0; watching=data[21]!=0; finishAt=rnet::tick()+get32(data+22);
+        settings.lifeLimit=data[19]; ending=data[20]!=0; watching=data[21]!=0;
+        uint32_t const clock = get32(data+22);
+        if (ending)
+            finishAt = rnet::tick() + clock;
+        else if (clock)
+        {
+            startedAt = clock - 1;
+            startedAtMap = mapSerial();
+        }
+        else
+            startedAtMap = 0;
         for (int i=0;i<MAXPLAYERS;++i)
         {
             const uint8_t* p=data+26+3*i;
