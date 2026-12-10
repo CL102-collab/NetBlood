@@ -42,7 +42,9 @@ This means a player can receive a valid delayed hit after moving behind cover.
 ## Hosting and joining
 
 The same executable supports a graphical listen server and a dedicated server.
-Use the Multiplayer menu to host or join, or launch from a terminal:
+Use the Multiplayer menu to host or join, or launch from a terminal. See the
+[dedicated server startup settings](#dedicated-server-startup-settings) for all
+server options, defaults, and allowed combinations.
 
 ```sh
 # Dedicated co-op server, up to 16 players, default map E1M1.
@@ -103,10 +105,11 @@ or leave while the countdown runs. A player joining during the pause sees the
 same results and the time remaining.
 
 At the deadline, the server advances once to the next map in its rotation,
-wrapping after the last entry. Without a rotation, Bloodbath and team games
-reload the current map; co-op retains its episode progression. The next match
-starts with a fresh scoreboard. Active player votes are canceled, and new votes
-cannot interrupt the pause. The operator can still change maps explicitly.
+wrapping after the last entry. With `-episode`, co-op time limits follow the
+episode's normal exit. In other games without a rotation, the limit reloads
+the current map. The next match starts with a fresh scoreboard. Active player
+votes are canceled, and new votes cannot interrupt the pause. The operator
+can still change maps explicitly.
 Vote- and operator-triggered map changes outside this pause remain immediate;
 the pause applies to automatic score/time limit endings. Packet demos preserve
 the final results and the countdown; legacy input demos remain unchanged.
@@ -372,6 +375,122 @@ definitions differ, the error advises checking extra overrides and load order.
 File diagnostics require updated clients and servers. Earlier authoritative
 clients retain their original fingerprint check and receive a shorter error.
 MD5 identifies file contents here; it is not a signature or an authenticity check.
+
+## Dedicated server startup settings
+
+Run `./nblood -dedicated` (`nblood.exe -dedicated` on Windows) to start an open
+eight-player co-op server on UDP port 23513. With the stock `BLOOD.INI`, the
+initial map is E1M1. Dedicated mode skips the setup window, intro, and demo
+loop. It runs without a window or audio device.
+
+Use `-option value` or `-option=value`. Use the equals form for values that
+start with `/` or `-`, for example `-j=/srv/blood/assets`. Quote values with
+spaces. Game types, mode names, and `on`/`off` ignore letter case. Use decimal
+integers for numeric server rules. A repeated rule takes its last value.
+
+### Server mode and connection
+
+| Option | Values and defaults |
+| --- | --- |
+| `-dedicated` | Starts a headless server. Required for the dedicated match-rule flags below. |
+| `-maxplayers N`, `-server N` | Player capacity 1–16, default 8 in dedicated mode. Supply the same capacity if using both forms. `-server N` by itself starts a graphical host. |
+| `-port PORT` | UDP listen port 1–65535, default 23513. The server listens on all interfaces. |
+| `-password TEXT` | Case-sensitive, up to 128 bytes, with spaces allowed and control characters excluded. Omit it or use `-password ""` for an open server. Use this flag to set a dedicated server's password. |
+| `-stunserver VALUE` | `auto` (default, Google), `off`, an empty value, or a hostname/IP with an optional port. Custom endpoints default to port 3478. Use brackets around IPv6 addresses. A `netblood://` prefix is accepted for an endpoint. See [STUN configuration](stun.md#configuration). |
+
+### Game mode and maps
+
+| Option | Values and defaults |
+| --- | --- |
+| `-gametype MODE` | `coop` (default), `bloodbath`, or `teams`. |
+| `-map MAP` | Initial stock map name such as `E1M2`, or the path to an external map file. By default the server starts on the first map in the selected INI. |
+| `-maplist FILE.txt` | A `.txt` filename on the game search path, without a directory. The server starts with the first entry and cycles the list. The file may contain 1–256 maps and be up to 128 KiB. |
+| `-episode N` | Co-op episode to play and repeat. Use a valid non-Bloodbath episode from the selected INI, numbered 1–7. Starts at its first map and follows its normal and secret exits. |
+
+Choose at most one of `-map`, `-maplist`, or `-episode`. A rotation file takes
+one map per line, with or without the `.MAP` extension. Blank lines and `#` or
+`;` comments are allowed, including comments after a map name. UTF-8 files
+with a byte order mark are accepted. The initial map and the entries in a
+rotation or selected episode must resolve and pass map validation before the
+server starts listening.
+
+### Match rules
+
+| Option | Values and defaults |
+| --- | --- |
+| `-timelimit MINUTES` | 0–10080 minutes per map. `0` (default) means unlimited. |
+| `-scorelimit N` | 0–2147483647. `0` (default) means unlimited. A nonzero limit requires Bloodbath (individual frags) or teams (team score). |
+| `-autoaim MODE` | `off` (default), `on`, or `hitscan` (Hitscan Only). Used by every player unless they are allowed to override it and choose a different mode. |
+| `-autoaimoverride on\|off` | Default `off`. With `on`, clients can choose their own Auto Aim mode or follow the server mode. |
+| `-weaponsstay MODE` | `norespawn`, `permanent` (default), `respawn`, or `markers`. |
+| `-itemsstay MODE` | `norespawn` (default), `respawn`, or `markers`. |
+| `-monsters MODE`, `-nodudes` | `none`, `spawn`, or `respawn`. Defaults to `spawn` in co-op and `none` in Bloodbath or teams. `-nodudes` takes no value and selects `none`. The last of the two flags wins. |
+| `-friendlyfire on\|off` | Default `off`. Enables damage between teammates in teams and between players in co-op. |
+| `-holsterweapon on\|off` | Default `off` in dedicated Bloodbath. Co-op and teams always permit holstering. |
+| `-chaseview on\|off` | Default `off` in dedicated Bloodbath. Co-op and teams always permit chase view. |
+| `-mapvote on\|off` | Default `on`. Allows players to call the map, restart, or team-shuffle votes available in the current mode. |
+| `-difficulty N`, `-s N` | Co-op only. Difficulty 0–4, default 2. |
+| `-losekeys on\|off` | Co-op only. Default `on`, which removes keys on death. |
+| `-lives N` | Co-op only. Lives per player per level, 0–255, default 4 including the initial life. `0` enables unlimited respawning. |
+
+Weapon, item, and monster modes are available in all three game types.
+`norespawn` removes a pickup after collection. `permanent` keeps weapons
+available. `respawn` restores pickups after a delay, and `markers` shows a
+marker while they are absent. Monster `spawn` enables the map's monsters.
+Monster `respawn` also restores killed monsters after a delay. A map's respawn
+flags can force or suppress a pickup's usual behavior. Ammo follows the weapon
+mode for respawning and the item mode for markers.
+
+### Game data and configuration
+
+| Option | Values and defaults |
+| --- | --- |
+| `-j DIR` | Adds a game-data search directory. Repeat for multiple directories. |
+| `-game_dir DIR` | Sets the addon/mod directory and adds it to the search path. A relative mod directory can also supply automatically loaded archives. |
+| `-g ARCHIVE`, `-grp ARCHIVE` | Loads an additional game archive such as `.grp`, `.zip`, `.pk3`, or `.pk4`. Repeat to load multiple archives in order. With no dot in the argument, `.grp` is appended. |
+| `-ini FILE` | Selects the episode and map definitions explicitly. Ordinarily Blood uses `BLOOD.INI`. |
+| `-h FILE` | Replaces the main definitions file, normally `blood.def`. |
+| `-mh FILE` | Loads an additional definitions module. Repeat to load multiple modules. |
+| `-rff FILE` | Replaces the main resource archive, normally `BLOOD.RFF`. |
+| `-snd FILE` | Replaces the sound resource archive, normally `SOUNDS.RFF`. |
+| `-art PREFIX` | Loads ART files using a different base name. `-art CUSTOM` reads `CUSTOM000.ART`, `CUSTOM001.ART`, and so on. The default prefix is `TILES`. |
+| `-noautoload` | Skips the normal `autoload` directories. Explicit addon archives still load. |
+| `-usecwd` | Uses the launch directory for an isolated installation and configuration. On Windows, the `user_profiles_enabled` marker can still select the user profile. |
+| `-cfg FILE`, `-setupfile FILE` | Selects a setup configuration, normally `nblood.cfg`. For unattended runs, create the alternate file before launching. |
+| `-cachesize KIB` | ART cache size in KiB. The initial default is 98,304 KiB (96 MiB). A higher saved `CacheSize` or a DEF cache directive can change the effective size. |
+| `-maxalloc BYTES` | Resource heap size for builds compiled with `USE_QHEAP`. Default 64 MiB. A zero value selects 32 MiB. |
+
+You can also pass a `.map`, `.def`, `.grp`, `.zip`, `.pk3`, or `.pk4` filename
+directly. A bare map name without an extension selects the initial map. These
+forms serve the same purpose as `-map`, `-h`, or `-g` respectively. See
+[automatic addon activation](#automatic-addon-activation-and-downloads) for
+the resources clients can download from the server.
+
+### Settings read from configuration scripts
+
+The server reads `nblood_cvars.cfg` before opening the UDP socket. With, for
+example, `-cfg league.cfg`, it reads `league_cvars.cfg` instead. If that cvar
+file is missing, it tries `settings.cfg` or `league_settings.cfg`, respectively.
+The dedicated server executes `autoexec.cfg` after opening the socket and before
+starting the first map. These settings are console variables, so write them as
+`name value` lines in a configuration script.
+
+| Setting | Values and defaults |
+| --- | --- |
+| `net_stun_server` | Same values as `-stunserver`, which takes precedence. Set this in the pre-network cvar file to affect initial discovery. |
+| `net_packetcopies` | 1–8 UDP datagrams per transmission, default 1. Can be set in `autoexec.cfg` or on standard input. |
+| `net_snapshotrate` | 1–30 snapshots per second, default 20. The simulation runs at 30 Hz. Can be set in `autoexec.cfg` or on standard input. |
+
+Use `-port` for the listener and `-password` for dedicated join authentication.
+The `net_port` and `net_address` variables fill in menu fields. The `password`
+console variable configures the graphical listen password or the saved client
+password. See [console controls](#console-controls) for commands available
+after launch, including `net_status` and `restartmap`.
+
+Running with `-dedicated` already enables the behavior of `-nosetup`, `-quick`,
+and `-nodemo`. Use `-help` or `-?` to view the executable's help. Client mode,
+demo playback, and `-validate` require a separate launch. To record a live
+match, use [`net_record`](#demos) once a player has joined.
 
 ## Console controls
 
