@@ -283,7 +283,8 @@ exclusive.
 | `-maxplayers` | 1–16; default 8; `-server N` remains an alias for the cap |
 | `-timelimit` | Integer minutes 0–10080; 0 (default) means unlimited |
 | `-scorelimit` | 0–2147483647; 0 (default) means unlimited; Bloodbath or teams only |
-| `-autoaim` | `on` (default) or `off`, applied to every player |
+| `-autoaim` | Server autoaim mode, `off` (default), `on`, or `hitscan` (Hitscan Only) |
+| `-autoaimoverride` | `on` or `off` (default), allows clients to change their own autoaim |
 | `-weaponsstay` | `norespawn`, `permanent` (default), `respawn`, `markers` |
 | `-itemsstay` | `norespawn` (default), `respawn`, `markers` |
 | `-monsters` | `none`, `spawn`, `respawn`; default `spawn` in co-op, `none` in Bloodbath or teams |
@@ -326,15 +327,17 @@ the map list. With an explicit cooperative episode, a time limit follows the
 normal exit; without a map list or explicit episode, limits restart the current
 map. Bloodbath uses individual frag totals; teams uses team totals. The
 clock also runs while the server is empty. `net_status` prints effective rules
-and each player's effective autoaim/skill. Connected clients cannot change
-maps or restart games directly, start games, host another server, or change server-owned
-autoaim through their console or menus. Disconnecting explicitly returns to
-local play.
+and each player's effective autoaim/skill. Clients start with the server's
+autoaim mode. With `-autoaimoverride on`, they can change their own mode in
+**Options → Game Setup → Auto Aim** or with `cl_autoaim`. Select **Use Server
+Setting** or enter `cl_autoaim default` to follow the server's mode again.
+Connected clients cannot change maps or restart games directly, start games,
+or host another server. Disconnecting explicitly returns to local play.
 
 The mandatory rule metadata, map-vote, cinematic, scoreboard and command
-view-time messages use wire protocol 10. Rebuild the server and all connected
-clients together. The game also plays version 9 packet demos, and legacy DOS
-input-demo recording and playback retain their original formats.
+view-time messages use wire protocol 11. Rebuild the server and all connected
+clients together. The game also plays versions 9 and 10 packet demos. Legacy
+DOS input-demo recording and playback retain their original formats.
 
 Exercise CLI validation and live enforcement under the same X11/asset setup:
 
@@ -361,8 +364,9 @@ the client's camera state. Separate sessions enable each permission independentl
 and retain it across restarts; co-op and teams retain both controls even when the
 Bloodbath-only switches are explicitly off. Invalid/missing switch values and
 use without `-dedicated` are also rejected.
-Real ENet probes request forbidden autoaim and difficulty values in their
-profiles; the authoritative player profiles must keep the configured values.
+Real ENet probes request different autoaim and difficulty values in their
+profiles. With overrides disabled, the authoritative profiles retain the
+server's configured values.
 The output retains exact command lines, process logs, statuses and a binary
 hash in `result.json`. It tests console authority enforcement; the separate
 menu guards are not exercised by synthetic menu navigation.
@@ -732,12 +736,12 @@ client receives a rejection explaining the mismatch; current clients keep the
 error and update guidance visible after disconnecting, including when an older
 server sends only its historical rejection packet.
 
-The harness checks real-server connections advertising protocols 9, 10 and 11,
-verifies the version/build advertisement arrives first, and confirms mismatched
-peers never enter gameplay. A normal current client must still join. Small ENet
-server fixtures then require older/newer protocols or send an old-format
-rejection to real graphical clients. These cases verify disconnects without
-content approval or gameplay, visible errors retained after three seconds, and
+The harness checks real-server connections advertising older, current, and
+newer protocols, verifies the version/build advertisement arrives first, and
+confirms mismatched peers never enter gameplay. A normal current client must
+still join. Small ENet server fixtures require older or newer protocols or send
+an old-format rejection to real graphical clients. These cases verify disconnects
+without content approval or gameplay, visible errors retained after three seconds, and
 no unrelated mod-installation report. Screenshots, peer logs, binary digest and
 results are saved beside `result.json`; `--skip-screenshots` omits image captures.
 The existing content-handshake helper also validates the advertisement before

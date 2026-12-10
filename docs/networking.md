@@ -73,6 +73,16 @@ device, leaves all player slots available, and continues running after everyone
 disconnects. A joining client loads the map and receives a complete snapshot
 before entering play while the server continues running.
 
+Auto Aim defaults to **Off** in multiplayer. Listen hosts can select **Off**,
+**On**, or **Hitscan Only** and set **Allow Auto Aim Override** on the
+multiplayer setup screen before choosing **Start Game**. Dedicated servers use
+`-autoaim off|on|hitscan` and `-autoaimoverride on|off`. Overrides are off by
+default. Clients start with the server's mode and, when allowed, can change
+their own mode in **Options → Game Setup → Auto Aim** or with `cl_autoaim`.
+Choose **Use Server Setting** or enter `cl_autoaim default` to follow the server's
+mode again. Map changes and restarts keep each connected player's choice.
+Reconnecting starts with the server's mode.
+
 Add `-password "crypt key"` to a dedicated or graphical server launch to require a
 password. On a running graphical host, use `password "crypt key"` in the
 console to set or change it, or `password ""` to open the game. Changes apply
@@ -243,7 +253,7 @@ reachability through restrictive NAT/CGNAT.
 
 On connection, the server advertises its required network protocol version and
 build label before admitting a player or transferring game content. The current
-required protocol is **10**. The build label identifies the executable for
+required protocol is **11**. The build label identifies the executable for
 diagnostics, and the protocol version determines compatibility.
 
 An older client receives an error showing its version and the server requirement,
@@ -256,7 +266,7 @@ The version announcement uses a stable connection format separate from gameplay
 packets. A diagnostic rejection also uses the connecting client's advertised
 protocol so earlier clients can read the explanation through their existing
 error handling. Live gameplay requires an exact protocol match. Packet demos
-recorded with version 9 remain playable, as do legacy input demos.
+recorded with versions 9 and 10 remain playable, as do legacy input demos.
 
 ### Automatic map downloads
 
@@ -502,7 +512,7 @@ full-state recovery. Map generations separate sessions across level changes,
 and sprite generations prevent interpolation or sounds attaching to a reused
 sprite slot. Server AI pointers and event queues remain server-private.
 
-The current wire protocol is version 10. Clients and servers must use the same
+The current wire protocol is version 11. Clients and servers must use the same
 version. Scoreboard metadata is independent of the deterministic game state.
 
 Relevant code is in `source/blood/src/network.cpp`, `netprotocol.h`,

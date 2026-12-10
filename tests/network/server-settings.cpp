@@ -179,6 +179,49 @@ void playerCapacityRules()
     CHECK(gNetPlayers == 16);
 }
 
+void autoAimRules()
+{
+    reset();
+    gAutoAim = 1;
+    for (auto& profile : gProfile) profile.nAutoAim = 1;
+    netServerValidateOptions(kGameTypeBloodBath, false);
+    netServerApplySettings();
+    CHECK(netServerSettings().autoAim == 0 && gAutoAim == 0);
+    CHECK(!netServerSettings().allowAutoAimOverride);
+    for (auto const& profile : gProfile) CHECK(profile.nAutoAim == 0);
+
+    const char* names[] = { "off", "on", "HiTsCaN" };
+    for (int aim = 0; aim < 3; ++aim)
+    {
+        reset();
+        netServerParseOption("autoaim", names[aim]);
+        netServerValidateOptions(kGameTypeBloodBath, false);
+        netServerApplySettings();
+        CHECK(netServerSettings().autoAim == aim && gAutoAim == aim);
+        for (auto const& profile : gProfile) CHECK(profile.nAutoAim == aim);
+    }
+
+    reset();
+    netServerParseOption("autoaimoverride", "On");
+    netServerValidateOptions(kGameTypeBloodBath, false);
+    CHECK(netServerSettings().allowAutoAimOverride);
+    netServerParseOption("autoaimoverride", "OFF");
+    CHECK(!netServerSettings().allowAutoAimOverride);
+
+    bool rejected = false;
+    try { netServerParseOption("autoaimoverride", "hitscan"); }
+    catch (const std::runtime_error&) { rejected = true; }
+    CHECK(rejected);
+
+    reset();
+    gDedicated = false;
+    netServerParseOption("autoaimoverride", "on");
+    rejected = false;
+    try { netServerValidateOptions(kGameTypeBloodBath, false); }
+    catch (const std::runtime_error&) { rejected = true; }
+    CHECK(rejected);
+}
+
 void pickupAndMonsterRules()
 {
     const char* weapons[] = {"norespawn", "permanent", "respawn", "markers"};
@@ -912,6 +955,7 @@ void listenCoopNextCinematic()
 int main()
 {
     playerCapacityRules();
+    autoAimRules();
     pickupAndMonsterRules(); limitBoundaries(); authoritativeScores(); joiningPlayerScoreReset(); clockAndGuards(); intermissionRotation(); coopRoutes(); mapVotePolicy(); listenCustomRestart(); restartVotePolicy(); teamShufflePolicy(); listenCoopNextCinematic();
     std::printf("PASS: player capacity, dedicated rules, limits, timed intermissions, hot-join scores, map/shuffle vote policy, cinematic guards and coop exits (%u assertions)\n", assertions);
 }

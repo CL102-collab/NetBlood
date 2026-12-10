@@ -11,8 +11,9 @@
 namespace netwire
 {
 constexpr uint32_t Magic      = 0x314e424e;  // NBN1
-constexpr uint32_t Version    = 10;
+constexpr uint32_t Version    = 11;
 constexpr uint32_t LegacyDemoVersion = 9;
+constexpr uint32_t PreviousDemoVersion = 10;
 constexpr unsigned WeaponCount = 14; // Includes None; valid indices are 0..13.
 constexpr size_t   MaxPayload = 16u * 1024u * 1024u + 1024u;
 constexpr size_t   HeaderSize = 28;
@@ -30,7 +31,7 @@ enum Type : uint32_t
     Chat,
     Taunt,
     Reject,
-    Profile,
+    Profile, // An admitted client's personal autoaim override.
     Event,
     RequestMap,
     MapData,
@@ -246,15 +247,17 @@ inline bool readMapData(Reader &r, MapDataPayload &chunk)
 // GAMEOPTIONS layout used by original input demos and saved games.
 struct ServerRules
 {
-    uint32_t timeLimitMinutes = 0, scoreLimit = 0, maxPlayers = 8, autoAim = 1;
+    uint32_t timeLimitMinutes = 0, scoreLimit = 0, maxPlayers = 8, autoAim = 0;
     uint32_t rotationIndex = 0, rotationCount = 0;
     uint32_t mapVoteEnabled = 1;
     // Effective permissions: only dedicated Bloodbath overrides these defaults.
     uint32_t allowHolsterWeapon = 1, allowChaseView = 1;
     // Zero means unlimited; only dedicated cooperative servers set a limit.
     uint32_t coopLives = 0;
+    uint32_t allowAutoAimOverride = 0;
 };
-constexpr size_t ServerRulesBytes = 10 * sizeof(uint32_t);
+constexpr size_t LegacyServerRulesBytes = 10 * sizeof(uint32_t);
+constexpr size_t ServerRulesBytes = LegacyServerRulesBytes + sizeof(uint32_t);
 inline void writeServerRules(Writer& w, const ServerRules& rules)
 {
     w.u32(rules.timeLimitMinutes); w.u32(rules.scoreLimit);
@@ -263,8 +266,9 @@ inline void writeServerRules(Writer& w, const ServerRules& rules)
     w.u32(rules.mapVoteEnabled);
     w.u32(rules.allowHolsterWeapon); w.u32(rules.allowChaseView);
     w.u32(rules.coopLives);
+    w.u32(rules.allowAutoAimOverride);
 }
-inline bool readServerRules(Reader& r, ServerRules& rules)
+inline bool readServerRules(Reader& r, ServerRules& rules, bool legacy = false)
 {
     ServerRules candidate;
     candidate.timeLimitMinutes = r.u32(); candidate.scoreLimit = r.u32();
@@ -273,14 +277,29 @@ inline bool readServerRules(Reader& r, ServerRules& rules)
     candidate.mapVoteEnabled = r.u32();
     candidate.allowHolsterWeapon = r.u32(); candidate.allowChaseView = r.u32();
     candidate.coopLives = r.u32();
+    if (!legacy) candidate.allowAutoAimOverride = r.u32();
     if (!r.ok || candidate.timeLimitMinutes > 10080 || candidate.scoreLimit > INT32_MAX
         || !candidate.maxPlayers || candidate.maxPlayers > kMaxPlayers || candidate.autoAim > 3
         || candidate.rotationCount > 256 || candidate.mapVoteEnabled > 1
         || candidate.allowHolsterWeapon > 1 || candidate.allowChaseView > 1
-        || candidate.coopLives > 255
+        || candidate.coopLives > 255 || candidate.allowAutoAimOverride > 1
         || (candidate.rotationCount ? candidate.rotationIndex >= candidate.rotationCount : candidate.rotationIndex != 0))
         return false;
     rules = candidate;
+    return true;
+}
+inline void writeAutoAimOverride(Writer& w, uint32_t slotGeneration, int mode)
+{
+    w.u32(slotGeneration);
+    w.u8(mode == -1 ? UINT8_MAX : uint8_t(mode));
+}
+inline bool readAutoAimOverride(Reader& r, uint32_t& slotGeneration, int& mode)
+{
+    uint32_t const generation = r.u32();
+    uint8_t const value = r.u8();
+    if (!r.end() || !generation || (value > 3 && value != UINT8_MAX)) return false;
+    slotGeneration = generation;
+    mode = value == UINT8_MAX ? -1 : value;
     return true;
 }
 enum class VoteCommand : uint32_t { List = 1, Map, Restart, Next, Yes, No, QueryStatus, Shuffle = 8 };
