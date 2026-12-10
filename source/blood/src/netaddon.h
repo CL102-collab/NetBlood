@@ -43,14 +43,21 @@ bool allowedFile(const std::string &path);
 bool validate(const Profile &profile, std::string &error);
 bool encode(const Profile &profile, std::vector<uint8_t> &bytes, std::string &error);
 bool decode(netwire::Reader &reader, Profile &profile, std::string &error);
-// Display names are excluded: an installation folder may have a different
-// label on each machine while its files and ordered resource selections match.
+// Installation labels, ASCII filename case and file inventory order do not
+// affect content identity. Resource selection order still matters.
 std::string identity(const Profile &profile);
+// Existing transfer messages and cache directories identify the advertised
+// layout, including its original spelling and file order.
+std::string transferIdentity(const Profile &profile);
 
 // Local source paths are selected by the engine, never accepted from a peer.
 // inspectFile preserves the supplied portable File::path.
 bool inspectFile(const std::string &sourcePath, File &file, std::string &error);
 bool matches(const std::string &directory, const Profile &profile, std::string &error);
+// Installed addons can use different ASCII casing. Return verified local
+// spellings in profile order without changing the exact cache layout.
+bool matchesInstalled(const std::string &directory, const Profile &profile,
+                      std::vector<std::string> &localPaths, std::string &error);
 bool readChunk(const std::string &sourcePath, const File &file, uint64_t offset,
                size_t maximum, std::vector<uint8_t> &bytes, std::string &error);
 

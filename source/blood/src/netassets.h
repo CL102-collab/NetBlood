@@ -259,7 +259,7 @@ inline bool decodeManifest(netwire::Reader &reader, std::vector<Asset> &assets, 
     return true;
 }
 
-enum IssueKind { Missing, Mismatch, NotLoaded };
+enum IssueKind { Missing, Mismatch, NotLoaded, Extra };
 struct Issue
 {
     Asset required;

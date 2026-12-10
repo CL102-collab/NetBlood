@@ -6,10 +6,12 @@
 #include <limits>
 #include <set>
 #include <sys/stat.h>
+#include <unordered_map>
 #ifdef _WIN32
 # include <windows.h>
 # include <direct.h>
 #else
+# include <dirent.h>
 # include <fcntl.h>
 # include <unistd.h>
 #endif
@@ -275,6 +277,42 @@ bool matchesFile(const Directory &root, const File &expected, std::string &error
     return digestFile(handle, actual, error) && (actual.size == expected.size && actual.md5 == expected.md5
         ? true : fail(error, "Addon file does not match server: " + expected.path));
 }
+using CaseIndex = std::unordered_map<std::string, std::string>;
+
+bool indexDirectory(const Directory &directory, CaseIndex &index)
+{
+    auto add = [&](const char *name) {
+        auto entry = index.emplace(folded(name), name);
+        // An empty value marks an ambiguous portable component.
+        if (!entry.second) entry.first->second.clear();
+    };
+#ifdef _WIN32
+    WIN32_FIND_DATAA entry;
+    HANDLE const search = FindFirstFileA((directory.path + "/*").c_str(), &entry);
+    if (search == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
+    do { add(entry.cFileName); } while (FindNextFileA(search, &entry));
+    DWORD const status = GetLastError();
+    FindClose(search);
+    return status == ERROR_NO_MORE_FILES;
+#else
+    Handle cursor(openat(directory.handle.value, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    DIR *const entries = cursor ? fdopendir(cursor.value) : nullptr;
+    if (!entries) return false;
+    cursor.value = -1; // closedir owns the descriptor after fdopendir succeeds.
+    for (;;)
+    {
+        errno = 0;
+        auto const *entry = readdir(entries);
+        if (!entry)
+        {
+            bool const complete = errno == 0;
+            closedir(entries);
+            return complete;
+        }
+        add(entry->d_name);
+    }
+#endif
+}
 Handle openSource(const std::string &path)
 {
 #ifdef _WIN32
@@ -409,18 +447,31 @@ bool decode(netwire::Reader &reader, Profile &profile, std::string &error)
     profile = std::move(candidate);
     return true;
 }
-std::string identity(const Profile &profile)
+namespace
+{
+std::string profileIdentity(const Profile &profile, bool foldPaths)
 {
     std::vector<uint8_t> bytes;
     std::string error;
     if (!validate(profile, error)) return {};
     Profile canonical = profile;
     canonical.name = "NetBlood addon";
+    if (foldPaths)
+    {
+        for (auto &selection : canonical.selections) selection.path = folded(std::move(selection.path));
+        for (auto &file : canonical.files) file.path = folded(std::move(file.path));
+        std::sort(canonical.files.begin(), canonical.files.end(), [](const File &a, const File &b) { return a.path < b.path; });
+    }
     if (!encode(canonical, bytes, error)) return {};
     netassets::MD5 digest;
     digest.update(bytes.data(), bytes.size());
     return netassets::hex(digest.finish());
 }
+}
+std::string identity(const Profile &profile)
+{ return profileIdentity(profile, true); }
+std::string transferIdentity(const Profile &profile)
+{ return profileIdentity(profile, false); }
 bool inspectFile(const std::string &sourcePath, File &file, std::string &error)
 { return digestFile(openSource(sourcePath), file, error); }
 bool matches(const std::string &directory, const Profile &profile, std::string &error)
@@ -429,6 +480,48 @@ bool matches(const std::string &directory, const Profile &profile, std::string &
     Directory root = openDirectory(directory);
     if (!root) return fail(error, "Addon directory is missing or unsafe");
     for (const auto &file : profile.files) if (!matchesFile(root, file, error)) return false;
+    error.clear();
+    return true;
+}
+bool matchesInstalled(const std::string &directory, const Profile &profile,
+                      std::vector<std::string> &localPaths, std::string &error)
+{
+    localPaths.clear();
+    if (!validate(profile, error)) return false;
+    Directory root = openDirectory(directory);
+    if (!root) return fail(error, "Addon directory is missing or unsafe");
+
+    std::unordered_map<std::string, CaseIndex> directories;
+    std::vector<std::string> resolved;
+    for (auto const &file : profile.files)
+    {
+        File actual = file;
+        actual.path.clear();
+        Directory child;
+        Directory const *parent = &root;
+        size_t start = 0;
+        for (;;)
+        {
+            size_t const slash = file.path.find('/', start);
+            auto const key = folded(file.path.substr(start, slash - start));
+            auto index = directories.emplace(parent->path, CaseIndex{});
+            if (index.second && !indexDirectory(*parent, index.first->second))
+                return fail(error, "Cannot read installed addon directory for " + file.path);
+            auto const entry = index.first->second.find(key);
+            if (entry == index.first->second.end() || entry->second.empty())
+                return fail(error, "Installed addon path is missing or ambiguous: " + file.path);
+            actual.path += entry->second;
+            if (slash == std::string::npos) break;
+            child = childDirectory(*parent, entry->second, false);
+            if (!child) return fail(error, "Installed addon directory is missing or unsafe: " + file.path);
+            parent = &child;
+            actual.path += '/';
+            start = slash + 1;
+        }
+        if (!matchesFile(root, actual, error)) return false;
+        resolved.push_back(std::move(actual.path));
+    }
+    localPaths.swap(resolved);
     error.clear();
     return true;
 }
@@ -481,7 +574,7 @@ bool Cache::begin(const Profile &profile, std::string &error)
     Directory working = openDirectory(cwd);
     Directory cache = childDirectory(working, CacheRoot, true);
     std::unique_ptr<State> state(new State);
-    state->root = childDirectory(cache, identity(profile), true);
+    state->root = childDirectory(cache, transferIdentity(profile), true);
     if (!state->root) return fail(error, "Cannot open a safe addon cache directory");
     state->profile = profile;
     state->present.resize(profile.files.size());
@@ -597,7 +690,7 @@ bool loadCached(const std::string &directory, Profile &profile, std::string &err
     netwire::Reader reader(bytes.data(), bytes.size());
     Profile candidate;
     if (!decode(reader, candidate, error)) return false;
-    if (cacheId != identity(candidate))
+    if (cacheId != transferIdentity(candidate))
         return fail(error, "Addon cache identity does not match its profile");
     for (const auto &file : candidate.files) if (!matchesFile(root, file, error)) return false;
     profile = std::move(candidate);

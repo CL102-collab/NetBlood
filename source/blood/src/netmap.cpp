@@ -242,6 +242,20 @@ bool writeCache(uint32_t crc, const Bytes& bytes, std::string& error)
 #endif
 
 #ifndef NETMAP_STANDALONE
+bool readArchiveMap(const DICTNODE& node, Bytes& bytes)
+{
+    if ((node.flags & (DICT_EXTERNAL | DICT_BUFFER)) || node.size < 47 || node.size > netmap::MaxBytes)
+        return false;
+    const int length = kfilelength(gSysRes.handle);
+    if (length < 0 || uint64_t(node.offset) + node.size > uint64_t(length)
+        || klseek(gSysRes.handle, node.offset, SEEK_SET) < 0)
+        return false;
+    bytes.resize(node.size);
+    if (kread(gSysRes.handle, bytes.data(), bytes.size()) != int(bytes.size())) return false;
+    if (node.flags & DICT_CRYPT) gSysRes.Crypt(bytes.data(), int(std::min(size_t(256), bytes.size())), 0);
+    return true;
+}
+
 bool readResource(const char* name, Bytes& bytes, std::string& error)
 {
     // Mirror Lookup's external-before-archive order without Resource::Read's
@@ -276,20 +290,12 @@ bool readResource(const char* name, Bytes& bytes, std::string& error)
                 found = true;
                 if (node->size >= 47 && node->size <= netmap::MaxBytes)
                 {
-                    bytes.resize(node->size);
                     if (node->flags & DICT_BUFFER)
                     {
                         ok = node->buffer != nullptr;
-                        if (ok) std::memcpy(bytes.data(), node->buffer, bytes.size());
+                        if (ok) bytes.assign(node->buffer, node->buffer + node->size);
                     }
-                    else if (!(node->flags & DICT_EXTERNAL))
-                    {
-                        const int length = kfilelength(gSysRes.handle);
-                        ok = length >= 0 && uint64_t(node->offset) + node->size <= uint64_t(length)
-                            && klseek(gSysRes.handle, node->offset, SEEK_SET) >= 0
-                            && kread(gSysRes.handle, bytes.data(), node->size) == int(node->size);
-                        if (ok && (node->flags & DICT_CRYPT)) gSysRes.Crypt(bytes.data(), int(std::min(size_t(256), bytes.size())), 0);
-                    }
+                    else ok = readArchiveMap(*node, bytes);
                 }
             }
         }
@@ -461,6 +467,33 @@ bool netMapRead(const char* name, std::vector<uint8_t>& bytes, std::string& erro
     if (!netMapValidate(bytes, u32(bytes.data() + bytes.size() - 4), error)) { bytes.clear(); return false; }
     return true;
 }
+
+#ifndef NETMAP_STANDALONE
+uint8_t netMapCompatibleArtGroups(const char* name, uint32_t expectedCRC)
+{
+    if (!safeLocalName(name)) return 0;
+    const std::string key = normalized(name);
+    if (key.find('/') != std::string::npos) return 0;
+
+    // The verified stock resources only use the changed tile 836 for a
+    // nonblocking decoration in DM1 and never use the extra edition tiles
+    // or crosshair in map geometry. A custom map can use any of these tiles.
+    const DICTNODE* node = *gSysRes.Probe(key.c_str(), "MAP");
+    Bytes shipped;
+    if (!node || !readArchiveMap(*node, shipped)) return 0;
+    if (u32(shipped.data() + shipped.size() - 4) != expectedCRC) return 0;
+
+    Bytes selected;
+    std::string error;
+    if (!aliasName.empty() && aliasName == key)
+    {
+        if (!readCache(expectedCRC, selected, error)) return 0;
+    }
+    else if (!netMapRead(name, selected, error)) return 0;
+
+    return selected == shipped ? 0x07 : 0;
+}
+#endif
 
 bool netMapPrepare(const char* name, uint32_t expectedCRC, std::string& error)
 {

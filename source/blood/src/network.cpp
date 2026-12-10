@@ -133,6 +133,10 @@ static_assert(sizeof(gNetPassword) == netpassword::MaxBytes + 1, "Password stora
 namespace
 {
 using Bytes = std::vector<uint8_t>;
+// The usual manifest frame is unchanged for exact-content peers. A distinct
+// frame precedes the manifest when the peers need to compare gameplay data.
+constexpr uint32_t kCompatibleContentOffer = 0x3143424e; // NBC1
+constexpr char kIncompatibleMapArtwork[] = "Game content mismatch: this map requires matching artwork.";
 std::string stunOption, clientPublicEndpoint, connectionError;
 bool hasStunOption = false, clientTransportConnected = false;
 std::string passwordOption, serverPassword, clientPasswordError;
@@ -175,7 +179,9 @@ struct ClientSlot
     bool                  addonPending = false;
     std::shared_ptr<MapWindow> addonWindow;
     bool                  authenticated = false, rejected = false;
+    bool                  compatibilityOffered = false;
     uint32_t              contentFingerprint = 0;
+    uint8_t               differentArtGroups = 0;
     std::shared_ptr<MapWindow> mapWindow;
     bool                  admitted = false, active = false, ready = false, pendingReady = false, pendingDrop = false, pendingLoops = false;
     int                   autoAimOverride = -1;
@@ -223,7 +229,11 @@ size_t                       pendingClientBytes = 0;
 unsigned                     snapshotBudget     = 0;
 uint32_t                     contentCRC         = 0;
 bool                         clientContentChecked = false;
-std::string                  addonProfileError, serverAddonId, clientAddonId;
+bool                         clientContentPrompt = false;
+uint32_t                     clientContentOffer = 0;
+unsigned                     clientContentAssetCount = 0;
+uint8_t                      clientDifferentArtGroups = 0;
+std::string                  addonProfileError, serverAddonTransferId, clientAddonTransferId, clientAddonId;
 Bytes                        serverAddonManifest;
 netaddon::Profile            clientAddonProfile;
 netaddon::Cache              clientAddonCache;
@@ -1480,6 +1490,12 @@ void failMapDownload(const std::string &reason)
 }
 bool startClientMap()
 {
+    if (clientDifferentArtGroups &&
+        (clientDifferentArtGroups & ~netMapCompatibleArtGroups(clientMapOptions.zLevelName, clientMapCRC)))
+    {
+        failMapDownload(kIncompatibleMapArtwork);
+        return false;
+    }
     if (!prepareClientLevel(clientMapOptions))
     {
         failMapDownload("Invalid map filename or level indices");
@@ -1554,6 +1570,9 @@ void removePlayer(int p)
 #ifndef NETCODE_DISABLE
 void sendWelcome(int p)
 {
+    auto& client = slots[p];
+    if (client.rejected)
+        return;
     enforceServerProfiles();
     Bytes       state, packed;
     std::string error;
@@ -1568,11 +1587,19 @@ void sendWelcome(int p)
                   p, int(gGameStarted), int(ready2send), int(gStartNewGame), mapGeneration);
         return;
     }
+    if (client.differentArtGroups &&
+        (client.differentArtGroups & ~netMapCompatibleArtGroups(gGameOptions.zLevelName, gGameOptions.uMapCRC)))
+    {
+        sendReject(client.peer, kIncompatibleMapArtwork);
+        return;
+    }
     netwire::Writer w;
     w.u32(p);
     w.u32(slots[p].generation);
     w.u32(gGameOptions.uMapCRC);
-    w.u32(contentCRC);
+    // Admission verified this peer's local content. Using its fingerprint
+    // also keeps recorded client bootstraps playable with its local files.
+    w.u32(client.contentFingerprint);
     w.u32(uint32_t(packed.size()));
     w.bytes(packed.data(), packed.size());
     netwire::writeServerRules(w, serverRules());
@@ -1614,7 +1641,7 @@ void pumpAddonDownloads()
                 break;
             }
             netwire::Writer writer;
-            writer.text(serverAddonId, 32);
+            writer.text(serverAddonTransferId, 32);
             writer.u32(uint32_t(c.addonFile));
             writer.u32(c.addonNext);
             writer.u32(uint32_t(bytes.size()));
@@ -1775,6 +1802,87 @@ void failAddonDownload(std::string reason)
     viewSetErrorMessage("Cannot activate the server's addon. See the details on screen or in the console.");
 }
 #ifndef NETCODE_DISABLE
+void writeContentCompatibility(netwire::Writer& writer, const NetContentCompatibility& content)
+{
+    writer.bytes(content.gameplay.data(), content.gameplay.size());
+    for (const auto& group : content.conditionalArt)
+        writer.bytes(group.data(), group.size());
+}
+
+bool readContentCompatibility(netwire::Reader& reader, NetContentCompatibility& content)
+{
+    if (!reader.bytes(content.gameplay.data(), content.gameplay.size()))
+        return false;
+    for (auto& group : content.conditionalArt)
+        if (!reader.bytes(group.data(), group.size()))
+            return false;
+    return true;
+}
+
+uint8_t differentArtGroups(const NetContentCompatibility& a, const NetContentCompatibility& b)
+{
+    uint8_t different = 0;
+    for (size_t group = 0; group < a.conditionalArt.size(); ++group)
+        if (a.conditionalArt[group] != b.conditionalArt[group])
+            different |= 1u << group;
+    return different;
+}
+
+uint8_t compatibleServerArtGroups()
+{
+    return netContentUsesStockArtRules() ? netMapCompatibleArtGroups(gGameOptions.zLevelName, gGameOptions.uMapCRC) : 0;
+}
+
+bool isArtworkOrEpisode(const netassets::Asset& asset)
+{
+    return asset.key == "ini:episode" || asset.key.compare(0, 4, "art:") == 0;
+}
+
+void collectCosmeticDifferences(const std::vector<netassets::Asset>& required, std::vector<netassets::Issue>& issues)
+{
+    issues.erase(std::remove_if(issues.begin(), issues.end(), [](const netassets::Issue& issue) {
+        return issue.kind != netassets::NotLoaded && netContentKnownEquivalent(&issue.required,
+            issue.kind == netassets::Missing ? nullptr : &issue.local);
+    }), issues.end());
+    for (const auto& asset : netContentManifest())
+    {
+        if (!isArtworkOrEpisode(asset) || netContentKnownEquivalent(nullptr, &asset))
+            continue;
+        const auto present = std::find_if(required.begin(), required.end(), [&](const netassets::Asset& other) {
+            return asset.key == other.key;
+        });
+        if (present == required.end())
+            issues.push_back({asset, netassets::Extra, {}});
+    }
+}
+
+bool completeContentCheck(uint32_t fingerprint, unsigned assetCount)
+{
+    netwire::Writer writer;
+    writer.u32(fingerprint);
+    if (fingerprint != contentCRC)
+        writeContentCompatibility(writer, netContentCompatibility());
+    if (!sendTo(serverPeer, netwire::ContentReady, writer.data))
+    {
+        failContentCheck({}, "The server disconnected during the mod check. Reconnect to try again.");
+        return false;
+    }
+    clientContentChecked = true;
+    LOG_F(INFO, "NET content verified assets=%u", assetCount);
+    return true;
+}
+
+void resolveContentPrompt(bool proceed)
+{
+    if (!clientContentPrompt)
+        return;
+    clientContentPrompt = false;
+    if (proceed)
+        completeContentCheck(clientContentOffer, clientContentAssetCount);
+    else
+        netDisconnect();
+}
+
 bool activateClientAddon(std::string const& directory)
 {
     std::vector<std::string> arguments;
@@ -1811,7 +1919,7 @@ bool requestAddonWindow()
         if (!clientAddonCache.finishFile(clientAddonFile, error)) { failAddonDownload(error); return false; }
     }
     netwire::Writer writer;
-    writer.text(clientAddonId, 32);
+    writer.text(clientAddonTransferId, 32);
     writer.u32(uint32_t(clientAddonFile));
     writer.u32(clientAddonNext);
     clientAddonWindowEnd = uint32_t(std::min(clientAddonProfile.files[clientAddonFile].size,
@@ -1882,13 +1990,16 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
         session = h.session;
         clientAddonReceived = true;
         clientAddonId = netaddon::identity(clientAddonProfile);
+        clientAddonTransferId = netaddon::transferIdentity(clientAddonProfile);
         LOG_F(INFO, "NET addon profile received name=%s files=%u profile=%s", clientAddonProfile.name.c_str(),
               unsigned(clientAddonProfile.files.size()), clientAddonId.c_str());
         if (addonProfileError.empty() && clientAddonId == netaddon::identity(netAddonProfile()))
         {
             netwire::Writer writer;
-            writer.text(clientAddonId, 32);
+            writer.text(clientAddonTransferId, 32);
             writer.u32(contentCRC);
+            if (fingerprint != contentCRC)
+                writer.u32(kCompatibleContentOffer);
             if (!sendTo(serverPeer, netwire::AddonReady, writer.data))
             {
                 failAddonDownload("The server disconnected during addon negotiation.");
@@ -1932,7 +2043,7 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
         std::string id = r.text(32);
         uint32_t index = r.u32(), offset = r.u32(), length = r.u32();
         std::string error;
-        if (!r.ok || id != clientAddonId || index != clientAddonFile || offset != clientAddonNext ||
+        if (!r.ok || id != clientAddonTransferId || index != clientAddonFile || offset != clientAddonNext ||
             !length || length > netaddon::ChunkBytes || length != r.size - r.pos ||
             uint64_t(offset) + length > clientAddonWindowEnd ||
             !clientAddonCache.write(index, offset, r.data + r.pos, length, error))
@@ -1958,9 +2069,21 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
     {
         // Content is checked before a map, snapshot, or download can start.
         // This control exchange is deliberately excluded from packet demos.
-        if (replay || !clientAddonReady || clientContentChecked || (session && session != h.session))
+        if (replay || !clientAddonReady || clientContentChecked || clientContentPrompt || session != h.session)
             return false;
+#ifndef NETCODE_DISABLE
         uint32_t fingerprint = r.u32();
+        auto prefix = r;
+        const bool compatibleOffer = prefix.u32() == kCompatibleContentOffer;
+        NetContentCompatibility offered = {};
+        uint8_t allowedArtGroups = 0;
+        if (compatibleOffer)
+        {
+            r = prefix;
+            allowedArtGroups = r.u8();
+            if (fingerprint == contentCRC || !readContentCompatibility(r, offered))
+                r.ok = false;
+        }
         std::vector<netassets::Asset> required;
         std::string error;
         if (!h.session || !netassets::decodeManifest(r, required, error))
@@ -1972,6 +2095,30 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
         auto issues = netContentDifferences(required);
         LOG_F(INFO, "NET content check local=%08x remote=%08x assets=%u issues=%u", contentCRC, fingerprint,
               unsigned(required.size()), unsigned(issues.size()));
+        const bool hasRequiredDifference = std::any_of(issues.begin(), issues.end(), [](const netassets::Issue& issue) {
+            return !isArtworkOrEpisode(issue.required);
+        });
+        if (compatibleOffer && !hasRequiredDifference && offered.gameplay == netContentCompatibility().gameplay)
+        {
+            const auto different = differentArtGroups(offered, netContentCompatibility());
+            if (different && (!netContentUsesStockArtRules() || (different & ~allowedArtGroups)))
+            {
+                failContentCheck(std::move(issues), kIncompatibleMapArtwork);
+                return false;
+            }
+            clientDifferentArtGroups = different;
+            collectCosmeticDifferences(required, issues);
+            if (issues.empty())
+            {
+                LOG_F(INFO, "NET compatible edition data local=%08x remote=%08x", contentCRC, fingerprint);
+                return completeContentCheck(fingerprint, unsigned(required.size()));
+            }
+            clientContentPrompt = true;
+            clientContentOffer = fingerprint;
+            clientContentAssetCount = unsigned(required.size());
+            netContentReportPrompt(std::move(issues), "Game files differ. Multiplayer gameplay is compatible.", resolveContentPrompt);
+            return true;
+        }
         if (!issues.empty())
         {
             failContentCheck(std::move(issues), "Required mod assets are missing, different, or not loaded. Install and select the server's mod, then restart.");
@@ -1983,18 +2130,7 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
             failContentCheck({}, "The listed server files match, but effective game definitions differ. Check extra overrides, mod selection and load order, then restart.");
             return false;
         }
-#ifndef NETCODE_DISABLE
-        session = h.session;
-        netwire::Writer w;
-        w.u32(fingerprint);
-        if (!sendTo(serverPeer, netwire::ContentReady, w.data))
-        {
-            failContentCheck({}, "The server disconnected during the mod check. Reconnect to try again.");
-            return false;
-        }
-        clientContentChecked = true;
-        LOG_F(INFO, "NET content verified assets=%u", unsigned(required.size()));
-        return true;
+        return completeContentCheck(fingerprint, unsigned(required.size()));
 #else
         return false;
 #endif
@@ -2126,6 +2262,8 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
             LOG_F(ERROR, "NET rejected: %s", reason.c_str());
             if (!replay && netpassword::isRejection(reason))
                 failClientPassword(reason);
+            else if (!replay && reason == kIncompatibleMapArtwork)
+                failContentCheck({}, reason);
             else if (!replay && !clientContentChecked && reason == "Invalid client profile")
                 failContentCheck({}, "The server rejected the join format. Update the server and client to compatible versions with mod asset checking.");
             else if (!replay && clientAddonReceived && !clientContentChecked)
@@ -2488,7 +2626,7 @@ void serverReceive(ENetPeer *peer, const uint8_t *data, size_t size)
         if (!c.authenticated || !c.addonOffered || c.addonReady || c.admitted || h.session != session) return;
         std::string id = r.text(32);
         uint32_t index = r.u32(), offset = r.u32();
-        if (!r.end() || id != serverAddonId || index >= netAddonProfile().files.size())
+        if (!r.end() || id != serverAddonTransferId || index >= netAddonProfile().files.size())
         { ++malformedMessages; return; }
         auto const& files = netAddonProfile().files;
         // Only forward, bounded windows of advertised files are accessible.
@@ -2512,7 +2650,10 @@ void serverReceive(ENetPeer *peer, const uint8_t *data, size_t size)
         if (!c.authenticated || !c.addonOffered || c.addonReady || c.admitted || h.session != session) return;
         std::string id = r.text(32);
         uint32_t fingerprint = r.u32();
-        if (!r.end() || id != serverAddonId || fingerprint != c.contentFingerprint)
+        const bool extended = r.pos < r.size;
+        const bool compatible = extended && r.u32() == kCompatibleContentOffer;
+        if (!r.end() || id != serverAddonTransferId || fingerprint != c.contentFingerprint ||
+            (extended && (!compatible || fingerprint == contentCRC)))
         {
             sendReject(peer, "Invalid addon activation acknowledgement; reconnect with a compatible client");
             return;
@@ -2527,8 +2668,15 @@ void serverReceive(ENetPeer *peer, const uint8_t *data, size_t size)
         }
         netwire::Writer writer;
         writer.u32(contentCRC);
+        if (compatible)
+        {
+            writer.u32(kCompatibleContentOffer);
+            writer.u8(compatibleServerArtGroups());
+            writeContentCompatibility(writer, netContentCompatibility());
+        }
         writer.bytes(manifest.data(), manifest.size());
         c.addonReady = c.contentOffered = true;
+        c.compatibilityOffered = compatible;
         c.addonPending = false;
         if (!sendTo(peer, netwire::ContentManifest, writer.data))
             sendReject(peer, "Server could not send the mod asset manifest");
@@ -2541,10 +2689,23 @@ void serverReceive(ENetPeer *peer, const uint8_t *data, size_t size)
         if (!c.authenticated || !c.addonReady || !c.contentOffered || c.admitted || h.session != session)
             return;
         uint32_t fingerprint = r.u32();
-        if (!r.end() || fingerprint != contentCRC || c.contentFingerprint != contentCRC)
+        NetContentCompatibility offered = {};
+        bool matches = c.contentFingerprint == contentCRC;
+        if (c.compatibilityOffered)
+            matches = readContentCompatibility(r, offered) && offered.gameplay == netContentCompatibility().gameplay;
+        if (!r.end() || fingerprint != contentCRC || !matches)
         {
             sendReject(peer, "Game content mismatch; select the server's mod and restart");
             return;
+        }
+        if (c.compatibilityOffered)
+        {
+            c.differentArtGroups = differentArtGroups(offered, netContentCompatibility());
+            if (c.differentArtGroups && (c.differentArtGroups & ~compatibleServerArtGroups()))
+            {
+                sendReject(peer, kIncompatibleMapArtwork);
+                return;
+            }
         }
         c.admitted = true;
         initializeCoopLives(slot);
@@ -3133,11 +3294,11 @@ void netInitialize(bool bConsole)
     contentCRC         = netContentCRC();
     addonProfileError.clear();
     serverAddonManifest.clear();
-    serverAddonId.clear();
+    serverAddonTransferId.clear();
     if (mode != NETWORK_NONE && netAddonFinalize(addonProfileError))
     {
         if (netaddon::encode(netAddonProfile(), serverAddonManifest, addonProfileError))
-            serverAddonId = netaddon::identity(netAddonProfile());
+            serverAddonTransferId = netaddon::transferIdentity(netAddonProfile());
     }
     netResetState();
     netLagReset();
@@ -3263,9 +3424,14 @@ void netDeinitialize(void)
     clientMapSize = 0;
     mapDownloadError.clear();
     clientContentChecked = false;
+    clientContentPrompt = false;
+    clientContentOffer = 0;
+    clientContentAssetCount = 0;
+    clientDifferentArtGroups = 0;
     clientAddonReceived = clientAddonReady = clientDownloadingAddon = false;
     clientAddonProfile = {};
     clientAddonId.clear();
+    clientAddonTransferId.clear();
     clientAddonCache.cancel();
     clientAddonFile = clientAddonNext = clientAddonWindowEnd = clientAddonProgressTime = 0;
     clientAddonBytes = clientAddonTotal = 0;
@@ -3526,6 +3692,8 @@ void netClientPump()
             if (gStartNewGame)
                 break;
         }
+        if (clientContentPrompt && !clientTransportConnected)
+            failContentCheck({}, "The server disconnected during the mod check. Reconnect to try again.");
     }
     if (wasRecording && !netDemoIsRecording() && !netDemoLastError().empty())
         LOG_F(ERROR, "NET demo recording failed: %s", netDemoLastError().c_str());

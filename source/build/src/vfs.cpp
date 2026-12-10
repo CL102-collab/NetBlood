@@ -3,6 +3,9 @@
 // for FILENAME_CASE_CHECK
 # define NEED_SHELLAPI_H
 # include "windows_inc.h"
+#elif !defined(USE_PHYSFS)
+# include <dirent.h>
+# include <string>
 #endif
 
 #include "baselayer.h"
@@ -277,6 +280,59 @@ void removesearchpaths_withuser(int32_t usermask)
     }
 }
 
+#ifndef _WIN32
+static bool equalPathComponent(const char *entry, const char *component, size_t length)
+{
+    for (size_t i = 0; i < length; ++i)
+        if (!entry[i] || toupperlookup[uint8_t(entry[i])] != toupperlookup[uint8_t(component[i])])
+            return false;
+    return !entry[length];
+}
+
+static char *findCaseInsensitive(const char *path, size_t prefixLength)
+{
+    std::string resolved(path, prefixLength);
+    const char *component = path + prefixLength;
+    while (*component)
+    {
+        if (*component == '/')
+        {
+            resolved += *component++;
+            continue;
+        }
+
+        const char *end = Bstrchr(component, '/');
+        if (!end) end = component + Bstrlen(component);
+        const size_t length = end - component;
+        const size_t parentLength = resolved.size();
+        resolved.append(component, length);
+        if (!buildvfs_exists(resolved.c_str()))
+        {
+            resolved.resize(parentLength);
+            // Only names matter here. Breaddir also stats every entry.
+            DIR *directory = opendir(resolved.empty() ? "." : resolved.c_str());
+            if (!directory) return nullptr;
+            std::string match;
+            while (const auto *entry = readdir(directory))
+            {
+                if (!equalPathComponent(entry->d_name, component, length)) continue;
+                if (!match.empty())
+                {
+                    match.clear();
+                    break;
+                }
+                match = entry->d_name;
+            }
+            closedir(directory);
+            if (match.empty()) return nullptr;
+            resolved += match;
+        }
+        component = end;
+    }
+    return buildvfs_exists(resolved.c_str()) ? Xstrdup(resolved.c_str()) : nullptr;
+}
+#endif
+
 int32_t findfrompath(const char *fn, char **where)
 {
     // pathsearchmode == 0: tests current dir and then the dirs of the path stack
@@ -295,25 +351,10 @@ int32_t findfrompath(const char *fn, char **where)
             return 0;
         }
 #ifndef _WIN32
-        else
+        if (char *resolved = findCaseInsensitive(fn, 0))
         {
-            char *tfn = Bstrtolower(Xstrdup(fn));
-
-            if (buildvfs_exists(tfn))
-            {
-                *where = tfn;
-                return 0;
-            }
-
-            Bstrupr(tfn);
-
-            if (buildvfs_exists(tfn))
-            {
-                *where = tfn;
-                return 0;
-            }
-
-            Xfree(tfn);
+            *where = resolved;
+            return 0;
         }
 #endif
     }
@@ -339,11 +380,18 @@ int32_t findfrompath(const char *fn, char **where)
         Xfree(ffn);
         return 0;
     }
+#ifndef _WIN32
+    if (char *resolved = findCaseInsensitive(pfn, 2))
+    {
+        *where = resolved;
+        Xfree(pfn);
+        Xfree(ffn);
+        return 0;
+    }
+#endif
 
     for (searchpath_t *sp = searchpathhead; sp; sp = sp->next)
     {
-        char *tfn = Xstrdup(ffn);
-
         strcpy(pfn, sp->path);
         strcat(pfn, ffn);
         //initprintf("Trying %s\n", pfn);
@@ -351,36 +399,18 @@ int32_t findfrompath(const char *fn, char **where)
         {
             *where = pfn;
             Xfree(ffn);
-            Xfree(tfn);
             return 0;
         }
 
 #ifndef _WIN32
-        //Check with all lowercase
-        strcpy(pfn, sp->path);
-        Bstrtolower(tfn);
-        strcat(pfn, tfn);
-        if (buildvfs_exists(pfn))
+        if (char *resolved = findCaseInsensitive(pfn, Bstrlen(sp->path)))
         {
-            *where = pfn;
+            *where = resolved;
+            Xfree(pfn);
             Xfree(ffn);
-            Xfree(tfn);
-            return 0;
-        }
-
-        //Check again with uppercase
-        strcpy(pfn, sp->path);
-        Bstrupr(tfn);
-        strcat(pfn, tfn);
-        if (buildvfs_exists(pfn))
-        {
-            *where = pfn;
-            Xfree(ffn);
-            Xfree(tfn);
             return 0;
         }
 #endif
-        Xfree(tfn);
     }
 
     Xfree(pfn); Xfree(ffn);

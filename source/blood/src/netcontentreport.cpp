@@ -5,6 +5,7 @@
 #include "keyboard.h"
 #include "levels.h"
 #include "menu.h"
+#include "osd.h"
 #include "view.h"
 #include <cerrno>
 #include <cstdio>
@@ -28,6 +29,8 @@ std::string reportReason;
 size_t currentPage = 0;
 bool shown = false, reportSaved = false, previousUp = false, previousDown = false;
 int lineHeight = 9;
+CGameMenu reportMenu;
+void (*reportDecision)(bool proceed) = nullptr;
 
 const char *status(netassets::IssueKind kind)
 {
@@ -36,6 +39,7 @@ const char *status(netassets::IssueKind kind)
     case netassets::Missing: return "missing";
     case netassets::Mismatch: return "different";
     case netassets::NotLoaded: return "not loaded";
+    case netassets::Extra: return "local only";
     }
     return "missing";
 }
@@ -184,9 +188,92 @@ void preparePages()
             pages.back().emplace_back();
     }
 }
+
+void drawReport(bool compatible)
+{
+    videoClearScreen(0);
+    const char *title = compatible ? "Game files do not match" : "Cannot join: game files do not match";
+    viewDrawText(ReportFont, title, 160, 13, -128, 0, 1, 1);
+    std::string summary = "Content compatibility check failed";
+    if (compatible)
+        summary = "The differences allow continued play";
+    else if (!reportIssues.empty())
+        summary = decimal(reportIssues.size()) + " required files/resources need attention";
+    viewDrawText(ReportFont, summary.c_str(), 160, 26, -128, 0, 1, 1);
+    int y = ContentTop;
+    for (const auto &line : pages[currentPage])
+    {
+        viewDrawText(ReportFont, line.c_str(), 12, y, -128, 0, 0, 0);
+        y += lineHeight;
+    }
+    if (!compatible)
+        viewDrawText(ReportFont, "Install/select the server's mod; restart NBlood.", 160, 146, -128, 0, 1, 1);
+    const std::string saved = reportSaved ? "Saved: " + std::string(ReportName) : "Full details are in the console and log.";
+    viewDrawText(ReportFont, saved.c_str(), 160, 157, -128, 0, 1, 1);
+    const std::string pager = "Page " + decimal(currentPage + 1) + "/" + decimal(pages.size()) +
+        (compatible ? "  PgUp/PgDn: browse  Esc: disconnect" : "  PgUp/PgDn: browse  Esc: dismiss");
+    viewDrawText(ReportFont, pager.c_str(), 160, compatible ? 169 : 179, -128, 0, 1, 1);
 }
 
-void netContentReportShow(std::vector<netassets::Issue> issues, const std::string &reason)
+void finishPrompt(bool proceed)
+{
+    auto const decision = reportDecision;
+    netContentReportClear();
+    decision(proceed);
+}
+
+class ReportBackground : public CGameMenuItem
+{
+public:
+    ReportBackground() { bCanSelect = false; }
+    void Draw() override
+    {
+        if (pages.empty())
+            preparePages();
+        drawReport(true);
+    }
+};
+
+class ReportChoice : public CGameMenuItemChain
+{
+public:
+    ReportChoice(const char *label, int x, bool proceed)
+        : CGameMenuItemChain(label, ReportFont, x, 183, 142, 1, nullptr, -1, nullptr, 0), proceed(proceed) {}
+
+    bool Event(CGameMenuEvent &event) override
+    {
+        switch (event.at0)
+        {
+        case kMenuEventEnter:
+            finishPrompt(proceed);
+            return false;
+        case kMenuEventEscape:
+            finishPrompt(false);
+            return false;
+        case kMenuEventTop:
+            if (currentPage)
+                --currentPage;
+            return false;
+        case kMenuEventBottom:
+            if (currentPage + 1 < pages.size())
+                ++currentPage;
+            return false;
+        case kMenuEventLeft:
+            pMenu->FocusTopItem();
+            return false;
+        case kMenuEventRight:
+            pMenu->FocusBottomItem();
+            return false;
+        default:
+            return CGameMenuItemChain::Event(event);
+        }
+    }
+
+private:
+    const bool proceed;
+};
+
+void showReport(std::vector<netassets::Issue> issues, const std::string &reason, bool compatible)
 {
     netContentReportClear();
     // Multiple resource IDs can refer to the same external file. The network
@@ -200,27 +287,66 @@ void netContentReportShow(std::vector<netassets::Issue> issues, const std::strin
         if (uint8_t(c) < 32 || uint8_t(c) == 127)
             c = ' ';
     shown = true;
-    std::string contents = "Cannot join: " + reportReason + "\n\n";
-    LOG_F(ERROR, "NET content mismatch: %s", reportReason.c_str());
+    const auto severity = compatible ? loguru::Verbosity_WARNING : loguru::Verbosity_ERROR;
+    std::string contents = (compatible ? "Game files differ: " : "Cannot join: ") + reportReason + "\n\n";
+    VLOG_F(severity, "NET content mismatch: %s", reportReason.c_str());
     for (const auto &issue : reportIssues)
     {
         const std::string row = std::string("NET asset ") + status(issue.kind) + ": " + issue.required.name +
             " | size=" + decimal(issue.required.size) + " bytes | md5=" + netassets::hex(issue.required.md5);
         contents += row + "\n";
-        LOG_F(ERROR, "%s", row.c_str());
+        VLOG_F(severity, "%s", row.c_str());
     }
-    const char *advice = "Install and select the same mod and game files as the server, then restart NBlood.";
-    contents += std::string("\n") + advice + "\nThe listed sizes and MD5 sums describe the files/resources required by the server.\n";
-    LOG_F(ERROR, "%s", advice);
+    const char *advice = compatible ? "Choose Proceed anyway or Disconnect." :
+        "Install and select the same mod and game files as the server, then restart NBlood.";
+    contents += std::string("\n") + advice + "\n";
+    contents += compatible ? "The listed sizes and MD5 sums describe server files unless marked local only.\n" :
+        "The listed sizes and MD5 sums describe the files/resources required by the server.\n";
+    VLOG_F(severity, "%s", advice);
     reportSaved = saveReport(contents);
     if (reportSaved)
         LOG_F(INFO, "NET content mismatch report saved to %s", ReportName);
     else
         LOG_F(ERROR, "NET could not save %s; the complete report is in this log", ReportName);
 }
+}
+
+void netContentReportShow(std::vector<netassets::Issue> issues, const std::string &reason)
+{
+    showReport(std::move(issues), reason, false);
+}
+
+void netContentReportPrompt(std::vector<netassets::Issue> issues, const std::string &reason, void (*decision)(bool proceed))
+{
+    showReport(std::move(issues), reason, true);
+    reportDecision = decision;
+    if (gDedicated)
+    {
+        finishPrompt(false);
+        return;
+    }
+    if (!reportMenu.m_nItems)
+    {
+        static ReportBackground background;
+        static ReportChoice accept("Proceed anyway", 12, true);
+        static ReportChoice disconnect("Disconnect", 166, false);
+        reportMenu.Add(&background, false);
+        reportMenu.Add(&accept, false);
+        reportMenu.Add(&disconnect, true);
+    }
+    OSD_ShowDisplay(0);
+    KB_ClearKeysDown();
+    KB_FlushKeyboardQueue();
+    gGameMenuMgr.Deactivate();
+    if (!gGameMenuMgr.Push(&reportMenu, 2))
+        finishPrompt(false);
+}
 
 void netContentReportClear()
 {
+    if (reportDecision && gGameMenuMgr.nMenuPointer && gGameMenuMgr.pMenuStack[0] == &reportMenu)
+        gGameMenuMgr.Deactivate();
+    reportDecision = nullptr;
     reportIssues.clear();
     pages.clear();
     reportReason.clear();
@@ -230,7 +356,7 @@ void netContentReportClear()
 
 bool netContentReportDraw()
 {
-    if (!shown || gDedicated)
+    if (!shown || gDedicated || reportDecision)
         return false;
     if (gGameStarted)
     {
@@ -253,22 +379,6 @@ bool netContentReportDraw()
         ++currentPage;
     previousUp = up;
     previousDown = down;
-    videoClearScreen(0);
-    viewDrawText(ReportFont, "Cannot join: game files do not match", 160, 13, -128, 0, 1, 1);
-    const std::string summary = reportIssues.empty() ? "Content compatibility check failed" :
-        decimal(reportIssues.size()) + " required files/resources need attention";
-    viewDrawText(ReportFont, summary.c_str(), 160, 26, -128, 0, 1, 1);
-    int y = ContentTop;
-    for (const auto &line : pages[currentPage])
-    {
-        viewDrawText(ReportFont, line.c_str(), 12, y, -128, 0, 0, 0);
-        y += lineHeight;
-    }
-    viewDrawText(ReportFont, "Install/select the server's mod; restart NBlood.", 160, 146, -128, 0, 1, 1);
-    const std::string saved = reportSaved ? "Saved: " + std::string(ReportName) : "Full details are in the console and log.";
-    viewDrawText(ReportFont, saved.c_str(), 160, 157, -128, 0, 1, 1);
-    const std::string pager = "Page " + decimal(currentPage + 1) + "/" + decimal(pages.size()) +
-        "  PgUp/PgDn: browse  Esc: dismiss";
-    viewDrawText(ReportFont, pager.c_str(), 160, 179, -128, 0, 1, 1);
+    drawReport(false);
     return true;
 }

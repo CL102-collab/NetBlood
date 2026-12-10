@@ -24,6 +24,7 @@ netaddon::Profile profile;
 bool finalized = false, explicitDefinition = false;
 netaddon::Profile activationProfile;
 std::string activationDirectory;
+std::vector<std::string> activationFilePaths;
 bool activating = false;
 std::map<std::string, std::string> activatedPaths;
 bool usePackagedDefaultDefinition = false;
@@ -151,7 +152,31 @@ std::string logical(const std::string &requested, const std::string &resolved)
     return netaddon::validPath(value) ? value : basename(value);
 }
 
-bool addFile(const std::string &name, const std::string &source, std::string &error)
+bool sameSource(const std::string &first, const std::string &second)
+{
+    if (first == second) return true;
+#ifdef _WIN32
+    // Windows resolves most path components case-insensitively. Compare the
+    // opened file IDs because a directory can opt into case-sensitive names.
+    if (lower(first) != lower(second)) return false;
+    auto attributes = [](const std::string &path, BY_HANDLE_FILE_INFORMATION &info) {
+        HANDLE const file = CreateFileA(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                        nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return false;
+        bool const ok = GetFileInformationByHandle(file, &info) &&
+            !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+        CloseHandle(file);
+        return ok;
+    };
+    BY_HANDLE_FILE_INFORMATION a{}, b{};
+    return attributes(first, a) && attributes(second, b) && a.dwVolumeSerialNumber == b.dwVolumeSerialNumber &&
+           a.nFileIndexHigh == b.nFileIndexHigh && a.nFileIndexLow == b.nFileIndexLow;
+#else
+    return false;
+#endif
+}
+
+bool addFile(const std::string &name, const std::string &source, std::string &error, bool fromScan = false)
 {
     if (!netaddon::validPath(name) || !netaddon::allowedFile(name))
     { error = "Addon contains an unsupported filename: " + name; return false; }
@@ -161,7 +186,8 @@ bool addFile(const std::string &name, const std::string &source, std::string &er
     for (size_t i = 0; i < profile.files.size(); ++i)
         if (lower(profile.files[i].path) == lower(file.path))
         {
-            if (profile.files[i].path == file.path && profile.files[i].size == file.size && profile.files[i].md5 == file.md5)
+            if (!fromScan && sameSource(sourceFiles[i], source) &&
+                profile.files[i].size == file.size && profile.files[i].md5 == file.md5)
                 return true;
             error = "Addon files collide at the portable path " + file.path;
             return false;
@@ -203,7 +229,7 @@ bool scan(const std::string &root, const std::string &relative, bool allowOrigin
             auto const folded = lower(name);
             if (folded.size() >= 4 && folded.compare(folded.size() - 4, 4, ".ini") == 0 &&
                 lower(source) != lower(resolve(BloodIniFile))) continue;
-            if (!addFile(name, source, error)) return false;
+            if (!addFile(name, source, error, true)) return false;
         }
     }
     return true;
@@ -249,6 +275,22 @@ void children(std::vector<std::string> &roots, const std::string &path)
         if (entry->name[0] != '.' && roots.size() < 512) candidate(roots, path + "/" + entry->name);
     Bclosedir(dir);
 }
+
+bool matchActivationFiles(const std::string &root, const netaddon::Profile &required,
+                          std::vector<std::string> &paths, std::string &error)
+{
+    if (netaddon::matches(root, required, error))
+    {
+        paths.clear();
+        for (auto const &file : required.files) paths.push_back(file.path);
+        return true;
+    }
+#ifndef USE_PHYSFS
+    return netaddon::matchesInstalled(root, required, paths, error);
+#else
+    return false;
+#endif
+}
 }
 
 void netAddonCaptureArguments(int argc, const char *const *argv)
@@ -289,14 +331,17 @@ bool netAddonActivateProfile(const netaddon::Profile &required, const std::strin
 {
     if (finalized) { error = "Addon resources have already been initialized"; return false; }
     if (!netaddon::validate(required, error)) return false;
-    if (!required.files.empty() && (root.empty() || !netaddon::matches(root, required, error))) return false;
+    auto const directory = absolute(root);
+    std::vector<std::string> paths;
+    if (!required.files.empty() && !matchActivationFiles(directory, required, paths, error)) return false;
     activationProfile = required;
-    activationDirectory = root.empty() ? std::string() : absolute(root);
+    activationDirectory = directory;
+    activationFilePaths = std::move(paths);
     usePackagedDefaultDefinition = std::none_of(required.selections.begin(), required.selections.end(),
         [](const netaddon::Selection &item) { return item.kind == netaddon::SelectionKind::Definition; });
     activatedPaths.clear();
-    for (auto const &file : required.files)
-        activatedPaths.emplace(lower(file.path), activationDirectory + "/" + file.path);
+    for (size_t i = 0; i < required.files.size(); ++i)
+        activatedPaths.emplace(lower(required.files[i].path), activationDirectory + "/" + activationFilePaths[i]);
 #ifndef USE_PHYSFS
     g_resolveReadPath = resolveActivatedRead;
 #endif
@@ -322,7 +367,12 @@ bool netAddonFinalize(std::string &error)
     auto build = [&]() -> bool {
         if (activating)
         {
-            if (!activationProfile.files.empty() && !netaddon::matches(activationDirectory, activationProfile, error)) return false;
+            if (!activationProfile.files.empty())
+            {
+                auto local = activationProfile;
+                for (size_t i = 0; i < local.files.size(); ++i) local.files[i].path = activationFilePaths[i];
+                if (!netaddon::matches(activationDirectory, local, error)) return false;
+            }
             std::vector<std::string> expectedArchives;
             for (auto const &item : activationProfile.selections)
             {
@@ -340,7 +390,7 @@ bool netAddonFinalize(std::string &error)
                         if (!archivesPreloaded) { error = "Addon archives were not loaded before definitions"; return false; }
                         break;
                 }
-                if (actual && portable(actual) != item.path)
+                if (actual && lower(portable(actual)) != lower(item.path))
                 { error = "Restart did not activate addon resource " + item.path; return false; }
                 if (!actual && item.kind != netaddon::SelectionKind::Archive && item.kind != netaddon::SelectionKind::PreloadArchive &&
                     item.kind != netaddon::SelectionKind::DefinitionModule)
@@ -356,7 +406,7 @@ bool netAddonFinalize(std::string &error)
             { error = "Restart did not preserve addon definition module load order"; return false; }
             profile = activationProfile;
             addonDirectory = activationDirectory;
-            for (auto const &file : profile.files) sourceFiles.push_back(addonDirectory + "/" + file.path);
+            for (auto const &path : activationFilePaths) sourceFiles.push_back(addonDirectory + "/" + path);
             return true;
         }
         bool explicitDirectory = g_modDir[0] && std::strcmp(g_modDir, "/") != 0;
@@ -450,8 +500,9 @@ bool netAddonFindInstalled(const netaddon::Profile &required, std::string &found
         if (root == startupDirectory) children(roots, root);
     }
     std::string ignored;
+    std::vector<std::string> paths;
     for (auto const &root : roots)
-        if (netaddon::matches(root, required, ignored)) { found = root; error.clear(); return true; }
+        if (matchActivationFiles(root, required, paths, ignored)) { found = root; error.clear(); return true; }
     error.clear(); found.clear(); return false;
 }
 

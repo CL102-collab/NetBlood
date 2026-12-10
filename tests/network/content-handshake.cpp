@@ -243,7 +243,7 @@ AddonOffer addonManifest(const Message &message) {
     netaddon::Profile profile;
     std::string error;
     check(netaddon::decode(reader, profile, error), "server addon profile invalid");
-    offer.identity = netaddon::identity(profile);
+    offer.identity = netaddon::transferIdentity(profile);
     check(offer.identity.size() == 32, "server addon identity invalid");
     return offer;
 }
@@ -480,7 +480,7 @@ void fakeServer(unsigned port, const std::string &mode) {
         check(approved.header.type == netwire::AddonReady && approved.header.session == 0x73492811u,
               "client did not approve stock addon profile");
         netwire::Reader ready(approved.body.data(), approved.body.size());
-        check(ready.text(32) == netaddon::identity(profile) && ready.u32() == fingerprint && ready.end(),
+        check(ready.text(32) == netaddon::transferIdentity(profile) && ready.u32() == fingerprint && ready.end(),
               "client approved wrong addon profile or content fingerprint");
     }
     netwire::Writer response;

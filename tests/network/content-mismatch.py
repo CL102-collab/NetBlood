@@ -2,10 +2,10 @@
 """Check actionable mod-content errors using a real server and joining clients.
 
 The fixture adds unused resources without changing stock game assets. Missing
-and changed loose DAT/RAW/DEF files activate automatically. An unselected ART
-file outside the advertised package still produces missing/different errors.
-Expected lengths and MD5s come from Python's hashlib, independently of the
-game's manifest. An exact-match client must join the same running server.
+and changed loose DAT/RAW/DEF files activate automatically. Missing ART or
+changed tile geometry still blocks joining. A pixel-only ART mismatch offers
+both joining and disconnecting. Expected lengths and MD5s come from Python's
+hashlib, independently of the game's manifest.
 """
 
 import argparse
@@ -33,6 +33,13 @@ def quit_before_map(game):
     game.key(28, True)  # SDL_SCANCODE_Y
     game.process.wait(timeout=10)
     game.stop()
+
+
+def tap(game, scan):
+    game.key(scan, True)
+    game.input_barrier()
+    game.key(scan, False)
+    game.input_barrier()
 
 
 def screenshot(root, name):
@@ -141,8 +148,8 @@ def main():
                       "saved missing-file diagnostic", args.timeout)
         text = mismatch.text()
         require("NET client slot=" not in text and "NET client map loaded " not in text and
-                "NET map download started" not in text,
-                "incompatible client downloaded a map or installed authoritative state")
+                "NET map download started" not in text and "Choose Proceed anyway" not in text,
+                "incompatible client was offered admission or received game state")
         require(not any("NBMATCH1.DAT" in line and ("missing" in line.lower() or "different" in line.lower())
                         for line in text.splitlines()), "matching DAT was incorrectly reported")
         require(all((mismatch.path / name).read_bytes() == data for name, data in changed.items()),
@@ -175,28 +182,63 @@ def main():
         result["visible_error"] = screenshot(root, "content-error")
         quit_before_map(mismatch)
 
-        # Equal-size modified base ART must retain exact file/size/MD5 details.
-        # Its addon profile already matches, so this also exercises admission
-        # failure without a preceding activation/restart.
+        # A geometry change remains incompatible even with a matching addon profile.
         different_art_files = dict(files)
-        different_art_files["TILES018.ART"] = files["TILES018.ART"][:-1] + b"\x41"
-        different_art = Game("different-art-client", args, root, library, port, initial_files=different_art_files)
+        different_art_files["TILES018.ART"] = struct.pack("<4I2HI", 1, 1, 6000, 6000, 2, 1, 0) + b"\x40\x41"
+        different_art = Game("geometry-mismatch-client", args, root, library, port, initial_files=different_art_files)
         games.append(different_art)
-        different_art.wait(lambda text: has_details(text, "TILES018.ART", files["TILES018.ART"], "different"),
-                           "different ART file details", args.timeout)
-        different_art.wait(lambda text: "NET content mismatch report saved to" in text,
-                           "saved different-file diagnostic", args.timeout)
-        require("NET client map loaded " not in different_art.text() and
+        text = different_art.wait(lambda text: "NET content mismatch report saved to" in text,
+                                  "saved geometry mismatch diagnostic", args.timeout)
+        report = different_art.path / "net-content-mismatch.txt"
+        require(has_details(report.read_text(), "TILES018.ART", files["TILES018.ART"], "different"),
+                "geometry mismatch report omitted filename, size or MD5")
+        require("Choose Proceed anyway" not in text and "NET client map loaded " not in text and
                 "NET addon download started" not in different_art.console(),
-                "different base artwork was downloaded or admitted")
-        different_report = different_art.path / "net-content-mismatch.txt"
-        require(different_report.is_file() and
-                has_details(different_report.read_text(), "TILES018.ART", files["TILES018.ART"], "different"),
-                "different ART report omitted filename, size or MD5")
-        require((different_art.path / "TILES018.ART").read_bytes() == different_art_files["TILES018.ART"],
-                "different ART admission check modified installed bytes")
-        result["different_art_report"] = str(different_report)
+                "incompatible tile geometry was downloaded or offered admission")
+        result["geometry_mismatch_report"] = str(report)
         quit_before_map(different_art)
+
+        # The same tile dimensions, animation and transparency mask allow a
+        # palette index replacement. Exercise both modal choices over ENet.
+        changed_pixel_files = dict(files)
+        changed_pixel_files["TILES018.ART"] = files["TILES018.ART"][:-1] + b"\x41"
+        for choice in ("disconnect", "proceed"):
+            bootstraps = server.text().count("NET bootstrap sent slot=")
+            cosmetic = Game(f"cosmetic-{choice}-client", args, root, library, port, initial_files=changed_pixel_files)
+            games.append(cosmetic)
+            text = cosmetic.wait(lambda text: "NET content mismatch report saved to" in text,
+                                 "cosmetic mismatch decision", args.timeout)
+            report = cosmetic.path / "net-content-mismatch.txt"
+            report_text = report.read_text()
+            require("Choose Proceed anyway or Disconnect." in report_text and
+                    has_details(report_text, "TILES018.ART", files["TILES018.ART"], "different"),
+                    "cosmetic mismatch did not offer both choices with complete file details")
+            require("NET content verified" not in text and "NET client slot=" not in text and
+                    "NET map download started" not in text and server.text().count("NET bootstrap sent slot=") == bootstraps,
+                    "cosmetic client joined before choosing")
+            require("NET addon download started" not in cosmetic.console(),
+                    "base artwork was offered as an addon download")
+            require((cosmetic.path / "TILES018.ART").read_bytes() == changed_pixel_files["TILES018.ART"],
+                    "cosmetic admission check modified installed bytes")
+            cosmetic.input_barrier()
+            if choice == "disconnect":
+                result["visible_cosmetic_warning"] = screenshot(root, "cosmetic-warning")
+                disconnects = server.text().count("NET disconnected slot=")
+                tap(cosmetic, 40)  # Return chooses Disconnect by default.
+                server.wait(lambda text: text.count("NET disconnected slot=") > disconnects,
+                            "cosmetic client disconnect before admission", args.timeout)
+                require("NET content verified" not in cosmetic.text() and
+                        server.text().count("NET bootstrap sent slot=") == bootstraps,
+                        "declining cosmetic differences admitted the client")
+                quit_before_map(cosmetic)
+            else:
+                tap(cosmetic, 80)  # Left selects Proceed anyway.
+                tap(cosmetic, 40)  # Return confirms the selection.
+                cosmetic.wait(lambda text: "NET client map loaded " in text and "NET client slot=" in text,
+                              "cosmetic client authoritative state after consent", args.timeout)
+                cosmetic.command_text("net_status")
+                cosmetic.stop()
+            result[f"cosmetic_{choice}_report"] = str(report)
 
         # The lazy RAW resource is outside the old aggregate fingerprint, but
         # is included in the addon profile and must be fetched before joining.

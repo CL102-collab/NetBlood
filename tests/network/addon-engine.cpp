@@ -50,6 +50,60 @@ bool has(const std::string &path)
 {
     return std::any_of(profile.files.begin(), profile.files.end(), [&](const netaddon::File &file) { return file.path == path; });
 }
+
+void installedPathSpelling(const std::string &root)
+{
+    reset();
+    const std::string installedRoot = root + "/addons/CasedInstall";
+    CHECK(mkdir(installedRoot.c_str(), 0700) == 0);
+    CHECK(mkdir((installedRoot + "/Assets").c_str(), 0700) == 0);
+    CHECK(mkdir((installedRoot + "/Assets/Defs").c_str(), 0700) == 0);
+    const std::string localDefinition = "Assets/Defs/MaIn.Def";
+    const std::string localCampaign = "CaMpAiGn.ini";
+    write(installedRoot + "/" + localDefinition, "// nested addon definition\n");
+    write(installedRoot + "/" + localCampaign, "[Episode1]\nMap1=maps/test\n");
+
+    constexpr char serverDefinition[] = "ASSETS/DEFS/MAIN.DEF";
+    constexpr char serverCampaign[] = "CAMPAIGN.INI";
+    netaddon::Profile required;
+    required.name = "Server addon";
+    required.selections = {{netaddon::SelectionKind::Ini, serverCampaign},
+                           {netaddon::SelectionKind::Definition, serverDefinition}};
+    required.files.resize(2);
+    required.files[0].path = serverDefinition;
+    required.files[1].path = serverCampaign;
+    std::string error;
+    CHECK(netaddon::inspectFile(installedRoot + "/" + localDefinition, required.files[0], error));
+    CHECK(netaddon::inspectFile(installedRoot + "/" + localCampaign, required.files[1], error));
+    CHECK(!netaddon::matches(installedRoot, required, error)); // Cache lookup still uses exact names.
+    std::vector<std::string> paths;
+    CHECK(netaddon::matchesInstalled(installedRoot, required, paths, error));
+    CHECK(paths == std::vector<std::string>({localDefinition, localCampaign}));
+
+    const char* startup[] = {"nblood"};
+    netAddonCaptureArguments(1, startup);
+    std::string found;
+    CHECK(netAddonFindInstalled(required, found, error));
+    CHECK(found == installedRoot);
+    CHECK(netAddonActivateProfile(required, found, error));
+    char* resolved = nullptr;
+    CHECK(g_resolveReadPath && g_resolveReadPath(serverDefinition, &resolved) == 1);
+    CHECK(std::string(resolved) == installedRoot + "/" + localDefinition);
+    Xfree(resolved);
+    std::strcpy(BloodIniFile, serverCampaign);
+    g_defNamePtr = const_cast<char*>(serverDefinition);
+    CHECK(netAddonFinalize(error));
+    CHECK(netAddonSource(0) == installedRoot + "/" + localDefinition);
+    CHECK(netAddonSource(1) == installedRoot + "/" + localCampaign);
+
+    auto linked = required;
+    linked.files[0].path = "assets/defs/Linked.DEF";
+    CHECK(symlink("MaIn.Def", (installedRoot + "/Assets/Defs/LiNkEd.Def").c_str()) == 0);
+    CHECK(!netaddon::matchesInstalled(installedRoot, linked, paths, error));
+    write(installedRoot + "/Assets/Defs/MAIN.def", "// nested addon definition\n");
+    CHECK(!netaddon::matchesInstalled(installedRoot, required, paths, error));
+    reset();
+}
 }
 
 const char *G_DefFile() { return g_defNamePtr ? g_defNamePtr : "blood.def"; }
@@ -116,6 +170,7 @@ int main(int argc, char **argv)
     CHECK(netAddonResourceArguments(required, installed, args, error));
     CHECK(args.size() == 9 && args[0] == "-game_dir" && args[1] == "/" && args[2] == "-noautoload");
     CHECK(args[3] == "-j" && args[4] == installed);
+    CHECK(args[5] == "-ini" && args[6] == "CAMPAIGN.INI" && args[7] == "-h" && args[8] == "addon.def");
 
     reset();
     // Restart restores exact server selection order, independent of its directory's display name.
@@ -183,6 +238,7 @@ int main(int argc, char **argv)
     CHECK(netAddonActivateProfile(required, std::string(root) + "/addons/TestMod", error));
     write("addons/TestMod/maps/test.map", "changed after handoff");
     CHECK(!netAddonFinalize(error)); CHECK(!error.empty());
+    installedPathSpelling(root);
     std::printf("addon engine inventory: %u checks passed\n", checks);
     engineDestroyAllocator();
     return 0;
