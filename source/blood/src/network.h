@@ -196,4 +196,10 @@ void netListVoteMaps();
 void netPrintVoteStatus();
 int netDrawMapVote(int y);
 const netscoreboard::State& netGetScoreboard();
+struct NetScoreboardLimits
+{
+    int remainingSeconds = -1; // No active time limit.
+    uint32_t scoreLimit = 0;
+};
+NetScoreboardLimits netGetScoreboardLimits();
 bool netScoreboardRowIsLocal(const netscoreboard::Row& row);

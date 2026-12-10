@@ -2005,7 +2005,9 @@ bool viewDrawScoreboard()
     scoreboardCanvasBegin();
     rect(-1, -1, width + 2, height + 2, 0x716454);
     rect(0, 0, width, height, 0x141416);
-    text(intermission ? "FINAL SCOREBOARD" : "SCOREBOARD", 8, 7, 0xf3e5c8, false);
+    auto const limits = netGetScoreboardLimits();
+    int const titleTop = limits.remainingSeconds >= 0 || limits.scoreLimit ? 3 : 7;
+    text(intermission ? "FINAL SCOREBOARD" : "SCOREBOARD", 8, titleTop, 0xf3e5c8, false);
     char teamSummary[48];
     const char *mode = teams ? "TEAMS" : gGameOptions.nGameType == kGameTypeCoop ? "CO-OP" : "BLOODBATH";
     if (compact && teams)
@@ -2013,7 +2015,19 @@ bool viewDrawScoreboard()
         Bsnprintf(teamSummary, sizeof(teamSummary), "BLUE %d   RED %d   JOINING %d", teamCounts[0], teamCounts[1], teamCounts[2]);
         mode = teamSummary;
     }
-    text(mode, width - 8, 8, 0xc0b6a2, true, true);
+    text(mode, width - 8, titleTop + 1, 0xc0b6a2, true, true);
+    if (limits.remainingSeconds >= 0)
+    {
+        char timer[32];
+        Bsnprintf(timer, sizeof(timer), "TIME LEFT %d:%02d", limits.remainingSeconds / 60, limits.remainingSeconds % 60);
+        text(timer, 8, 12, 0xf3cf82);
+    }
+    if (limits.scoreLimit)
+    {
+        char score[32];
+        Bsnprintf(score, sizeof(score), "SCORE LIMIT %u", limits.scoreLimit);
+        text(score, width - 8, 12, 0xc0b6a2, true, true);
+    }
     rect(8, 20, width - 16, 1, 0x645848);
     auto columns = [&](int top)
     {

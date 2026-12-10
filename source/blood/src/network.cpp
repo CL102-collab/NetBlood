@@ -2996,6 +2996,20 @@ bool netClientHasSnapshot()
 { return clientSnapshotReady; }
 const netscoreboard::State& netGetScoreboard()
 { return intermission.active ? intermission.scoreboard : scoreboard; }
+NetScoreboardLimits netGetScoreboardLimits()
+{
+    NetScoreboardLimits limits;
+    if (!netIsLive()) return limits;
+
+    auto const rules = netIsServer() ? serverRules() : clientServerRules;
+    limits.scoreLimit = rules.scoreLimit;
+    if (rules.timeLimitMinutes && !netIntermissionActive())
+    {
+        int const elapsedSeconds = std::max(0, gLevelTime) / kTicsPerSec;
+        limits.remainingSeconds = std::max(0, int(rules.timeLimitMinutes) * 60 - elapsedSeconds);
+    }
+    return limits;
+}
 bool netScoreboardRowIsLocal(const netscoreboard::Row& row)
 {
     if (myconnectindex < 0 || myconnectindex >= kMaxPlayers || row.slot != myconnectindex) return false;
