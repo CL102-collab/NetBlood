@@ -33,6 +33,8 @@ bool teams();
 bool frozen();
 bool intermission();
 unsigned remainingSeconds();
+int matchSecondsRemaining(); // -1 when there is no active time limit.
+int scoreLimit();
 int lives(int player); // -1 means unlimited.
 int32_t score(int player); // Server score; client scoreboards receive roster scores.
 bool downed(int player);
