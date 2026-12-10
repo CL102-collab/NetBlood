@@ -59,6 +59,7 @@ int capacity = MAXPLAYERS, local = 0, recordView = -1;
 int32_t packetCopies = 1, snapshotRate = 20;
 uint32_t generation = 0, serverTick = 0, snapshotSequence = 0, inputSequence = 0;
 uint32_t lastSnapshot = 0, connectStart = 0, playbackStart = 0, lastApplied = 0;
+uint32_t playbackProtocol = Protocol;
 double nextTick = 0, nextSnapshot = 0;
 std::string remote, pendingConnect, currentMap, pendingMap, lastError, pendingError, loadedMapPath;
 char serverPassword[sizeof(g_netPassword)] = {};
@@ -353,7 +354,9 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
     uint8_t const type = head.u8();
     std::vector<uint8_t> body(bytes + HeaderSize, bytes + size);
     netwire::Reader in(body.data(), body.size());
-    if (protocol != Protocol && type != Hello && type != Reject && type != Authenticate) return;
+    if (playback()) {
+        if (protocol != playbackProtocol) return;
+    } else if (protocol != Protocol && type != Hello && type != Reject && type != Authenticate) return;
     if (server()) {
         if (!validSlot(sender) || source != slots[sender].peer) return;
         auto& slot = slots[sender];
@@ -728,7 +731,8 @@ void contentReady(int p) {
         g_player[local].ps->gm = MODE_GAME;
         resetPrediction();
         if (recordWelcomePending) { remember(Welcome, welcomeBytes, recordWelcomeRebase); recordWelcomePending = false; }
-        send(-1, Ready, {});
+        if (client() && transmit(g_netClientPeer, Ready, {}, true))
+            rules::restoreLocalAutoAimOverride();
         OSD_Printf("NET content ready map=%s local=%d\n", currentMap.c_str(), local);
     }
     (void)p;
@@ -761,6 +765,7 @@ void disconnect(const std::string& reason) {
     }
     g_netServer = g_netClient = nullptr; g_netClientPeer = nullptr;
     running = loaded = isPlayback = haveWelcome = transportConnected = false;
+    playbackProtocol = Protocol;
     mapQueued = contentLoadPending = playbackFinished = recordMapPending = false; welcomeBytes.clear(); recordView = -1; recordWelcomePending = false;
     for (auto& slot : slots) slot = Slot{};
     clearHistory(); social::init(); audio::reset(); currentMap.clear(); generation = serverTick = 0;
@@ -952,7 +957,10 @@ bool play(const char* path) {
     if (!supportedGame()) { OSD_Printf("Packet demos require Duke Nukem 3D or Redneck Rampage game data.\n"); return false; }
     NetDemoInfo info; std::string error;
     if (!netDemoStartPlayback(path, info, error)) { OSD_Printf("NET playback error: %s\n", error.c_str()); return false; }
-    if (info.protocolVersion != Protocol) { netDemoStopPlayback(); OSD_Printf("Packet demo protocol mismatch\n"); return false; }
+    if (info.protocolVersion != Protocol && info.protocolVersion != LegacyDemoProtocol) {
+        netDemoStopPlayback(); OSD_Printf("Packet demo protocol mismatch\n"); return false;
+    }
+    playbackProtocol = info.protocolVersion;
     isPlayback = true; playbackFinished = false; local = info.localSlot; playbackStart = timerGetTicks(); lastError.clear();
     OSD_Printf("NET playback %s\n", path); return true;
 }

@@ -282,7 +282,7 @@ def inspect_demo(path):
     metadata = data[20:20 + size]
     require(zlib.crc32(metadata) == checksum, 'packet demo metadata checksum mismatch')
     protocol, rate, map_crc, content_crc, slot, name_size, reserved = struct.unpack_from('<7I', metadata)
-    require(protocol == 1 and rate == 30 and slot < 16 and not reserved and name_size + 28 == size,
+    require(protocol in (1, 2) and rate == 30 and slot < 16 and not reserved and name_size + 28 == size,
             'invalid packet demo metadata')
     offset, elapsed_before, tick_before = 20 + size, None, None
     packets = []

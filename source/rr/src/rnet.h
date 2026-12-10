@@ -13,7 +13,8 @@ namespace rnet
 {
 namespace rules { struct HostSettings; }
 
-constexpr uint32_t Protocol = 1;
+constexpr uint32_t Protocol = 2;
+constexpr uint32_t LegacyDemoProtocol = 1;
 constexpr unsigned TickRate = 30;
 constexpr size_t MaxMessage = 16u * 1024u * 1024u;
 enum Message : uint8_t

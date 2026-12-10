@@ -53,6 +53,8 @@ void G_ShowParameterHelp(void)
         "-port [1-65535]\tMultiplayer UDP port (default 23513)\n"
         "-password [text]\tRequire or supply the server password\n"
         "-gametype [mode]\tServer mode: coop, deathmatch, or teams\n"
+        "-autoaim off|on|hitscan\tSet the server's auto aim mode (default off)\n"
+        "-autoaimoverride on|off\tAllow clients to change their own auto aim (default off)\n"
         "-maprotation [list]\tComma-separated server map rotation\n"
         "-stunserver [value]\tPublic endpoint discovery: auto, off, or host:port\n"
         "-register-uri\tRegister rednukem:// links for this OS user\n"
