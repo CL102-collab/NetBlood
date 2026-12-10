@@ -8392,7 +8392,7 @@ static void P_SetupMiscInputSettings(void)
     DukePlayer_t *ps = g_player[myconnectindex].ps;
 
     ps->aim_mode = ud.mouseaiming;
-    ps->auto_aim = ud.config.AutoAim;
+    if (!rnet::active()) ps->auto_aim = ud.config.AutoAim;
     ps->weaponswitch = ud.weaponswitch;
 }
 

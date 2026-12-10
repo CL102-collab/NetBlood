@@ -4,6 +4,7 @@
 #define ENET_IMPLEMENTATION
 #include "enet.h"
 #include "netprotocol.h"
+#include "../../source/rr/src/rnet.h"
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -30,13 +31,14 @@ int main(int argc, char** argv)
         netwire::Reader message(event.packet->data, event.packet->dataLength);
         uint32_t const magic = message.u32(), protocol = message.u32(), map = message.u32(), tick = message.u32();
         uint8_t const type = message.u8();
-        if (magic == 0x314d4e52 && protocol == 1 && type == 1)
+        if (magic == 0x314d4e52 && protocol == rnet::Protocol && type == rnet::Hello)
         {
+            uint32_t const version = mode == "version" ? rnet::LegacyDemoProtocol : rnet::Protocol;
             netwire::Writer reply;
-            reply.u32(magic); reply.u32(protocol); reply.u32(map); reply.u32(tick); reply.u8(2);
+            reply.u32(magic); reply.u32(version); reply.u32(map); reply.u32(tick); reply.u8(rnet::Authenticate);
             if (mode != "malformed")
             {
-                reply.u32(mode == "version" ? 999 : 1);
+                reply.u32(version);
                 reply.text("Untrusted", 31);
                 reply.text(mode == "missing-password" ? "" : "incorrect", 128);
             }
@@ -44,9 +46,9 @@ int main(int argc, char** argv)
             enet_peer_send(peer, 0, packet);
             enet_host_flush(host);
         }
-        else if (magic == 0x314d4e52 && type == 3)
+        else if (magic == 0x314d4e52 && type == rnet::Reject)
             rejection = message.text(1024);
-        else if (magic == 0x314d4e52 && type == 4)
+        else if (magic == 0x314d4e52 && type == rnet::Welcome)
             unexpectedWelcome = true;
         enet_packet_destroy(event.packet);
     }

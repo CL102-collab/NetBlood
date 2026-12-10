@@ -4,6 +4,7 @@
 #define ENET_IMPLEMENTATION
 #include "enet.h"
 #include "netprotocol.h"
+#include "../../source/rr/src/rnet.h"
 #include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
@@ -33,14 +34,14 @@ int main(int argc, char** argv)
         if (event.type != ENET_EVENT_TYPE_RECEIVE) continue;
         netwire::Reader in(event.packet->data, event.packet->dataLength);
         uint32_t magic = in.u32(), protocol = in.u32(), map = in.u32(), tick = in.u32(); uint8_t type = in.u8();
-        if (magic == 0x314d4e52 && protocol == 1 && type == 1)
+        if (magic == 0x314d4e52 && protocol == rnet::Protocol && type == rnet::Hello)
         {
-            netwire::Writer out; out.u32(magic); out.u32(protocol); out.u32(map); out.u32(tick); out.u8(2);
-            out.u32(1); out.text("Holder" + std::to_string(event.peer->incomingPeerID), 31); out.text("fixture-password", 128);
+            netwire::Writer out; out.u32(magic); out.u32(protocol); out.u32(map); out.u32(tick); out.u8(rnet::Authenticate);
+            out.u32(protocol); out.text("Holder" + std::to_string(event.peer->incomingPeerID), 31); out.text("fixture-password", 128);
             ENetPacket* packet = enet_packet_create(out.data.data(), out.data.size(), ENET_PACKET_FLAG_RELIABLE);
             enet_peer_send(event.peer, 0, packet);
         }
-        else if (magic == 0x314d4e52 && type == 4)
+        else if (magic == 0x314d4e52 && type == rnet::Welcome)
         {
             unsigned slot = in.u8();
             if (slot < 16 && !(welcomeMask & (1u << slot)))
@@ -49,7 +50,7 @@ int main(int argc, char** argv)
                 if (welcomed == count) std::printf("READY holders=%u mask=%04x\n", welcomed, welcomeMask);
             }
         }
-        else if (type == 3) { std::fprintf(stderr, "REJECT %s\n", in.text(1024).c_str()); stop = true; }
+        else if (type == rnet::Reject) { std::fprintf(stderr, "REJECT %s\n", in.text(1024).c_str()); stop = true; }
         enet_packet_destroy(event.packet);
     }
     for (unsigned i = 0; i < count; ++i) enet_peer_disconnect_now(&host->peers[i], 0);

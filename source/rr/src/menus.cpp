@@ -549,6 +549,11 @@ static MenuOptionSet_t MEOS_GAMESETUP_AIM_AUTO_DN64 = MAKE_MENUOPTIONSET( MEOSN_
 static MenuOption_t MEO_GAMESETUP_AIM_AUTO_DN64 = MAKE_MENUOPTION( &MF_Redfont, &MEOS_GAMESETUP_AIM_AUTO_DN64, &ud.config.AutoAim );
 static MenuEntry_t ME_GAMESETUP_AIM_AUTO_DN64 = MAKE_MENUENTRY( "Auto aim:", &MF_Redfont, &MEF_BigOptionsRt, &MEO_GAMESETUP_AIM_AUTO_DN64, Option );
 
+static char const *MEOSN_GAMESETUP_AIM_AUTO_NETWORK[] = { "Never", "Always", "Hitscan only", "Extra wide", "Use Server Setting" };
+static constexpr int32_t kAutoAimUseServerSetting = ARRAY_SSIZE(MEOSN_GAMESETUP_AIM_AUTO_NETWORK) - 1;
+static MenuOptionSet_t MEOS_GAMESETUP_AIM_AUTO_NETWORK = MAKE_MENUOPTIONSET( MEOSN_GAMESETUP_AIM_AUTO_NETWORK, nullptr, 0x2 );
+static MenuOption_t MEO_GAMESETUP_AIM_AUTO_NETWORK = MAKE_MENUOPTION( &MF_Bluefont, &MEOS_GAMESETUP_AIM_AUTO_NETWORK, nullptr );
+
 static char const *MEOSN_GAMESETUP_WEAPSWITCH_PICKUP[] = { "Never", "If new", "By rating", };
 static MenuOptionSet_t MEOS_GAMESETUP_WEAPSWITCH_PICKUP = MAKE_MENUOPTIONSET( MEOSN_GAMESETUP_WEAPSWITCH_PICKUP, NULL, 0x2 );
 static MenuOption_t MEO_GAMESETUP_WEAPSWITCH_PICKUP = MAKE_MENUOPTION( &MF_Redfont, &MEOS_GAMESETUP_WEAPSWITCH_PICKUP, NULL );
@@ -1689,6 +1694,7 @@ static char const *MEOSN_NetListenWeapons[] = { "No Respawn", "Stay", "Respawn",
 static char const *MEOSN_NetListenItems[] = { "No Respawn", "Respawn", "Respawn Markers" };
 static char const *MEOSN_NetListenMonsters[] = { "Mode Default", "None", "Spawn", "Respawn" };
 static int32_t MEOSV_NetListenMonsters[] = { -1, 0, 1, 2 };
+static char const *MEOSN_NetListenAutoAim[] = { "Off", "On", "Hitscan Only" };
 
 static MenuOptionSet_t MEOS_NetListenModes = MAKE_MENUOPTIONSET( MEOSN_NetListenModes, NULL, 0 );
 static MenuOptionSet_t MEOS_NetListenEpisodes = MAKE_MENUOPTIONSET( MEOSN_NetListenEpisodes, MEOSV_NetListenEpisodes, 0 );
@@ -1696,6 +1702,7 @@ static MenuOptionSet_t MEOS_NetListenLevels[MAXVOLUMES];
 static MenuOptionSet_t MEOS_NetListenWeapons = MAKE_MENUOPTIONSET( MEOSN_NetListenWeapons, NULL, 0 );
 static MenuOptionSet_t MEOS_NetListenItems = MAKE_MENUOPTIONSET( MEOSN_NetListenItems, NULL, 0 );
 static MenuOptionSet_t MEOS_NetListenMonsters = MAKE_MENUOPTIONSET( MEOSN_NetListenMonsters, MEOSV_NetListenMonsters, 0 );
+static MenuOptionSet_t MEOS_NetListenAutoAim = MAKE_MENUOPTIONSET( MEOSN_NetListenAutoAim, NULL, 0 );
 
 #define MAKE_NETLISTEN_OPTION( Name, Label, Options, Value ) \
 static MenuOption_t MEO_NETLISTEN_ ## Name = MAKE_MENUOPTION( &MF_Bluefont, Options, &Value ); \
@@ -1710,7 +1717,7 @@ MAKE_NETLISTEN_OPTION( ITEMS, "Item Respawn", &MEOS_NetListenItems, MenuHostRule
 MAKE_NETLISTEN_OPTION( MONSTERS, "Monsters", &MEOS_NetListenMonsters, MenuHostRules.monsters );
 MAKE_NETLISTEN_OPTION( INVENTORY, "Inventory Respawn", &MEOS_OffOn, MenuHostRules.inventory );
 MAKE_NETLISTEN_OPTION( KEYS, "Keep Keys", &MEOS_OffOn, MenuHostRules.keys );
-MAKE_NETLISTEN_OPTION( AUTOAIM, "Auto Aim", &MEOS_OffOn, MenuHostRules.autoAim );
+MAKE_NETLISTEN_OPTION( AUTOAIM, "Auto Aim", &MEOS_NetListenAutoAim, MenuHostRules.autoAim );
 
 #undef MAKE_NETLISTEN_OPTION
 
@@ -1724,6 +1731,8 @@ static MenuRangeInt32_t MEO_NETLISTEN_LIVES = MAKE_MENURANGE( &MenuHostRules.lif
 static MenuRangeInt32_t MEO_NETLISTEN_SCORE = MAKE_MENURANGE( &MenuHostScoreLimitIndex, &MF_Bluefont,
     0, ARRAY_SIZE(MenuHostScoreLimits) - 1, 0, ARRAY_SIZE(MenuHostScoreLimits), DisplayTypeInteger, MenuHostScoreLimits );
 static MenuFont_t MF_NetListenLongLabel;
+static MenuOption_t MEO_NETLISTEN_AUTOAIM_OVERRIDE = MAKE_MENUOPTION( &MF_Bluefont, &MEOS_OffOn, &MenuHostRules.allowAutoAimOverride );
+static MenuEntry_t ME_NETLISTEN_AUTOAIM_OVERRIDE = MAKE_MENUENTRY( "Allow Auto Aim Override", &MF_NetListenLongLabel, &MEF_BigOptionsRt, &MEO_NETLISTEN_AUTOAIM_OVERRIDE, Option );
 static MenuEntry_t ME_NETLISTEN_LIMIT = MAKE_MENUENTRY( "Number of Lives", &MF_NetListenLongLabel, &MEF_BigOptionsRt, &MEO_NETLISTEN_LIVES, RangeInt32 );
 static MenuRangeInt32_t MEO_NETLISTEN_TIME = MAKE_MENURANGE( &MenuHostTimeLimitIndex, &MF_Bluefont,
     0, ARRAY_SIZE(MenuHostTimeLimits) - 1, 0, ARRAY_SIZE(MenuHostTimeLimits), DisplayTypeInteger, MenuHostTimeLimits );
@@ -1755,6 +1764,7 @@ static MenuEntry_t *MEL_NETLISTENRULES[] = {
     &ME_NETLISTEN_INVENTORY,
     &ME_NETLISTEN_KEYS,
     &ME_NETLISTEN_AUTOAIM,
+    &ME_NETLISTEN_AUTOAIM_OVERRIDE,
     &ME_NETLISTEN_LIMIT,
     &ME_NETLISTEN_TIME,
 };
@@ -4855,6 +4865,12 @@ static int32_t Menu_EntryOptionModify(MenuEntry_t *entry, int32_t newOption)
     int32_t x;
     DukePlayer_t *ps = g_player[myconnectindex].ps;
 
+    if (entry->entry == &MEO_GAMESETUP_AIM_AUTO_NETWORK)
+    {
+        int const mode = newOption == kAutoAimUseServerSetting ? -1 : newOption;
+        return rnet::rules::setLocalAutoAimOverride(mode) ? 0 : -1;
+    }
+
     if (entry == &ME_GAMESETUP_DEMOREC)
     {
         if ((ps->gm&MODE_GAME))
@@ -5008,8 +5024,8 @@ static void Menu_EntryOptionDidModify(MenuEntry_t *entry)
     int domodechange = 0;
 #endif
 
-    if (entry == &ME_GAMESETUP_AIM_AUTO ||
-        entry == &ME_GAMESETUP_AIM_AUTO_DN64 ||
+    if (((entry == &ME_GAMESETUP_AIM_AUTO || entry == &ME_GAMESETUP_AIM_AUTO_DN64) &&
+         entry->entry != &MEO_GAMESETUP_AIM_AUTO_NETWORK) ||
         entry == &ME_GAMESETUP_WEAPSWITCH_PICKUP ||
         entry == &ME_PLAYER_NAME ||
         entry == &ME_PLAYER_COLOR ||
@@ -5203,6 +5219,13 @@ This is polled when the menu code is populating the screen but for some reason d
 */
 static int32_t Menu_EntryOptionSource(MenuEntry_t *entry, int32_t currentValue)
 {
+    if (entry->entry == &MEO_GAMESETUP_AIM_AUTO_NETWORK)
+    {
+        if (!rnet::rules::canOverrideAutoAim())
+            return rnet::rules::localAutoAim();
+        int const mode = rnet::rules::localAutoAimOverride();
+        return mode < 0 ? kAutoAimUseServerSetting : mode;
+    }
     if (entry == &ME_GAMESETUP_WEAPSWITCH_PICKUP)
         return (ud.weaponswitch & 1) ? ((ud.weaponswitch & 4) ? 2 : 1) : 0;
     else if (entry == &ME_SOUND_DUKETALK)
@@ -8996,6 +9019,12 @@ void M_DisplayMenus(void)
     if (mousestatus && g_mouseClickState == MOUSE_PRESSED)
         m_mousedownpos = m_mousepos;
 
+    bool const networkAutoAim = rnet::active();
+    bool const autoAimLocked = networkAutoAim && !rnet::rules::canOverrideAutoAim();
+    ME_GAMESETUP_AIM_AUTO.entry = networkAutoAim ? &MEO_GAMESETUP_AIM_AUTO_NETWORK : &MEO_GAMESETUP_AIM_AUTO;
+    ME_GAMESETUP_AIM_AUTO_DN64.entry = networkAutoAim ? &MEO_GAMESETUP_AIM_AUTO_NETWORK : &MEO_GAMESETUP_AIM_AUTO_DN64;
+    MenuEntry_DisableOnCondition(&ME_GAMESETUP_AIM_AUTO, autoAimLocked);
+    MenuEntry_DisableOnCondition(&ME_GAMESETUP_AIM_AUTO_DN64, autoAimLocked);
     Menu_RunInput(m_currentMenu);
 
     g_player[myconnectindex].ps->gm &= (0xff-MODE_TYPE);

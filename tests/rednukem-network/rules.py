@@ -111,6 +111,41 @@ def change_life_settings(server,clients,timeout):
     return {'disabled':disabled,'eliminated':eliminated,'restored':restored}
 
 
+def check_autoaim_override(game, timeout):
+    server = game('autoaim-server', dedicated=True, extra_arguments=(
+        '-gametype', 'deathmatch', '-autoaim', 'hitscan', '-autoaimoverride', 'on'))
+    server.wait(lambda text: 'NET server role=dedicated' in text, 'auto aim server startup', timeout)
+    rules = latest(server, 'NET rules ')
+    require(rules['autoaim'] == '2' and rules['autoaim_override'] == '1',
+            f'auto aim options were not applied: {rules}')
+
+    clients = []
+    for player in range(2):
+        client = game(f'autoaim-client-{player}')
+        runner.poll_status(client, lambda row: row['state'] == 'playing', 'auto aim client joined', timeout)
+        clients.append(client)
+    runner.poll_status(server, lambda row: row['players'] == '2', 'auto aim players admitted', timeout)
+    for player in range(2):
+        require(latest(server, 'NET autoaim ', player)['mode'] == '2', 'client did not inherit Hitscan Only')
+
+    for player, mode in enumerate(('1', '0')):
+        clients[player].command_text(f'cl_autoaim {mode}')
+        wait_row(server, 'NET autoaim ', lambda row: row['mode'] == mode, 'individual auto aim override', timeout, player)
+        wait_row(clients[player], 'NET autoaim ', lambda row: row['mode'] == mode, 'client received its auto aim', timeout, player)
+    generation = int(server.status()['map_generation'])
+    server.command_text('restartmap')
+    for player, mode in enumerate(('1', '0')):
+        runner.poll_status(clients[player], lambda row: row['state'] == 'playing' and int(row['map_generation']) > generation,
+                           'auto aim client restarted', timeout)
+        wait_row(server, 'NET autoaim ', lambda row: row['mode'] == mode, 'auto aim override retained on restart', timeout, player)
+
+    clients[0].command_text('cl_autoaim default')
+    restored = wait_row(server, 'NET autoaim ', lambda row: row['mode'] == '2', 'reset to server auto aim', timeout, 0)
+    other = latest(server, 'NET autoaim ', 1)
+    require(other['mode'] == '0', 'resetting one player changed another player’s auto aim')
+    return {'rules': rules, 'reset': restored, 'other_player': other}
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary',type=Path,default=ROOT/'rednukem')
@@ -142,11 +177,11 @@ def main():
         item=runner.Game(name,args,root,library,port,**kwargs);games.append(item);return item
     try:
         server=game('server',dedicated=True,extra_arguments=('-gametype','coop','-lives','2',
-            '-autoaim','off','-friendlyfire','off','-weaponsstay','markers','-itemsstay','respawn',
+            '-friendlyfire','off','-weaponsstay','markers','-itemsstay','respawn',
             '-monsters','none','-losekeys','off','-maplist',str(root/'rotation.txt')))
         server.wait(lambda text:'NET server role=dedicated' in text,'dedicated startup',args.timeout)
         rules=latest(server,'NET rules ')
-        require(rules['gametype']=='coop' and rules['autoaim']=='0' and rules['weapon_mode']=='3'
+        require(rules['gametype']=='coop' and rules['autoaim']=='0' and rules['autoaim_override']=='0' and rules['weapon_mode']=='3'
                 and rules['item_mode']=='1' and rules['monster_mode']=='0' and rules['keepkeys']=='1',
                 f'CLI rules were not applied: {rules}')
         result['phases']['settings']=rules
@@ -158,6 +193,9 @@ def main():
             client.command_text('bind E "gamefunc_Open"\nbind C "gamefunc_Crouch"')
             clients.append(client)
         runner.poll_status(server,lambda row:row['players']=='2','both players',args.timeout)
+        clients[0].command_text('cl_autoaim 1')
+        require('cl_autoaim: controlled by server.' in clients[0].text(), 'locked auto aim did not explain server control')
+        require(latest(server, 'NET autoaim ', 0)['mode'] == '0', 'client changed locked auto aim')
         time.sleep(.5)
         for player in range(2):
             require(latest(server,'NET lives ',player)['remaining']=='2','late join received wrong life budget')
@@ -245,6 +283,8 @@ def main():
         runner.poll_status(server,lambda row:int(row['map_generation'])>generation and map_name(row)==target,
                            'time-limit rotation',args.timeout)
         result['phases']['empty-time-limit']={'pause':pause,'next':server.status()}
+        server.stop()
+        result['phases']['autoaim-override'] = check_autoaim_override(game, args.timeout)
         result['passed']=True
     except (Failure,OSError,subprocess.SubprocessError,KeyError,IndexError) as error:
         result['failures'].append(str(error))

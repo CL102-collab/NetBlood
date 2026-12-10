@@ -8,10 +8,10 @@ validated world snapshots; they do not run a second copy of the gameplay
 simulation. Players can join after a level has started.
 
 This protocol is separate from NBlood's protocol and from the original
-lockstep multiplayer protocol. Everyone must use a compatible Rednukem build
-and the same base game edition. Duke Nukem 64, NAM/NAPALM, World War II GI,
-and Deer Huntin' are outside this multiplayer port's scope. Their existing
-offline modes remain available.
+lockstep multiplayer protocol. Live sessions use Rednukem protocol 2 and
+require the same base game edition across players. Duke Nukem 64, NAM/NAPALM,
+World War II GI, and Deer Huntin' are outside this multiplayer port's scope.
+Their existing offline modes remain available.
 
 The automated live-game checks use Duke shareware assets with generated test
 maps and CON scripts. RR/RRRA state paths have been reviewed
@@ -52,11 +52,20 @@ From the main menu, choose **Multiplayer → Host a Game** to start a graphical
 host. Set the player limit, UDP port, game mode, episode and map, friendly fire,
 and weapon behavior. Editions with custom map support offer **User Map** under
 Episode. **More Rules** includes monster behavior, difficulty, item and inventory
-respawns, keys, auto aim, and **Time Limit Minutes** (0, 5, 10, 15, 20, 30, or 60).
+respawns, keys, **Auto Aim**, **Allow Auto Aim Override**, and **Time Limit Minutes**
+(0, 5, 10, 15, 20, 30, or 60).
 Co-op offers **Number of Lives** (0–10, default 3). Competitive modes offer
 **Score Limit** (0, 10, 25, 50, or 100). A limit of 0 is unlimited. Set a password
 if needed, then select **Start Game**. Use **End Game** to stop hosting and
 return to the title menu.
+
+Auto Aim defaults to **Off** for listen and dedicated servers. Listen hosts
+can select **Off**, **On**, or **Hitscan Only** in **More Rules**. With **Allow
+Auto Aim Override** enabled, each client starts on the server mode
+and can choose their own mode in **Options → Game Setup → Auto Aim** or with
+`cl_autoaim`. Choose **Use Server Setting** or enter `cl_autoaim default` to
+follow the server mode again. Map changes and restarts keep each connected
+player's choice. Reconnecting starts with the server mode.
 
 **Multiplayer → Join a Game** accepts a server address, port, and optional masked
 password. Protected connections, including Discord invitations and URI links,
@@ -76,7 +85,8 @@ public endpoint; it does not relay traffic or bypass restrictive NAT/CGNAT.
 ## Match rules and map rotation
 
 Game types are `coop`, `deathmatch` (also `dukematch`), and `teams`. The server
-controls these settings; clients cannot override them. Boolean arguments accept
+controls the match rules. Command-line hosts can set Auto Aim and override
+permission with `-server` or `-dedicated`. Boolean arguments accept
 `on`/`off`, `yes`/`no`, or `1`/`0`.
 
 | Argument | Values and default |
@@ -86,7 +96,8 @@ controls these settings; clients cannot override them. Boolean arguments accept
 | `-scorelimit`, `-fraglimit` | 0–65535; default 0, meaning no score limit. |
 | `-timelimit` | 0–10080 minutes; default 0, meaning no time limit. |
 | `-difficulty` | 0–4; default 2. |
-| `-autoaim` | `on`/`off`; default `on`. |
+| `-autoaim` | Server mode. `off` (default), `on`, or `hitscan` (Hitscan Only). |
+| `-autoaimoverride` | `on` or `off` (default). Allows clients to change their own auto aim. |
 | `-weaponsstay` | `norespawn`, `permanent` (default), `respawn`, `markers`. |
 | `-itemsstay` | `norespawn` (default), `respawn`, `markers`. |
 | `-monsters` | `none`, `spawn`, `respawn`; defaults to `spawn` in co-op and `none` otherwise. |
@@ -104,7 +115,7 @@ time limit opens a **15-second intermission** with the final scoreboard and a
 countdown. Gameplay stops during the intermission while networking continues.
 
 Use `server_rule NAME VALUE` in the server console to change an exposed rule,
-for example `server_rule friendlyfire on` or `server_rule timelimit 20`.
+for example `server_rule friendlyfire on` or `server_rule autoaimoverride on`.
 `maplist` displays the rotation, `nextmap` advances it, and `restartmap`
 restarts the current map with starting equipment. `changelevel 1 2` selects
 episode 1, level 2; `map arena.map` loads a custom map.
@@ -247,8 +258,9 @@ A dedicated server needs an active player's viewpoint when recording begins.
 Packet demos store accepted authoritative snapshots and presentation messages,
 including changing rosters and map transitions. Recording can start during a
 match. Playback uses the snapshot path, without rerunning gameplay or requiring
-a live server. It requires a compatible protocol build and the matching game,
-addon, and maps; the recording does not embed their files.
+a live server. Rednukem plays protocol 1 and 2 packet demos. Playback requires
+the matching game, addon, and maps because the recording does not embed their
+files.
 
 Legacy `.dmo` playback and the existing `.edm` input-demo recorder/player retain
 their offline paths.
