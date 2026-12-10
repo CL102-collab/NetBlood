@@ -28,7 +28,7 @@ The same executable provides both a graphical host and a dedicated server:
 
 # Dedicated team game with a score limit and map rotation.
 ./rednukem -dedicated -server 8 -gametype teams -scorelimit 30 \
-  -maprotation E1L1,E1L2,E1L3 -port 23513
+  -maprotation E1L1,E1L2,E1L3 -port 23513 -autoaimoverride on
 
 # Graphical host. The host uses one of the eight player slots.
 ./rednukem -server 8 -gametype deathmatch -map arena.map

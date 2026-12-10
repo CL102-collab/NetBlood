@@ -51,8 +51,8 @@ Use the Multiplayer menu to host or join, or launch from a terminal:
 # Co-op with six lives per player for each level (default: four).
 ./nblood -dedicated -gametype coop -lives 6
 
-# Dedicated team server with teammate damage enabled.
-./nblood -dedicated -gametype teams -friendlyfire on -port 23513
+# Dedicated team server with teammate damage and client autoaim overrides.
+./nblood -dedicated -gametype teams -friendlyfire on -autoaimoverride on -port 23513
 
 # Dedicated Bloodbath server allowing holstering and chase view.
 ./nblood -dedicated -gametype bloodbath -holsterweapon on -chaseview on
