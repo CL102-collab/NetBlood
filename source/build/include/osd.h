@@ -263,7 +263,7 @@ void OSD_Init(void);
 void OSD_Cleanup(void);
 
 // sets the file to echo output to
-void OSD_SetLogFile(const char *fn);
+void OSD_SetLogFile(const char *fn, bool debug = false);
 
 // sets the functions the OSD will call to interrogate the environment
 void OSD_SetCallbacks(osdcallbacks_t const &);

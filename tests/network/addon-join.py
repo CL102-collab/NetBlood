@@ -194,8 +194,8 @@ def main():
                         "-h", "addon.def", "-g", "addon.pk3"]
         if password is not None:
             options += ["-password", password]
-        game = Game(name, args, root, library, port, dedicated=True,
-                    initial_files=initial, launch_arguments=options)
+        game = BaseGame(name, args, root, library, port, dedicated=True,
+                        initial_files=initial, launch_arguments=options)
         games.append(game)
         game.wait(lambda text: "Dedicated server running:" in text and "NET server_tick=" in text,
                   "dedicated server", args.timeout)

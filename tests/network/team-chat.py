@@ -136,8 +136,11 @@ def main():
                     launch_arguments=options, initial_files=files,
                     renderer=None if dedicated else args.listen_renderer)
         games.append(game)
-        game.wait(lambda text: "NET server_tick=" in text and
+        game.wait(lambda text: "NET server_tick=" in text and "NET server snapshot=" in text and
                   (not dedicated or "Dedicated server running:" in text), "running server", args.timeout)
+        console = game.console()
+        require("NET server_tick=" not in console and "NET server snapshot=" not in console,
+                f"{name}: server statistics leaked from the debug log to the console")
         if not dedicated:
             command(game, 'bind T "gamefunc_Send_Message"')
         return game, port

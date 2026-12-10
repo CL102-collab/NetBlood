@@ -2088,6 +2088,7 @@ int app_main(int argc, char const * const * argv)
 #endif
 #endif
 
+    bool const debugLog = Bgetenv("NBLOOD_LOG_DEBUG") != nullptr;
 #ifdef __APPLE__
     if (!g_useCwd)
     {
@@ -2097,12 +2098,12 @@ int app_main(int argc, char const * const * argv)
             Bsnprintf(cwd, sizeof(cwd), "%s/Library/Logs/" APPBASENAME ".log", homedir);
         else
             Bstrcpy(cwd, APPBASENAME ".log");
-        OSD_SetLogFile(cwd);
+        OSD_SetLogFile(cwd, debugLog);
         Xfree(homedir);
     }
     else
 #endif
-    OSD_SetLogFile(APPBASENAME ".log");
+    OSD_SetLogFile(APPBASENAME ".log", debugLog);
 
     OSD_SetFunctions(NULL,
                      NULL,
