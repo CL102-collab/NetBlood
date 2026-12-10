@@ -328,7 +328,12 @@ void netServerParseOption(const char* name, const char* value)
     if (!std::strcmp(name, "maxplayers")) { settings.maxPlayers = number(name, value, 1, kMaxPlayers); hasMaxPlayers = true; }
     else if (!std::strcmp(name, "timelimit")) settings.timeLimitMinutes = number(name, value, 0, 10080);
     else if (!std::strcmp(name, "scorelimit")) settings.scoreLimit = number(name, value, 0, INT_MAX);
-    else if (!std::strcmp(name, "autoaim")) settings.autoAim = toggle(name, value);
+    else if (!std::strcmp(name, "autoaim"))
+    {
+        static const char* const names[] = { "off", "on", "hitscan" };
+        settings.autoAim = mode(name, value, names, 3, "on, off or hitscan");
+    }
+    else if (!std::strcmp(name, "autoaimoverride")) settings.allowAutoAimOverride = toggle(name, value);
     else if (!std::strcmp(name, "weaponsstay"))
     {
         static const char* const names[] = { "norespawn", "permanent", "respawn", "markers" };

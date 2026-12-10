@@ -218,7 +218,7 @@ def inspect_demo(path):
     metadata = data[20:20+size]
     require(zlib.crc32(metadata) == checksum, "packet demo metadata checksum mismatch")
     protocol_version, = struct.unpack_from("<I", metadata)
-    require(protocol_version in (9, 10), "unsupported packet demo protocol")
+    require(protocol_version in (9, 10, 11), "unsupported packet demo protocol")
     players = 8 if protocol_version == 9 else 16
     offset = 20+size
     packets = []

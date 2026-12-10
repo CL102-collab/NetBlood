@@ -259,7 +259,7 @@ void netAddonCaptureArguments(int argc, const char *const *argv)
     static const std::set<std::string> valueOptions = {
         "map", "nodudes", "playback", "record", "setupfile", "skill", "ini", "control", "vector", "pname",
         "art", "snd", "rff", "maxalloc", "server", "client", "cachesize", "game_dir", "cfg", "port", "h", "mh", "j",
-        "c", "conf", "s", "gametype", "maxplayers", "timelimit", "scorelimit", "autoaim", "weaponsstay", "maplist",
+        "c", "conf", "s", "gametype", "maxplayers", "timelimit", "scorelimit", "autoaim", "autoaimoverride", "weaponsstay", "maplist",
         "episode", "difficulty", "losekeys", "mapvote", "friendlyfire", "holsterweapon", "chaseview", "lives", "stunserver", "password"
     };
     for (int i = 1; i < argc; ++i)

@@ -23,7 +23,7 @@ from run import Failure, build_driver, require
 from scoreboard import Game, expect
 
 
-PROTOCOL = 10
+PROTOCOL = 11
 
 
 def wait_for(process, read, predicate, description, timeout):

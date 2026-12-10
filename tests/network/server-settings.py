@@ -411,7 +411,7 @@ def main():
 
         port = free_port()
         teams_expected = {"gametype": 3, "maxplayers": 1, "scorelimit": 20,
-                          "timelimit": 0, "autoaim": 1, "weaponsstay": 1, "friendly_fire": 0,
+                          "timelimit": 0, "autoaim": 0, "weaponsstay": 1, "friendly_fire": 0,
                           "weapon_mode": 1, "item_mode": 0, "monster_mode": 0,
                           "holster_weapon": 1, "chase_view": 1, "coop_lives": 0}
         teams = start("teams-server", port, True,
