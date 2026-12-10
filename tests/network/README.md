@@ -247,8 +247,8 @@ For example, run a two-map Bloodbath rotation with a 15-minute or 30-frag limit:
 
 ```sh
 ./nblood -dedicated -port 23513 -gametype bloodbath -maxplayers 8 \
-  -timelimit 15 -scorelimit 30 -autoaim off -weaponsstay permanent \
-  -itemsstay markers -monsters none -maplist rotation.txt
+  -timelimit 15 -scorelimit 30 -autoaim off -autoaimoverride on \
+  -weaponsstay permanent -itemsstay markers -monsters none -maplist rotation.txt
 ```
 
 `rotation.txt` contains one map name per line. Blank lines and `#` or `;`
