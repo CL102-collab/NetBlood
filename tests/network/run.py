@@ -89,7 +89,7 @@ class Game:
             'bind J "gamefunc_Weapon_Fire"\n'
         )
         environment = os.environ.copy()
-        environment.update(SDL_AUDIODRIVER="dummy", NETWORK_TEST_EVENTS=str(self.fifo),
+        environment.update(SDL_AUDIODRIVER="dummy", NETWORK_TEST_EVENTS=str(self.fifo), NBLOOD_LOG_DEBUG="1",
                            LD_PRELOAD=str(library) + (":"+environment["LD_PRELOAD"] if environment.get("LD_PRELOAD") else ""))
         if name == "client-1":
             environment["NBLOOD_NET_VERIFY_SNAPSHOTS"] = "1"

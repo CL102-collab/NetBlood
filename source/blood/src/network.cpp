@@ -3849,7 +3849,7 @@ void netServerEndTick()
     if (gStartNewGame)
         return;
     if (serverTick % 30 == 0)
-        LOG_F(INFO, "NET server_tick=%u players=%d snapshots=%u", serverTick, numplayers, snapshotId);
+        VLOG_F(LOG_DEBUG, "NET server_tick=%u players=%d snapshots=%u", serverTick, numplayers, snapshotId);
     snapshotBudget += ClipRange(gNetSnapshotRate, 1, 30);
     if (lastSnapshotTick && snapshotBudget < 30)
         return;
@@ -3895,7 +3895,7 @@ void netServerEndTick()
         }
 #endif
     if (id == 1 || id % 30 == 0)
-        LOG_F(INFO, "NET server snapshot=%u tick=%u hash=%08x bytes=%u", id, serverTick, netSnapshotHash(state), unsigned(state.size()));
+        VLOG_F(LOG_DEBUG, "NET server snapshot=%u tick=%u hash=%08x bytes=%u", id, serverTick, netSnapshotHash(state), unsigned(state.size()));
     cacheSnapshot(id, state);
     if (netDemoIsRecording() && !recordServerSnapshot(state, id))
         LOG_F(ERROR, "NET server packet recording failed: %s", netDemoLastError().c_str());
