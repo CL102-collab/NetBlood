@@ -419,9 +419,12 @@ bool netAddonRestartInitialize(int& argc, char const* const*& argv, std::string&
         return fail(error, "The addon restart handoff has an invalid profile size.");
     netwire::Reader profileReader(bytes.data() + reader.cursor, profileBytes);
     netaddon::Profile profile;
-    if (!netaddon::decode(profileReader, profile, error) || !profileReader.end()
-        || netaddon::identity(profile) != restoredProfile || (addonDirectory.empty() && !profile.files.empty()))
+    if (!netaddon::decode(profileReader, profile, error) || (addonDirectory.empty() && !profile.files.empty()))
         return fail(error, "The addon restart handoff profile is invalid.");
+    auto const canonicalProfile = netaddon::identity(profile);
+    if (canonicalProfile != restoredProfile && netaddon::transferIdentity(profile) != restoredProfile)
+        return fail(error, "The addon restart handoff profile is invalid.");
+    restoredProfile = canonicalProfile;
 #if defined(_WIN32)
     // CreateProcess returns before the old instance releases its window/mutex.
     // Wait for that process before normal instance checking and SDL startup.

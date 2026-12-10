@@ -2188,7 +2188,7 @@ int app_main(int argc, char const * const * argv)
     {
         G_CleanupSearchPaths();
 
-        if (pINISelected && strcmp(pINISelected->zName, "CRYPTIC.INI"))
+        if (pINISelected && Bstrcasecmp(pINISelected->zName, "CRYPTIC.INI"))
             removesearchpaths_withuser(SEARCHPATH_CRYPTIC);
     }
 

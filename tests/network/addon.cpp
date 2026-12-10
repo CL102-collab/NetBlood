@@ -227,6 +227,66 @@ void codec()
     changed = fixture.profile; changed.name = std::string("bad\0name", 8); rejection(changed);
     changed = fixture.profile; changed.name.assign(129, 'a'); rejection(changed);
 }
+void canonicalIdentity()
+{
+    Fixture fixture;
+    const auto& original = fixture.profile;
+    auto caseChanged = original;
+    const char* paths[] = {"addon.ini", "PACKS/Art.PK3", "Defs/Main.DEF"};
+    for (size_t i = 0; i < caseChanged.files.size(); ++i)
+    {
+        caseChanged.files[i].path = paths[i];
+        caseChanged.selections[i].path = paths[i];
+    }
+
+    const auto canonical = netaddon::identity(original);
+    CHECK(canonical.size() == 32);
+    CHECK(netaddon::identity(caseChanged) == canonical);
+
+    auto reordered = original;
+    std::reverse(reordered.files.begin(), reordered.files.end());
+    CHECK(netaddon::identity(reordered) == canonical);
+    std::reverse(caseChanged.files.begin(), caseChanged.files.end());
+    CHECK(netaddon::identity(caseChanged) == canonical);
+
+    // Keep transfer IDs and bytes suitable for builds that key file requests and
+    // cached paths by the original spelling and file order.
+    const auto transfer = netaddon::transferIdentity(original);
+    auto transferProfile = original;
+    transferProfile.name = "NetBlood addon";
+    CHECK(transfer == netassets::hex(digest(rawProfile(transferProfile))));
+    CHECK(netaddon::transferIdentity(reordered) != transfer);
+    CHECK(netaddon::transferIdentity(caseChanged) != netaddon::transferIdentity(reordered));
+
+    std::string error;
+    Bytes bytes;
+    netaddon::Profile decoded;
+    CHECK(netaddon::encode(caseChanged, bytes, error));
+    CHECK(bytes == rawProfile(caseChanged));
+    CHECK(decode(bytes, decoded, error));
+    CHECK(netaddon::identity(decoded) == canonical);
+    CHECK(netaddon::transferIdentity(decoded) == netaddon::transferIdentity(caseChanged));
+    CHECK(decoded.selections.size() == caseChanged.selections.size());
+    for (size_t i = 0; i < decoded.selections.size(); ++i)
+    {
+        CHECK(decoded.selections[i].kind == caseChanged.selections[i].kind);
+        CHECK(decoded.selections[i].path == caseChanged.selections[i].path);
+    }
+    CHECK(decoded.files.size() == caseChanged.files.size());
+    for (size_t i = 0; i < decoded.files.size(); ++i)
+    {
+        CHECK(decoded.files[i].path == caseChanged.files[i].path);
+        CHECK(decoded.files[i].size == caseChanged.files[i].size);
+        CHECK(decoded.files[i].md5 == caseChanged.files[i].md5);
+    }
+
+    auto unicode = original;
+    unicode.files[1].path = "packs/\xc3\x84.pk3";
+    const auto unicodeIdentity = netaddon::identity(unicode);
+    CHECK(unicodeIdentity.size() == 32);
+    unicode.files[1].path = "packs/\xc3\xa4.pk3";
+    CHECK(netaddon::identity(unicode) != unicodeIdentity);
+}
 void preloadArchives()
 {
     Fixture fixture;
@@ -361,7 +421,7 @@ void transfer()
     netaddon::Cache cache;
     CHECK(cache.begin(fixture.profile, error));
     const std::string directory = cache.directory();
-    CHECK(!directory.empty());
+    CHECK(directory == cwd() + "/.nblood-addon-cache/" + netaddon::transferIdentity(fixture.profile));
     CHECK(cache.nextMissingFile() == 0);
     CHECK(!cache.hasFile(fixture.data.size()));
     netaddon::Profile loaded;
@@ -536,6 +596,6 @@ void emptyAndRootLinks()
 
 int main()
 {
-    paths(); codec(); preloadArchives(); sourceFiles(); transfer(); failures(); cacheSymlinks(); emptyAndRootLinks();
+    paths(); codec(); canonicalIdentity(); preloadArchives(); sourceFiles(); transfer(); failures(); cacheSymlinks(); emptyAndRootLinks();
     std::printf("addon: %u checks passed\n", checks);
 }

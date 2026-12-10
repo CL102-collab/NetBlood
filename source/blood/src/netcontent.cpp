@@ -9,6 +9,7 @@
 #include "sound.h"
 #include "tile.h"
 #include "netcontent.h"
+#include "view.h"
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -19,6 +20,36 @@ namespace {
 constexpr uint32_t kContentFingerprintVersion = 9;
 bool contentFrozen = false;
 std::vector<netassets::Asset> contentManifest;
+NetContentCompatibility contentCompatibility;
+bool stockArtRules = false;
+
+struct KnownFile
+{
+    const char* key;
+    uint64_t size;
+    const char* md5;
+};
+
+// Verify the exact bytes from the three releases. DOS 1.21 and Fresh Supply
+// ship the same INI, and only Refreshed Supply has TILES018.ART.
+constexpr KnownFile knownVariants[] = {
+    { "ini:episode", 13092, "8976521c7480efa7a9d79c8307ceedae" },
+    { "ini:episode", 16768, "8aefda357a1f9e42c27cda8c15650506" },
+    { "art:3", 960629, "c83d5817354b21e9731f3a3fd9607d8a" },
+    { "art:3", 960629, "8758a7f754585a910676f1be4d1bfdd0" },
+    { "art:18", 4758033, "7572d32f66bf9265800e1e15b8d5cbbc" },
+};
+
+bool matchesFile(const netassets::Asset& asset, const KnownFile& known)
+{
+    return asset.key == known.key && asset.size == known.size && netassets::hex(asset.md5) == known.md5;
+}
+
+bool isKnownVariant(const netassets::Asset& asset)
+{
+    return std::any_of(std::begin(knownVariants), std::end(knownVariants),
+        [&](const KnownFile& known) { return matchesFile(asset, known); });
+}
 
 std::string canonicalName(std::string name)
 {
@@ -265,6 +296,165 @@ void addDeferredOverrides(Resource& resources, const char* domain)
                           name.c_str(), asset.size, asset.md5);
     }
 }
+
+bool isBaseArt(const netassets::Asset& asset)
+{
+    return asset.key.compare(0, 4, "art:") == 0;
+}
+
+void addDigestNumber(netassets::MD5& digest, uint64_t value)
+{
+    uint8_t bytes[8];
+    for (unsigned i = 0; i < sizeof(bytes); ++i)
+        bytes[i] = uint8_t(value >> (i * 8));
+    digest.update(bytes, sizeof(bytes));
+}
+
+void addDigestText(netassets::MD5& digest, const std::string& text)
+{
+    addDigestNumber(digest, text.size());
+    digest.update(text.data(), text.size());
+}
+
+void addDigestAsset(netassets::MD5& digest, const netassets::Asset& asset)
+{
+    addDigestText(digest, asset.key);
+    addDigestNumber(digest, asset.size);
+    digest.update(asset.md5.data(), asset.md5.size());
+}
+
+void addCampaignGameplay(netassets::MD5& digest)
+{
+    // Episode settings drive map ordering, vote eligibility and level exits.
+    // Titles, messages, weather, music and cinematic paths are presentation.
+    addDigestNumber(digest, gEpisodeCount);
+    for (int episode = 0; episode < gEpisodeCount; ++episode)
+    {
+        const auto& info = gEpisodeInfo[episode];
+        addDigestNumber(digest, info.nLevels);
+        addDigestNumber(digest, info.bloodbath);
+        for (int level = 0; level < info.nLevels; ++level)
+        {
+            const auto& map = info.levelsInfo[level];
+            addDigestText(digest, canonicalName(std::string(map.Filename, strnlen(map.Filename, sizeof(map.Filename)))));
+            addDigestNumber(digest, uint32_t(map.EndingA));
+            addDigestNumber(digest, uint32_t(map.EndingB));
+        }
+    }
+}
+
+netassets::MD5& tileDigest(int tile, netassets::MD5& gameplay, std::array<netassets::MD5, 3>& conditional)
+{
+    if (tile == 836) return conditional[0];
+    if (tile >= 4608 && tile <= 5631) return conditional[1];
+    if (tile == kCrosshairTile) return conditional[2];
+    return gameplay;
+}
+
+void addTileGameplay(netassets::MD5& gameplay, std::array<netassets::MD5, 3>& conditional)
+{
+    std::vector<uint8_t> pixels;
+    bool complete = true;
+    for (int i = 0; i < MAXTILES; ++i)
+    {
+        auto& digest = tileDigest(i, gameplay, conditional);
+        const auto& size = tilesiz[i];
+        const auto& animation = picanm[i];
+        const uint8_t metadata[] = {
+            uint8_t(i), uint8_t(i >> 8),
+            uint8_t(size.x), uint8_t(uint16_t(size.x) >> 8),
+            uint8_t(size.y), uint8_t(uint16_t(size.y) >> 8),
+            animation.num, uint8_t(animation.xofs), uint8_t(animation.yofs),
+            animation.sf, animation.extra, animation.tileflags, uint8_t(surfType[i]),
+        };
+        digest.update(metadata, sizeof(metadata));
+        if (!size.x || !size.y)
+            continue;
+
+        const int area = int(size.x) * size.y;
+        // Avoid unbounded allocation and generated rotations that write to the
+        // engine cache. An uninspected tile requires identical raw ART below.
+        if (size.x < 0 || size.y < 0 || area > 16 * 1024 * 1024 || rottile[i].owner >= 0)
+        {
+            complete = false;
+            continue;
+        }
+
+        pixels.assign(area, 255);
+        tileLoadData(i, area, reinterpret_cast<char*>(pixels.data()));
+        // Masked hitscan samples palette index 255. Color changes within the
+        // same transparency mask leave both collision and hitscan unaffected.
+        for (auto& pixel : pixels)
+            pixel = pixel == 255;
+        digest.update(pixels.data(), pixels.size());
+    }
+    addDigestNumber(gameplay, complete);
+    if (!complete)
+        for (const auto& asset : contentManifest)
+            if (isBaseArt(asset))
+                addDigestAsset(gameplay, asset);
+}
+
+bool verifyStockArtRules()
+{
+    netassets::Asset surface;
+    if (!readAsset("SURFACE.DAT", true, surface))
+        return false;
+    const auto surfaceDigest = netassets::hex(surface.md5);
+    if ((surface.size != 4096 || surfaceDigest != "400fe5973ef1feff140cfa6f7ac549bf") &&
+        (surface.size != 5172 || surfaceDigest != "8f37053a165f3f7bd9d96eba61e949c5"))
+        return false;
+
+    constexpr KnownFile stockSystem { "rff:system", 9570681, "50e921649a91b2f707af8ef89141e468" };
+    constexpr KnownFile stockDef { "source:BLOOD.DEF", 28, "36a369a2b1b0f442f181841594efc6aa" };
+    constexpr KnownFile widescreenDef { "source:BLOOD_WIDESCREEN.DEF", 3490, "6024f4998e86b5dd5260f8b0cb9be2ee" };
+    constexpr char bundledQav[] = "resource:system:NEWCANDOWN2.QAV:";
+    bool haveStockSystem = false;
+    for (const auto& asset : contentManifest)
+    {
+        if (matchesFile(asset, stockSystem))
+            haveStockSystem = true;
+        if (asset.key.compare(0, 7, "source:") == 0)
+        {
+            const auto extension = asset.key.find_last_of('.');
+            if (extension != std::string::npos && (asset.key.compare(extension, std::string::npos, ".DEF") == 0 ||
+                                                   asset.key.compare(extension, std::string::npos, ".RFS") == 0) &&
+                !matchesFile(asset, stockDef) && !matchesFile(asset, widescreenDef))
+                return false;
+        }
+        if (asset.key.compare(0, 9, "resource:") == 0)
+        {
+            // Sequence pictures can introduce tiles that were absent from the
+            // original map. The official bundled QAV only draws weapon HUD art.
+            if (asset.key.find(".SEQ:") != std::string::npos || asset.key.find(".DAT:") != std::string::npos ||
+                asset.key.find(".SFX:") != std::string::npos)
+                return false;
+            if (asset.key.find(".QAV:") != std::string::npos &&
+                (asset.key.compare(0, sizeof(bundledQav)-1, bundledQav) != 0 ||
+                 asset.size != 1464 || netassets::hex(asset.md5) != "0e14e1b6f10dc92648af791bfb490442"))
+                return false;
+        }
+    }
+    return haveStockSystem;
+}
+
+void freezeCompatibility()
+{
+    netassets::MD5 gameplay;
+    static constexpr char version[] = "NBlood gameplay compatibility v1";
+    gameplay.update(version, sizeof(version));
+    for (const auto& asset : contentManifest)
+        if (!isBaseArt(asset) && asset.key != "ini:episode")
+            addDigestAsset(gameplay, asset);
+    addCampaignGameplay(gameplay);
+
+    std::array<netassets::MD5, 3> conditional;
+    addTileGameplay(gameplay, conditional);
+    contentCompatibility.gameplay = gameplay.finish();
+    for (size_t i = 0; i < conditional.size(); ++i)
+        contentCompatibility.conditionalArt[i] = conditional[i].finish();
+    stockArtRules = verifyStockArtRules();
+}
 }
 
 uint32_t netContentCRC()
@@ -307,8 +497,29 @@ uint32_t netContentCRC()
     crc = Bcrc32(surfType, sizeof(surfType), crc);
     std::sort(contentManifest.begin(), contentManifest.end(),
         [](const netassets::Asset& a, const netassets::Asset& b) { return a.key < b.key; });
+    freezeCompatibility();
     fingerprint = crc; contentFrozen = true;
     return fingerprint;
+}
+
+const NetContentCompatibility& netContentCompatibility()
+{
+    netContentCRC();
+    return contentCompatibility;
+}
+
+bool netContentUsesStockArtRules()
+{
+    netContentCRC();
+    return stockArtRules;
+}
+
+bool netContentKnownEquivalent(const netassets::Asset* a, const netassets::Asset* b)
+{
+    if (a && b)
+        return a->key == b->key && isKnownVariant(*a) && isKnownVariant(*b);
+    const auto* present = a ? a : b;
+    return present && present->key == "art:18" && isKnownVariant(*present);
 }
 
 const std::vector<netassets::Asset>& netContentManifest()
