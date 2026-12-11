@@ -5,6 +5,7 @@
 #include "common_game.h"
 #include "cosmeticrandom.h"
 #include "db.h"
+#include "gameutil.h"
 #include "globals.h"
 #include "netdemo.h"
 #include "netlag.h"
@@ -37,7 +38,7 @@ struct Entity
 };
 struct SectorPosition { int32_t ceiling, floor; int16_t ceilingSlope, floorSlope; };
 struct WallPosition { int32_t x, y; };
-struct PlayerView { int spriteIndex = -1; NetPlayerView view{}; };
+struct PlayerView { int spriteIndex = -1; uint32_t motionStartTick = 0; NetPlayerView view{}; };
 struct PresentationSnapshot
 {
     uint32_t tick;
@@ -66,7 +67,7 @@ NetPredictionStats stats;
 bool initialized = false, beforeSnapshot = false, rendering = false, overflowed = false;
 uint32_t snapshotTick = 0, snapshotTime = 0, commandTime = 0, lastCommand = 0;
 uint32_t snapshotInterval = 34;
-double presentationClock = 0, presentedTick = 0, snapshotSpacing = 1;
+double presentationClock = -PresentationDelay, presentationRate = 1, presentedTick = 0, snapshotSpacing = 1;
 NetLagCompensationTime renderedTime;
 bool haveRenderedTime = false;
 bool haveCommand = false;
@@ -81,15 +82,25 @@ Entity entity(spritetype const &s)
 {
     return {s.x, s.y, s.z, s.ang, s.sectnum, s.statnum, s.type, s.owner, s.extra, netSnapshotSpriteGeneration(s.index)};
 }
-bool sameEntity(Entity const &a, Entity const &b)
+bool continuousMotion(Entity const &a, Entity const &b)
 {
-    // Reused slots, warps, sector teleports, and respawns must never streak
-    // across the level. Sector changes snap too: Build's sprite sector lists
-    // describe the newest snapshot, not an interpolated position's sector.
     return a.generation == b.generation && a.status == b.status && a.type == b.type && a.owner == b.owner &&
-        a.extra == b.extra && a.sector == b.sector &&
+        a.extra == b.extra &&
         klabs(int64_t(a.x) - b.x) < 8192 && klabs(int64_t(a.y) - b.y) < 8192 &&
         klabs(int64_t(a.z) - b.z) < 32768;
+}
+bool sameEntity(Entity const &a, Entity const &b)
+{
+    // The sprite sector lists describe the newest snapshot.
+    return a.sector == b.sector && continuousMotion(a, b);
+}
+bool continuousCameraMotion(Entity const &a, Entity const &b)
+{
+    // The camera is free to cross ordinary wall portals. Warps between
+    // disconnected sectors and changes of sprite identity start a new pose history.
+    return continuousMotion(a, b) && (a.sector == b.sector ||
+        (unsigned(a.sector) < unsigned(numsectors) && unsigned(b.sector) < unsigned(numsectors) &&
+         sector[a.sector].type != kSectorTeleport && AreSectorsNeighbors(a.sector, b.sector)));
 }
 bool localPlayerValid()
 {
@@ -109,12 +120,18 @@ void captureWorld(uint32_t tick, double timelineTick)
     for (int i = 0; i < numsectors; ++i)
         frame.sectors[i] = {sector[i].ceilingz, sector[i].floorz, sector[i].ceilingheinum, sector[i].floorheinum};
     for (int i = 0; i < numwalls; ++i) frame.walls[i] = {wall[i].x, wall[i].y};
+    auto const *previous = presentationSnapshots.size() > 1 ? &presentationSnapshots[presentationSnapshots.size() - 2] : nullptr;
     for (int i = connecthead; i >= 0; i = connectpoint2[i])
     {
         auto const &p = gPlayer[i];
-        if (!p.pSprite || !p.pXSprite) continue;
-        frame.players[i] = {p.nSprite, {{p.pSprite->x, p.pSprite->y, p.zView}, p.pSprite->z, p.zWeapon - p.zView - (12 << 8),
-            p.q16ang, p.q16horiz, p.q16slopehoriz, {p.bobWidth, p.bobHeight}, {p.swayWidth, p.swayHeight}}};
+        if (!p.pSprite || !p.pXSprite || unsigned(p.nSprite) >= kMaxSprites) continue;
+        uint32_t motionStartTick = tick;
+        if (previous && previous->players[i].spriteIndex == p.nSprite &&
+            continuousCameraMotion(previous->entities[p.nSprite], frame.entities[p.nSprite]))
+            motionStartTick = previous->players[i].motionStartTick;
+        frame.players[i] = {p.nSprite, motionStartTick, {{p.pSprite->x, p.pSprite->y, p.zView},
+            p.pSprite->z, p.zWeapon - p.zView - (12 << 8), p.q16ang, p.q16horiz, p.q16slopehoriz,
+            {p.bobWidth, p.bobHeight}, {p.swayWidth, p.swayHeight}, p.pSprite->sectnum}};
     }
 }
 RenderFrames entityRenderFrames(int index)
@@ -169,8 +186,9 @@ void netPredictReset()
     initialized = beforeSnapshot = overflowed = haveCommand = false;
     lastCommand = snapshotTick = snapshotTime = commandTime = 0;
     snapshotInterval = 34;
-    presentationClock = presentedTick = 0;
-    snapshotSpacing = 1;
+    presentationClock = -PresentationDelay;
+    presentedTick = 0;
+    presentationRate = snapshotSpacing = 1;
     renderedTime = {};
     haveRenderedTime = false;
     WeaponPredictReset(nullptr);
@@ -231,19 +249,24 @@ void netPredictSnapshot(uint32_t acknowledgedCommand, uint32_t serverTick, bool 
     if (resetWorld)
     {
         presentationSnapshots.clear();
-        presentationClock = presentedTick = 0;
-        snapshotSpacing = 1;
+        presentationClock = -PresentationDelay;
+        presentedTick = 0;
+        presentationRate = snapshotSpacing = 1;
         haveRenderedTime = false;
     }
     else
     {
         timelineTick = presentationSnapshots.back().timelineTick + tickDelta;
         snapshotSpacing = presentationSnapshots.size() == 1 ? tickDelta : (7 * snapshotSpacing + tickDelta) / 8;
-        // Use the server's steady tick clock. Arrival times only correct clock
-        // drift, so an early packet cannot restart the current blend.
-        double const estimate = presentationClock + (now - snapshotTime) * TicksPerMillisecond;
-        double const error = timelineTick - estimate;
-        presentationClock = std::abs(error) > 4 ? timelineTick : estimate + error / 8;
+        // Correct small phase errors gradually. Changing the clock itself on
+        // each arrival would briefly stall or jump the displayed motion.
+        double const estimate = presentationClock + (now - snapshotTime) * TicksPerMillisecond * presentationRate;
+        double const delay = clamp(snapshotSpacing + 1, PresentationDelay, double(kTicsPerSec));
+        double const desiredTick = timelineTick - delay;
+        double const error = desiredTick - estimate;
+        bool const resync = std::abs(error) > 4;
+        presentationClock = resync ? desiredTick : estimate;
+        presentationRate = resync ? 1 : clamp(1 + error / 8, 0.95, 1.05);
     }
     captureWorld(serverTick, timelineTick);
     snapshotInterval = (!first && tickDelta > 0 && tickDelta <= kTicsPerSec) ? (tickDelta * 1000 + kTicsPerSec - 1) / kTicsPerSec : 34;
@@ -337,8 +360,7 @@ void netPredictBeginRender()
         return;
     }
 
-    double const delay = clamp(snapshotSpacing + 1, PresentationDelay, double(kTicsPerSec));
-    double const target = presentationClock + elapsed * TicksPerMillisecond - delay;
+    double const target = presentationClock + elapsed * TicksPerMillisecond * presentationRate;
     presentedTick = clamp(std::max(presentedTick, target), presentationSnapshots.front().timelineTick, newest.timelineTick);
     auto const nextFrame = std::lower_bound(presentationSnapshots.begin(), presentationSnapshots.end(), presentedTick,
         [](PresentationSnapshot const &frame, double tick) { return frame.timelineTick < tick; });
@@ -424,15 +446,30 @@ void netPredictInterpolateSprite(int index, tspritetype *s)
 
 bool netPredictPlayerView(int player, NetPlayerView &view)
 {
-    if (unsigned(player) >= kMaxPlayers) return false;
+    if (!netPredictActive() || !gViewInterpolate || !renderFrom || unsigned(player) >= kMaxPlayers) return false;
     int const spriteIndex = gPlayer[player].nSprite;
-    auto const frames = entityRenderFrames(spriteIndex);
-    if (!frames.from) return false;
-    auto const &from = frames.from->players[player];
-    auto const &to = frames.to->players[player];
-    if (from.spriteIndex != spriteIndex || to.spriteIndex != spriteIndex) return false;
+    auto const &newest = presentationSnapshots.back();
+    auto const &current = newest.players[player];
+    if (unsigned(spriteIndex) >= kMaxSprites || current.spriteIndex != spriteIndex ||
+        !sameEntity(newest.entities[spriteIndex], entity(sprite[spriteIndex]))) return false;
 
-    auto const &a = from.view, &b = to.view;
+    auto const sameMotion = [&](PlayerView const &pose) {
+        return pose.spriteIndex == spriteIndex && pose.motionStartTick == current.motionStartTick;
+    };
+    auto const &to = renderTo->players[player];
+    if (!sameMotion(to))
+    {
+        // Start at the first pose after a discontinuity and hold it while the
+        // buffered timeline catches up.
+        auto first = presentationSnapshots.rbegin();
+        while (first + 1 != presentationSnapshots.rend() && sameMotion((first + 1)->players[player])) ++first;
+        view = first->players[player].view;
+        return true;
+    }
+
+    auto const &from = renderFrom->players[player];
+    auto const &a = sameMotion(from) ? from.view : to.view;
+    auto const &b = to.view;
     view.position = {lerp(a.position.x, b.position.x, remoteFraction), lerp(a.position.y, b.position.y, remoteFraction),
         lerp(a.position.z, b.position.z, remoteFraction)};
     view.spriteZ = lerp(a.spriteZ, b.spriteZ, remoteFraction);
@@ -442,5 +479,13 @@ bool netPredictPlayerView(int player, NetPlayerView &view)
     view.slopeHorizon = lerp(a.slopeHorizon, b.slopeHorizon, remoteFraction);
     view.bob = {lerp(a.bob.x, b.bob.x, remoteFraction), lerp(a.bob.y, b.bob.y, remoteFraction)};
     view.sway = {lerp(a.sway.x, b.sway.x, remoteFraction), lerp(a.sway.y, b.sway.y, remoteFraction)};
+    view.sector = a.sector;
+    if (a.sector != b.sector && inside(view.position.x, view.position.y, a.sector) != 1)
+    {
+        if (inside(view.position.x, view.position.y, b.sector) == 1)
+            view.sector = b.sector;
+        else // The straight path can clip a corner of the portal.
+            view = remoteFraction < 32768 ? a : b;
+    }
     return true;
 }

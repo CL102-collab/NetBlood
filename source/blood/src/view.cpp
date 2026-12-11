@@ -3235,6 +3235,7 @@ tspritetype *viewAddEffect(int nTSprite, VIEW_EFFECT nViewEffect)
 
 LOCATION gPrevSpriteLoc[kMaxSprites];
 static LOCATION gViewSpritePredictLoc;
+static int16_t gViewSpritePredictSector;
 
 #ifdef USE_OPENGL
 static unsigned viewCollectRealtimeLights(RealtimeLight *lights, int32_t cX, int32_t cY, int32_t cZ, uint8_t *lightSources = nullptr)
@@ -3471,6 +3472,7 @@ void viewProcessSprites(int32_t cX, int32_t cY, int32_t cZ, int32_t cA, int32_t 
             pTSprite->y = gViewSpritePredictLoc.y;
             pTSprite->z = gViewSpritePredictLoc.z;
             pTSprite->ang = fix16_to_int(gViewSpritePredictLoc.ang);
+            pTSprite->sectnum = gViewSpritePredictSector;
         }
         else if (netPredictActive())
         {
@@ -4495,6 +4497,7 @@ void viewDrawScreen(bool worldOnly)
                     v4c = view.sway.x;
                     v48 = view.sway.y;
                     gViewSpritePredictLoc.z = view.spriteZ;
+                    nSectnum = view.sector;
                 }
             }
             else
@@ -4523,6 +4526,7 @@ void viewDrawScreen(bool worldOnly)
             q16horiz = fix16_from_float(100.f * tanf(fix16_to_float(q16look) * fPI / 1024.f));
         }
         gViewSpritePredictLoc.x = cX, gViewSpritePredictLoc.y = cY, gViewSpritePredictLoc.ang = cA;
+        gViewSpritePredictSector = int16_t(nSectnum);
         if (!intermission && !worldOnly)
             viewUpdateShake();
         q16horiz += fix16_from_int(shakeHoriz);
