@@ -332,8 +332,10 @@ rewind, a Play/Pause toggle, one-tick stepping, and speed presets from
 0.25× to 3×. Demos start in first person. Use the camera button to cycle
 through **Demo Cam**, **3rd Person** (the F7 chase view), and **1st Person**.
 The button shows the next view in the cycle. **Hide UI** hides the controls,
-and Escape toggles them. Select **Close** to return to the title menu and
-its automatic demo rotation. Title music is muted while the player is open.
+and Escape toggles them. In multiplayer packet demos, press F11 while the
+controls are hidden to toggle the scoreboard. Select **Close** to return to
+the title menu and its automatic demo rotation. Title music is muted while
+the player is open.
 
 Use Tab or the arrow keys to navigate, and Enter to activate a control.
 With the timeline focused, Left and Right seek one second at a time.
