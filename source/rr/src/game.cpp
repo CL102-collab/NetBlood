@@ -9364,6 +9364,68 @@ void G_TickQuotes(void)
     }
 }
 
+static constexpr int kPlayerNameRange = 9216;
+
+static int G_AimedPlayerSprite(int viewer, bool predicted)
+{
+    auto const* const view = g_player[viewer].ps;
+    auto const& pos = predicted ? mypos : view->pos;
+    int const sectNum = predicted ? mycursectnum : view->cursectnum;
+    if ((unsigned)sectNum >= (unsigned)numsectors || (unsigned)view->i >= MAXSPRITES)
+        return -1;
+
+    int const angle = fix16_to_int(predicted ? myang : view->q16ang);
+    fix16_t const horiz = predicted ? myhoriz + myhorizoff : view->q16horiz + view->q16horizoff;
+
+    // The local body in a snapshot can be ahead of the predicted camera.
+    auto& viewSprite = sprite[view->i];
+    auto const cstat = viewSprite.cstat;
+    if (predicted)
+        viewSprite.cstat = 0;
+
+    for (bssize_t TRAVERSE_CONNECT(i))
+        if (g_player[i].ps->holoduke_on != -1)
+            sprite[g_player[i].ps->holoduke_on].cstat ^= 256;
+
+    hitdata_t hit;
+    hitscan(&pos, sectNum, sintable[(angle + 512) & 2047], sintable[angle & 2047],
+            fix16_to_int(F16(100) - horiz) * 2048, &hit, 0xffff0030);
+
+    for (bssize_t TRAVERSE_CONNECT(i))
+        if (g_player[i].ps->holoduke_on != -1)
+            sprite[g_player[i].ps->holoduke_on].cstat ^= 256;
+
+    if (predicted)
+        viewSprite.cstat = cstat;
+
+    if (hit.sprite < 0 || sprite[hit.sprite].picnum != APLAYER)
+        return -1;
+
+    return hit.sprite;
+}
+
+char const* G_NetworkAimedPlayerName(int viewer)
+{
+    if (!ud.idplayers || numplayers < 2 || !rnet::inGame() || (g_player[myconnectindex].ps->gm & MODE_MENU))
+        return nullptr;
+
+    auto const* const view = g_player[viewer].ps;
+    bool const predicted = rnet::client() && viewer == myconnectindex && view->newowner < 0;
+    int const hitSprite = G_AimedPlayerSprite(viewer, predicted);
+    if (hitSprite < 0)
+        return nullptr;
+
+    int const target = P_Get(hitSprite);
+    if (target == viewer || !rnet::playing(target))
+        return nullptr;
+
+    auto const* const player = g_player[target].ps;
+    if (player->i != hitSprite || player->dead_flag || ldist(predicted ? &mypos : &view->pos, &sprite[hitSprite]) >= kPlayerNameRange)
+        return nullptr;
+
+    return g_player[target].user_name;
+}
+
 int G_DoMoveThings(void)
 {
     if (DEER)
@@ -9374,40 +9436,26 @@ int G_DoMoveThings(void)
     // Quote expiry also runs for authoritative clients, which do not simulate.
     G_TickQuotes();
 
-    // Name display when aiming at opponents
-    if (ud.idplayers && (g_netServer || ud.multimode > 1)
+    // Legacy multiplayer and demos keep their timed player name quotes.
+    if (!rnet::active() && ud.idplayers && (g_netServer || ud.multimode > 1)
 #ifdef SPLITSCREEN_MOD_HACKS
         && !g_fakeMultiMode
 #endif
+        && !(g_player[myconnectindex].ps->gm & MODE_MENU)
         )
     {
-        hitdata_t hitData;
-        DukePlayer_t *const pPlayer = g_player[screenpeek].ps;
-
-        for (bssize_t TRAVERSE_CONNECT(i))
-            if (g_player[i].ps->holoduke_on != -1)
-                sprite[g_player[i].ps->holoduke_on].cstat ^= 256;
-
-        hitscan((vec3_t *)pPlayer, pPlayer->cursectnum, sintable[(fix16_to_int(pPlayer->q16ang) + 512) & 2047],
-                sintable[fix16_to_int(pPlayer->q16ang) & 2047], fix16_to_int(F16(100) - pPlayer->q16horiz - pPlayer->q16horizoff) << 11, &hitData,
-                0xffff0030);
-
-        for (bssize_t TRAVERSE_CONNECT(i))
-            if (g_player[i].ps->holoduke_on != -1)
-                sprite[g_player[i].ps->holoduke_on].cstat ^= 256;
-
-        if ((hitData.sprite >= 0) && !(g_player[myconnectindex].ps->gm & MODE_MENU) &&
-                sprite[hitData.sprite].picnum == APLAYER)
+        int const hitSprite = G_AimedPlayerSprite(screenpeek, false);
+        if (hitSprite >= 0)
         {
-            int const playerNum = P_Get(hitData.sprite);
-
+            int const playerNum = P_Get(hitSprite);
             if (playerNum != screenpeek && g_player[playerNum].ps->dead_flag == 0)
             {
+                auto* const pPlayer = g_player[screenpeek].ps;
                 if (pPlayer->fta == 0 || pPlayer->ftq == QUOTE_RESERVED3)
                 {
-                    if (ldist(&sprite[pPlayer->i], &sprite[hitData.sprite]) < 9216)
+                    if (ldist(&sprite[pPlayer->i], &sprite[hitSprite]) < kPlayerNameRange)
                     {
-                        Bsprintf(apStrings[QUOTE_RESERVED3], "%s", &g_player[playerNum].user_name[0]);
+                        Bsprintf(apStrings[QUOTE_RESERVED3], "%s", g_player[playerNum].user_name);
                         pPlayer->fta = 12, pPlayer->ftq = QUOTE_RESERVED3;
                     }
                 }

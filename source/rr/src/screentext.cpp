@@ -24,6 +24,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "compat.h"
 #include "sbar.h"
 #include "menus.h"
+#include "rnet.h"
 
 // get the string length until the next '\n'
 int32_t G_GetStringLineLength(const char *text, const char *end, const int32_t iter)
@@ -1067,12 +1068,22 @@ static FORCE_INLINE int32_t text_ypos(void)
 void G_PrintGameQuotes(int32_t snum)
 {
     const DukePlayer_t *const ps = g_player[snum].ps;
-    const int32_t reserved_quote = (ps->ftq >= QUOTE_RESERVED && ps->ftq <= QUOTE_RESERVED3);
-    // NOTE: QUOTE_RESERVED4 is not included.
-
     int32_t const ybase = (fragbarheight()<<16) + text_ypos();
     int32_t height = 0;
     int32_t k = ps->fta;
+    int quote = ps->ftq;
+    char const* playerName = nullptr;
+
+    // Player identification belongs to the viewer. Older servers can send
+    // their own aim quote in snapshots, so replace it with a local result.
+    if (rnet::active() && (k <= 1 || quote == QUOTE_RESERVED3))
+    {
+        playerName = G_NetworkAimedPlayerName(snum);
+        quote = QUOTE_RESERVED3;
+        k = playerName ? 12 : 0;
+    }
+
+    bool const reserved_quote = quote >= QUOTE_RESERVED && quote <= QUOTE_RESERVED3;
 
     if (REALITY)
         RT_DisablePolymost(0);
@@ -1085,9 +1096,10 @@ void G_PrintGameQuotes(int32_t snum)
         if (k <= 1)
             break;
 
-        if (EDUKE32_PREDICT_FALSE(apStrings[ps->ftq] == NULL))
+        char const* const text = playerName ? playerName : apStrings[quote];
+        if (EDUKE32_PREDICT_FALSE(text == NULL))
         {
-            OSD_Printf(OSD_ERROR "%s %d null quote %d\n", __FILE__, __LINE__, ps->ftq);
+            OSD_Printf(OSD_ERROR "%s %d null quote %d\n", __FILE__, __LINE__, quote);
             break;
         }
 
@@ -1121,7 +1133,7 @@ void G_PrintGameQuotes(int32_t snum)
 #endif
         if (REALITY)
             RT_RotateSpriteSetColor(64, 200, 200, 256 - texta(k));
-        height = gametext_(x, y, apStrings[ps->ftq], textsh(k), pal, texto(k), texta(k), TEXT_XCENTER | (REALITY ? TEXT_N64NOPAL : 0)).y + (1<<16);
+        height = gametext_(x, y, text, textsh(k), pal, texto(k), texta(k), TEXT_XCENTER | (REALITY ? TEXT_N64NOPAL : 0)).y + (1<<16);
     }
     while (0);
 

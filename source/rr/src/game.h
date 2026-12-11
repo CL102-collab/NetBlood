@@ -322,6 +322,7 @@ int32_t A_InsertSprite(int16_t whatsect, int32_t s_x, int32_t s_y, int32_t s_z, 
 int A_Spawn(int spriteNum,int tileNum);
 int G_DoMoveThings(void);
 void G_TickQuotes(void);
+char const* G_NetworkAimedPlayerName(int viewer);
 //int32_t G_EndOfLevel(void);
 
 #ifdef YAX_ENABLE
