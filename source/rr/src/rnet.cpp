@@ -855,10 +855,23 @@ void gameTick() {
     constexpr auto MillisecondsPerSecond = 1000.0;
     constexpr auto TickInterval = MillisecondsPerSecond / TickRate;
     constexpr uint32_t TickCatchUpBudget = 8;
+    constexpr uint32_t InputJitterTicks = 3;
     const auto now = timerGetFractionalTicks();
     // Keep a bounded window of due ticks so consecutive slow frames can
     // still advance more than one simulation tick per frame.
     nextTick = std::max(nextTick, now - (TickCatchUpBudget - 1) * TickInterval);
+    if (now < nextTick) return;
+
+    if (server() && loaded) {
+        auto const dueTicks = std::min(TickCatchUpBudget, 1 + uint32_t((now - nextTick) / TickInterval));
+        auto const maxQueuedInputs = dueTicks + InputJitterTicks;
+        // Keep inputs the server can catch up on, plus a short jitter buffer.
+        // Acknowledge skipped inputs cumulatively when applying the next retained input.
+        for (auto& slot : slots)
+            if (slot.commands.size() > maxQueuedInputs)
+                slot.commands.erase(slot.commands.begin(), slot.commands.end() - maxQueuedInputs);
+    }
+
     auto budget = TickCatchUpBudget;
     while (budget-- && now >= nextTick) {
         nextTick += TickInterval;
