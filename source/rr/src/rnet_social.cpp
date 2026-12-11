@@ -3,6 +3,7 @@
 #include "rnet_social_model.h"
 #include "rnet.h"
 #include "duke3d.h"
+#include "demoplayer.h"
 #include "input.h"
 #include "rnet_presence.h"
 #include "rnet_rules.h"
@@ -825,7 +826,8 @@ void scoreboardInput()
 
 void prepareDraw()
 {
-    bool const showScores = active() && inGame() && (rules::intermission() || (forceScores && scoreboardAvailable()));
+    bool const showScores = active() && inGame() && !demoPlayer::packetPlaybackMenu()
+        && (rules::intermission() || (forceScores && scoreboardAvailable()));
     bool showScoreboardHint = false;
     if (client() && inGame() && !showScores && !rules::intermission()
         && !rules::cinematicPlaying() && scoreboardAvailable())
@@ -854,10 +856,12 @@ void draw()
         netLagometerSnapshotAge(expectingSnapshots ? age : 0);
         netLagDraw(scale(ydim, fragbarheight(), 200));
     }
-    drawMatchOverlay(drawScores);
+    // The toolbar handles input after prepareDraw, and can be revealed in this frame.
+    bool const showScores = demoPlayer::packetPlaybackMenu() ? inGame() && demoPlayer::showScoreboard() : drawScores;
+    drawMatchOverlay(showScores);
     // The scoreboard can cover the frame and status bar outside the 3D view.
-    if (drawScores) pub = pus = NUMPAGES;
-    if (hud_killmessages && inGame() && !drawScores && !rules::cinematicPlaying() && scoreboardAvailable())
+    if (showScores) pub = pus = NUMPAGES;
+    if (hud_killmessages && inGame() && !showScores && !rules::cinematicPlaying() && scoreboardAvailable())
     {
         auto const now = timerGetTicks();
         drawKillNotice(killNotice, 50<<16, MF_Bluefont.pal, now);

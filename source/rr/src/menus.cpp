@@ -8425,7 +8425,7 @@ static void Menu_RunInput(Menu_t *cm)
                 I_EscapeTriggerClear();
                 demoPlayer::toggleUi();
             }
-            else if (!demoPlayer::hidden())
+            else
                 demoPlayer::input();
             break;
 

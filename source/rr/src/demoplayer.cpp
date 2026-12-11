@@ -77,6 +77,7 @@ std::string filename;
 std::string openError;
 int focus = Open;
 bool uiHidden = false;
+bool scoreboardVisible = false, scoreboardKeyHeld = false;
 Camera camera = Camera::FirstPerson;
 
 Camera nextCamera()
@@ -145,6 +146,7 @@ void step(const Playback &state, bool forward)
 
 void stop()
 {
+    scoreboardVisible = false;
     if (source == Source::Offline)
         Demo_ClosePlayer();
     else if (source == Source::Packet)
@@ -313,7 +315,25 @@ void close()
 }
 
 bool hidden() { return uiHidden; }
-void toggleUi() { uiHidden = !uiHidden; }
+void toggleUi()
+{
+    uiHidden = !uiHidden;
+    scoreboardKeyHeld = KB_KeyPressed(sc_F11);
+    if (!uiHidden)
+        scoreboardVisible = false;
+}
+
+bool packetPlaybackMenu()
+{
+    return source == Source::Packet && rnet::playback()
+        && (g_currentMenu == MENU_DEMOPLAYER || g_currentMenu == MENU_PLAYDEMO);
+}
+
+bool showScoreboard()
+{
+    return g_currentMenu == MENU_DEMOPLAYER && uiHidden && scoreboardVisible && OSD_GetRowsCur() <= 0;
+}
+
 bool useFirstPersonView() { return usesCamera(Camera::FirstPerson); }
 bool useThirdPersonView() { return usesCamera(Camera::ThirdPerson); }
 
@@ -352,8 +372,18 @@ bool open(const char *path)
 
 void input()
 {
+    bool const scoreboardKeyDown = KB_KeyPressed(sc_F11);
+    bool const scoreboardKeyPressed = scoreboardKeyDown && !scoreboardKeyHeld;
+    scoreboardKeyHeld = scoreboardKeyDown;
     if (OSD_GetRowsCur() > 0)
         return;
+
+    if (uiHidden)
+    {
+        if (scoreboardKeyPressed && packetPlaybackMenu() && rnet::inGame())
+            scoreboardVisible = !scoreboardVisible;
+        return;
+    }
 
     Playback const state = playback();
     if (!enabled(focus, state))
