@@ -834,14 +834,14 @@ void CDemo::FlushInput(int nCount)
         bitWriter.writeBit(pInput->keyFlags.pause);
         bitWriter.writeBit(pInput->keyFlags.quit);
         bitWriter.writeBit(pInput->keyFlags.restart);
-        bitWriter.writeBit(pInput->keyFlags.lastWeapon);
         bitWriter.writeBit(pInput->useFlags.useBeastVision);
         bitWriter.writeBit(pInput->useFlags.useCrystalBall);
         bitWriter.writeBit(pInput->useFlags.useJumpBoots);
         bitWriter.writeBit(pInput->useFlags.useMedKit);
         bitWriter.write(pInput->newWeapon, 8);
         bitWriter.write(pInput->q16mlook, 32);
-        bitWriter.skipBits(1);
+        // Use the final padding bit to keep the 17-byte input layout compatible.
+        bitWriter.writeBit(pInput->keyFlags.lastWeapon);
     }
     fwrite(pBuffer, 1, nInputSize*nCount, hRFile);
 }
@@ -942,14 +942,13 @@ void CDemo::ReadInput(int nCount)
             pInput->keyFlags.pause = bitReader.readBit();
             pInput->keyFlags.quit = bitReader.readBit();
             pInput->keyFlags.restart = bitReader.readBit();
-            pInput->keyFlags.lastWeapon = bitReader.readBit();
             pInput->useFlags.useBeastVision = bitReader.readBit();
             pInput->useFlags.useCrystalBall = bitReader.readBit();
             pInput->useFlags.useJumpBoots = bitReader.readBit();
             pInput->useFlags.useMedKit = bitReader.readBit();
             pInput->newWeapon = bitReader.readUnsigned(8);
             pInput->q16mlook = bitReader.readSigned(32);
-            bitReader.skipBits(1);
+            pInput->keyFlags.lastWeapon = bitReader.readBit();
         }
     }
 }
