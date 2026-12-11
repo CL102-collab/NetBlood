@@ -4803,8 +4803,12 @@ static void polymost_domost(float x0, float y0, float x1, float y1, float y0top 
         return;
     }
 
-    vec2f_t dm0 = { x0 - DOMOST_OFFSET, y0 };
-    vec2f_t dm1 = { x1 + DOMOST_OFFSET, y1 };
+    // Round the padded edges to the same precision as the VSP split points.
+    // Excess x87 precision can otherwise make an edge reject its own span.
+    volatile float const left = x0 - DOMOST_OFFSET;
+    volatile float const right = x1 + DOMOST_OFFSET;
+    vec2f_t dm0 = { left, y0 };
+    vec2f_t dm1 = { right, y1 };
 
     float const slop = (dm1.y - dm0.y) / (dm1.x - dm0.x);
 
