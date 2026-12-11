@@ -4430,6 +4430,25 @@ void viewDrawScreen(bool worldOnly)
                 v48 = interpolate(predictOld.at18, predict.at18, gInterpolate);
                 gViewSpritePredictLoc.z = interpolate(predictOld.at58, predict.at58, gInterpolate);
             }
+            else if (netPredictActive())
+            {
+                NetPlayerView view;
+                if (netPredictPlayerView(gViewIndex, view))
+                {
+                    cX = view.position.x;
+                    cY = view.position.y;
+                    cZ = view.position.z;
+                    zDelta = view.weaponOffset;
+                    cA = view.angle;
+                    q16horiz = view.horizon;
+                    q16slopehoriz = view.slopeHorizon;
+                    v74 = view.bob.x;
+                    v8c = view.bob.y;
+                    v4c = view.sway.x;
+                    v48 = view.sway.y;
+                    gViewSpritePredictLoc.z = view.spriteZ;
+                }
+            }
             else
             {
                 VIEW *pView = &gPrevView[gViewIndex];
@@ -4916,6 +4935,16 @@ RORHACK:
                         cX = interpolate(predictOld.at50, predict.at50, gInterpolate);
                         cY = interpolate(predictOld.at54, predict.at54, gInterpolate);
                         cA = interpolateangfix16(predictOld.at30, predict.at30, gInterpolate);
+                    }
+                    else if (netPredictActive() && !isCamera)
+                    {
+                        NetPlayerView view;
+                        if (netPredictPlayerView(gViewIndex, view))
+                        {
+                            cX = view.position.x;
+                            cY = view.position.y;
+                            cA = view.angle;
+                        }
                     }
                     else
                     {

@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <deque>
 #include <limits>
 #include <vector>
@@ -36,20 +37,36 @@ struct Entity
 };
 struct SectorPosition { int32_t ceiling, floor; int16_t ceilingSlope, floorSlope; };
 struct WallPosition { int32_t x, y; };
+struct PlayerView { int spriteIndex = -1; NetPlayerView view{}; };
+struct PresentationSnapshot
+{
+    uint32_t tick;
+    double timelineTick;
+    std::array<Entity, kMaxSprites> entities;
+    std::array<PlayerView, kMaxPlayers> players;
+    std::vector<SectorPosition> sectors;
+    std::vector<WallPosition> walls;
+};
+struct RenderFrames { PresentationSnapshot const *from, *to; };
+// Cover the normal one- and two-tick snapshot gaps, with a tick for jitter.
+constexpr double PresentationDelay = 3;
+constexpr double TicksPerMillisecond = kTicsPerSec / 1000.0;
+constexpr size_t PresentationHistory = 8;
 std::deque<Command> commands;
 struct PredictedSound { uint32_t sequence, time; int sprite, sound, variants, channel; };
 std::deque<PredictedSound> sounds;
 uint32_t predictingSequence = 0;
 CosmeticRandomGenerator commandCosmetics;
-std::array<Entity, kMaxSprites> previousEntities;
-std::vector<SectorPosition> previousSectors, savedSectors;
-std::vector<WallPosition> previousWalls, savedWalls;
+std::deque<PresentationSnapshot> presentationSnapshots;
+PresentationSnapshot const *renderFrom = nullptr, *renderTo = nullptr;
+std::vector<SectorPosition> savedSectors;
+std::vector<WallPosition> savedWalls;
 std::vector<int> renderedSectors, renderedWalls;
 NetPredictionStats stats;
 bool initialized = false, beforeSnapshot = false, rendering = false, overflowed = false;
 uint32_t snapshotTick = 0, snapshotTime = 0, commandTime = 0, lastCommand = 0;
 uint32_t snapshotInterval = 34;
-uint32_t previousSnapshotTick = 0;
+double presentationClock = 0, presentedTick = 0, snapshotSpacing = 1;
 NetLagCompensationTime renderedTime;
 bool haveRenderedTime = false;
 bool haveCommand = false;
@@ -64,13 +81,13 @@ Entity entity(spritetype const &s)
 {
     return {s.x, s.y, s.z, s.ang, s.sectnum, s.statnum, s.type, s.owner, s.extra, netSnapshotSpriteGeneration(s.index)};
 }
-bool sameEntity(Entity const &a, spritetype const &b)
+bool sameEntity(Entity const &a, Entity const &b)
 {
     // Reused slots, warps, sector teleports, and respawns must never streak
     // across the level. Sector changes snap too: Build's sprite sector lists
     // describe the newest snapshot, not an interpolated position's sector.
-    return a.generation == netSnapshotSpriteGeneration(b.index) && a.status == b.statnum && a.type == b.type && a.owner == b.owner &&
-        a.extra == b.extra && a.sector == b.sectnum &&
+    return a.generation == b.generation && a.status == b.status && a.type == b.type && a.owner == b.owner &&
+        a.extra == b.extra && a.sector == b.sector &&
         klabs(int64_t(a.x) - b.x) < 8192 && klabs(int64_t(a.y) - b.y) < 8192 &&
         klabs(int64_t(a.z) - b.z) < 32768;
 }
@@ -79,16 +96,47 @@ bool localPlayerValid()
     return gMe && gMe->pSprite && gMe->pXSprite &&
         gMe->pSprite->sectnum >= 0 && gMe->pSprite->sectnum < numsectors;
 }
-void captureWorld()
+void captureWorld(uint32_t tick, double timelineTick)
 {
-    for (int i = 0; i < kMaxSprites; ++i) previousEntities[i] = entity(sprite[i]);
-    previousSectors.resize(numsectors);
-    previousWalls.resize(numwalls);
+    if (presentationSnapshots.size() == PresentationHistory) presentationSnapshots.pop_front();
+    presentationSnapshots.emplace_back();
+    auto &frame = presentationSnapshots.back();
+    frame.tick = tick;
+    frame.timelineTick = timelineTick;
+    for (int i = 0; i < kMaxSprites; ++i) frame.entities[i] = entity(sprite[i]);
+    frame.sectors.resize(numsectors);
+    frame.walls.resize(numwalls);
     for (int i = 0; i < numsectors; ++i)
-        previousSectors[i] = {sector[i].ceilingz, sector[i].floorz, sector[i].ceilingheinum, sector[i].floorheinum};
-    for (int i = 0; i < numwalls; ++i) previousWalls[i] = {wall[i].x, wall[i].y};
+        frame.sectors[i] = {sector[i].ceilingz, sector[i].floorz, sector[i].ceilingheinum, sector[i].floorheinum};
+    for (int i = 0; i < numwalls; ++i) frame.walls[i] = {wall[i].x, wall[i].y};
     for (int i = connecthead; i >= 0; i = connectpoint2[i])
-        if (gPlayer[i].pSprite && gPlayer[i].pXSprite) viewBackupView(i);
+    {
+        auto const &p = gPlayer[i];
+        if (!p.pSprite || !p.pXSprite) continue;
+        frame.players[i] = {p.nSprite, {{p.pSprite->x, p.pSprite->y, p.zView}, p.pSprite->z, p.zWeapon - p.zView - (12 << 8),
+            p.q16ang, p.q16horiz, p.q16slopehoriz, {p.bobWidth, p.bobHeight}, {p.swayWidth, p.swayHeight}}};
+    }
+}
+RenderFrames entityRenderFrames(int index)
+{
+    if (!netPredictActive() || !gViewInterpolate || !renderFrom || unsigned(index) >= kMaxSprites) return {};
+    auto const current = entity(sprite[index]);
+    auto const &a = renderFrom->entities[index];
+    auto const &b = renderTo->entities[index];
+    if (sameEntity(b, current)) return {sameEntity(a, b) ? renderFrom : renderTo, renderTo};
+
+    // The engine renders from the current sprite's sector and identity. Hold
+    // the first compatible pose until the cursor reaches it after a snap.
+    auto const *first = &presentationSnapshots.back();
+    if (!sameEntity(first->entities[index], current)) return {};
+    for (auto it = presentationSnapshots.rbegin() + 1; it != presentationSnapshots.rend(); ++it)
+    {
+        auto const &candidate = it->entities[index];
+        if (it->timelineTick <= renderTo->timelineTick || !sameEntity(candidate, current)
+            || !sameEntity(candidate, first->entities[index])) break;
+        first = &*it;
+    }
+    return {first, first};
 }
 void predict(Command const &command, bool replay)
 {
@@ -115,12 +163,14 @@ void netPredictReset()
     netPredictEndRender();
     commands.clear();
     sounds.clear();
-    previousSectors.clear(); previousWalls.clear();
+    presentationSnapshots.clear();
+    renderFrom = renderTo = nullptr;
     stats = {};
     initialized = beforeSnapshot = overflowed = haveCommand = false;
     lastCommand = snapshotTick = snapshotTime = commandTime = 0;
     snapshotInterval = 34;
-    previousSnapshotTick = 0;
+    presentationClock = presentedTick = 0;
+    snapshotSpacing = 1;
     renderedTime = {};
     haveRenderedTime = false;
     WeaponPredictReset(nullptr);
@@ -153,7 +203,7 @@ void netPredictCommand(uint32_t sequence, GINPUT const &input)
 void netPredictBeforeSnapshot()
 {
     netPredictEndRender();
-    if (initialized) captureWorld();
+    renderFrom = renderTo = nullptr;
     beforeSnapshot = initialized;
 }
 
@@ -171,23 +221,37 @@ void netPredictSnapshot(uint32_t acknowledgedCommand, uint32_t serverTick, bool 
     }
     if (!localPlayerValid()) return;
     const bool first = !initialized;
-    if (!first && (!beforeSnapshot || previousSectors.size() != size_t(numsectors) ||
-        previousWalls.size() != size_t(numwalls))) discontinuity = true;
-    if (!first && beforeSnapshot)
-        discontinuity |= !sameEntity(previousEntities[gMe->pSprite->index], *gMe->pSprite);
     const uint32_t tickDelta = serverTick - snapshotTick;
-    if (!first && (tickDelta == 0 || tickDelta > 30)) discontinuity = true;
-    snapshotInterval = (!first && tickDelta > 0 && tickDelta <= 30) ? (tickDelta * 1000 + 29) / 30 : 34;
-    previousSnapshotTick = first || discontinuity ? serverTick : snapshotTick;
-    snapshotTick = serverTick;
-    snapshotTime = timerGetTicks();
-    initialized = true;
-    if (first) commandTime = snapshotTime;
-    if (first || discontinuity)
+    bool const resetWorld = first || discontinuity || !beforeSnapshot || tickDelta == 0 || tickDelta > kTicsPerSec
+        || presentationSnapshots.back().sectors.size() != size_t(numsectors) || presentationSnapshots.back().walls.size() != size_t(numwalls);
+    // A correction of the local player cannot invalidate other players' history.
+    bool const resetLocal = resetWorld || !sameEntity(presentationSnapshots.back().entities[gMe->pSprite->index], entity(*gMe->pSprite));
+    uint32_t const now = timerGetTicks();
+    double timelineTick = 0;
+    if (resetWorld)
     {
-        captureWorld();
+        presentationSnapshots.clear();
+        presentationClock = presentedTick = 0;
+        snapshotSpacing = 1;
         haveRenderedTime = false;
     }
+    else
+    {
+        timelineTick = presentationSnapshots.back().timelineTick + tickDelta;
+        snapshotSpacing = presentationSnapshots.size() == 1 ? tickDelta : (7 * snapshotSpacing + tickDelta) / 8;
+        // Use the server's steady tick clock. Arrival times only correct clock
+        // drift, so an early packet cannot restart the current blend.
+        double const estimate = presentationClock + (now - snapshotTime) * TicksPerMillisecond;
+        double const error = timelineTick - estimate;
+        presentationClock = std::abs(error) > 4 ? timelineTick : estimate + error / 8;
+    }
+    captureWorld(serverTick, timelineTick);
+    snapshotInterval = (!first && tickDelta > 0 && tickDelta <= kTicsPerSec) ? (tickDelta * 1000 + kTicsPerSec - 1) / kTicsPerSec : 34;
+    snapshotTick = serverTick;
+    snapshotTime = now;
+    initialized = true;
+    if (first) commandTime = snapshotTime;
+    renderFrom = renderTo = nullptr;
     beforeSnapshot = false;
     while (!commands.empty() && !newer(commands.front().sequence, acknowledgedCommand)) commands.pop_front();
     if (overflowed && (commands.empty() || commands.front().sequence == acknowledgedCommand + 1)) overflowed = false;
@@ -198,11 +262,11 @@ void netPredictSnapshot(uint32_t acknowledgedCommand, uint32_t serverTick, bool 
     // A normal ACK may consume every pending command midway through the
     // current local interpolation interval. Keep its previous endpoint until
     // a fresh command (or a replay below) naturally replaces it.
-    viewInitializePrediction(first || discontinuity);
+    viewInitializePrediction(resetLocal);
     WeaponPredictReset(gMe);
     if (!overflowed)
         for (auto const &command : commands) { predict(command, true); ++stats.replayedCommands; }
-    if (!first && !discontinuity)
+    if (!resetLocal)
         viewPredictionApplyPendingLook(pendingLook);
     else
         viewPredictionSnap();
@@ -212,7 +276,7 @@ void netPredictSnapshot(uint32_t acknowledgedCommand, uint32_t serverTick, bool 
     stats.lastCorrection = first ? 0 : int32_t(std::min<int64_t>(correction, std::numeric_limits<int32_t>::max()));
     stats.maxCorrection = std::max(stats.maxCorrection, stats.lastCorrection);
     ++stats.reconciliations;
-    if (discontinuity) ++stats.discontinuities;
+    if (discontinuity || (!first && resetLocal)) ++stats.discontinuities;
     stats.acknowledgedCommand = acknowledgedCommand;
     stats.pendingCommands = uint32_t(commands.size());
 }
@@ -262,24 +326,43 @@ void netPredictBeginRender()
 {
     if (!netPredictActive() || rendering) return;
     const uint32_t elapsed = timerGetTicks() - snapshotTime;
-    remoteFraction = int(std::min<uint64_t>(65536, uint64_t(elapsed) * 65536 / snapshotInterval));
-    renderedTime = gViewInterpolate ? netcommandtime::interpolate(previousSnapshotTick, snapshotTick, unsigned(remoteFraction))
-                                    : NetLagCompensationTime{snapshotTick, 0};
     haveRenderedTime = true;
     netLagFrame(int(std::min<uint32_t>(elapsed, 10000)) - int(snapshotInterval));
-    if (!gViewInterpolate || previousSectors.size() != size_t(numsectors) || previousWalls.size() != size_t(numwalls)) return;
-    if (remoteFraction == 65536) return;
+    auto const &newest = presentationSnapshots.back();
+    if (!gViewInterpolate)
+    {
+        renderFrom = renderTo = nullptr;
+        presentedTick = newest.timelineTick;
+        renderedTime = {snapshotTick, 0};
+        return;
+    }
+
+    double const delay = clamp(snapshotSpacing + 1, PresentationDelay, double(kTicsPerSec));
+    double const target = presentationClock + elapsed * TicksPerMillisecond - delay;
+    presentedTick = clamp(std::max(presentedTick, target), presentationSnapshots.front().timelineTick, newest.timelineTick);
+    auto const nextFrame = std::lower_bound(presentationSnapshots.begin(), presentationSnapshots.end(), presentedTick,
+        [](PresentationSnapshot const &frame, double tick) { return frame.timelineTick < tick; });
+    renderTo = &*nextFrame;
+    renderFrom = nextFrame == presentationSnapshots.begin() ? renderTo : &*(nextFrame - 1);
+    double const span = renderTo->timelineTick - renderFrom->timelineTick;
+    remoteFraction = span > 0 ? int((presentedTick - renderFrom->timelineTick) * 65536 / span) : 65536;
+    renderedTime = netcommandtime::interpolate(renderFrom->tick, renderTo->tick, unsigned(remoteFraction));
+    if (presentedTick == newest.timelineTick || newest.sectors.size() != size_t(numsectors) || newest.walls.size() != size_t(numwalls)) return;
+
     savedSectors.resize(numsectors); savedWalls.resize(numwalls);
     renderedSectors.clear(); renderedWalls.clear();
     for (int i = 0; i < numsectors; ++i)
     {
-        auto &s = sector[i]; auto const &p = previousSectors[i];
+        auto &s = sector[i];
+        auto const &from = renderFrom->sectors[i];
+        auto const &to = renderTo->sectors[i];
         // Large geometry changes (map effects/instant movers) snap. Assign
         // only changed fields: Build's tracked fields invalidate renderer
         // geometry caches on assignment, even if assigned their current value.
-        if (klabs(int64_t(p.ceiling) - s.ceilingz) >= 65536 || klabs(int64_t(p.floor) - s.floorz) >= 65536) continue;
-        SectorPosition const next = {lerp(p.ceiling, s.ceilingz, remoteFraction), lerp(p.floor, s.floorz, remoteFraction),
-            int16_t(lerp(p.ceilingSlope, s.ceilingheinum, remoteFraction)), int16_t(lerp(p.floorSlope, s.floorheinum, remoteFraction))};
+        if (klabs(int64_t(from.ceiling) - s.ceilingz) >= 65536 || klabs(int64_t(from.floor) - s.floorz) >= 65536
+            || klabs(int64_t(to.ceiling) - from.ceiling) >= 65536 || klabs(int64_t(to.floor) - from.floor) >= 65536) continue;
+        SectorPosition const next = {lerp(from.ceiling, to.ceiling, remoteFraction), lerp(from.floor, to.floor, remoteFraction),
+            int16_t(lerp(from.ceilingSlope, to.ceilingSlope, remoteFraction)), int16_t(lerp(from.floorSlope, to.floorSlope, remoteFraction))};
         if (next.ceiling == s.ceilingz && next.floor == s.floorz && next.ceilingSlope == s.ceilingheinum && next.floorSlope == s.floorheinum) continue;
         savedSectors[i] = {s.ceilingz, s.floorz, s.ceilingheinum, s.floorheinum};
         renderedSectors.push_back(i);
@@ -290,9 +373,12 @@ void netPredictBeginRender()
     }
     for (int i = 0; i < numwalls; ++i)
     {
-        auto &w = wall[i]; auto const &p = previousWalls[i];
-        if (klabs(int64_t(p.x) - w.x) >= 8192 || klabs(int64_t(p.y) - w.y) >= 8192) continue;
-        WallPosition const next = {lerp(p.x, w.x, remoteFraction), lerp(p.y, w.y, remoteFraction)};
+        auto &w = wall[i];
+        auto const &from = renderFrom->walls[i];
+        auto const &to = renderTo->walls[i];
+        if (klabs(int64_t(from.x) - w.x) >= 8192 || klabs(int64_t(from.y) - w.y) >= 8192
+            || klabs(int64_t(to.x) - from.x) >= 8192 || klabs(int64_t(to.y) - from.y) >= 8192) continue;
+        WallPosition const next = {lerp(from.x, to.x, remoteFraction), lerp(from.y, to.y, remoteFraction)};
         if (next.x == w.x && next.y == w.y) continue;
         savedWalls[i] = {w.x, w.y};
         renderedWalls.push_back(i);
@@ -323,9 +409,38 @@ void netPredictEndRender()
 
 void netPredictInterpolateSprite(int index, tspritetype *s)
 {
-    if (!netPredictActive() || !gViewInterpolate || index < 0 || index >= kMaxSprites || (s->flags & 512)) return;
-    auto const &p = previousEntities[index];
-    if (!sameEntity(p, sprite[index])) return;
-    s->x = lerp(p.x, s->x, remoteFraction); s->y = lerp(p.y, s->y, remoteFraction); s->z = lerp(p.z, s->z, remoteFraction);
-    s->ang = int16_t((p.angle + (((s->ang - p.angle + 1024) & 2047) - 1024) * remoteFraction / 65536) & 2047);
+    if (s->flags & 512) return;
+    auto const frames = entityRenderFrames(index);
+    if (!frames.from) return;
+    auto const &from = frames.from->entities[index];
+    auto const &to = frames.to->entities[index];
+    auto const &current = sprite[index];
+    s->x += lerp(from.x, to.x, remoteFraction) - current.x;
+    s->y += lerp(from.y, to.y, remoteFraction) - current.y;
+    s->z += lerp(from.z, to.z, remoteFraction) - current.z;
+    int const angle = from.angle + (((to.angle - from.angle + 1024) & 2047) - 1024) * remoteFraction / 65536;
+    s->ang = (s->ang + angle - current.ang) & 2047;
+}
+
+bool netPredictPlayerView(int player, NetPlayerView &view)
+{
+    if (unsigned(player) >= kMaxPlayers) return false;
+    int const spriteIndex = gPlayer[player].nSprite;
+    auto const frames = entityRenderFrames(spriteIndex);
+    if (!frames.from) return false;
+    auto const &from = frames.from->players[player];
+    auto const &to = frames.to->players[player];
+    if (from.spriteIndex != spriteIndex || to.spriteIndex != spriteIndex) return false;
+
+    auto const &a = from.view, &b = to.view;
+    view.position = {lerp(a.position.x, b.position.x, remoteFraction), lerp(a.position.y, b.position.y, remoteFraction),
+        lerp(a.position.z, b.position.z, remoteFraction)};
+    view.spriteZ = lerp(a.spriteZ, b.spriteZ, remoteFraction);
+    view.weaponOffset = lerp(a.weaponOffset, b.weaponOffset, remoteFraction);
+    view.angle = interpolateangfix16(a.angle, b.angle, remoteFraction);
+    view.horizon = lerp(a.horizon, b.horizon, remoteFraction);
+    view.slopeHorizon = lerp(a.slopeHorizon, b.slopeHorizon, remoteFraction);
+    view.bob = {lerp(a.bob.x, b.bob.x, remoteFraction), lerp(a.bob.y, b.bob.y, remoteFraction)};
+    view.sway = {lerp(a.sway.x, b.sway.x, remoteFraction), lerp(a.sway.y, b.sway.y, remoteFraction)};
+    return true;
 }

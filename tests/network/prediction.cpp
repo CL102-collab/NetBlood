@@ -30,7 +30,7 @@ picanm_t picanm[MAXTILES];
 int16_t numsectors = 1, numwalls = 1;
 PLAYER gPlayer[kMaxPlayers];
 PLAYER *gMe = &gPlayer[0], *gView = &gPlayer[0];
-XSPRITE localXSprite;
+XSPRITE localXSprite, remoteXSprite;
 int connecthead = 0, connectpoint2[MAXMULTIPLAYERS];
 int32_t gViewInterpolate = 1;
 bool gPrediction = true;
@@ -93,14 +93,21 @@ static void reset(uint32_t ack = 0)
 {
     netPredictReset();
     client = true; playback = false; intermission = false; clockMs = 0;
+    gViewInterpolate = 1;
     for (auto &player : gPlayer) player = {};
     std::memset(sprite, 0, sizeof(sprite));
     std::memset(generations, 0, sizeof(generations));
     std::memset(&localXSprite, 0, sizeof(localXSprite));
+    wall[0].x = 0;
+    sector[0].floorz = 0;
     for (int &next : connectpoint2) next = -1;
+    connectpoint2[0] = 1;
     sprite[0].index = 0; sprite[0].sectnum = 0; sprite[0].statnum = 6;
     sprite[1].index = 1; sprite[1].sectnum = 0; sprite[1].statnum = 6;
     gMe = &gPlayer[0]; gMe->pSprite = &sprite[0]; gMe->pXSprite = &localXSprite;
+    gPlayer[1].nSprite = 1;
+    gPlayer[1].pSprite = &sprite[1];
+    gPlayer[1].pXSprite = &remoteXSprite;
     localXSprite.health = 100;
     predicted = predictedOld = {};
     liveWeaponCalls = replayWeaponCalls = 0;
@@ -285,38 +292,169 @@ static void checkLocalCameraReconciliation()
           "teleports snap both camera endpoints instead of blending across the map");
 }
 
-static void checkRenderedCommandTime()
+// Positions follow one constant velocity in server time. Snapshot arrivals
+// alternate between two-tick and one-tick intervals, as at the default rate.
+static void remoteSnapshot(uint32_t tick, uint32_t arrival, bool discontinuity = false)
+{
+    netPredictBeforeSnapshot();
+    int const elapsed = int(tick - 1);
+    sprite[1].x = elapsed * 100;
+    wall[0].x = elapsed * 100;
+    sprite[1].ang = (-elapsed * 80) & 2047;
+    gPlayer[1].zView = elapsed * 300;
+    gPlayer[1].q16ang = fix16_from_int(sprite[1].ang);
+    sector[0].floorz = elapsed * 1000;
+    clockMs = arrival;
+    netPredictSnapshot(0, tick, discontinuity);
+}
+
+struct RenderedWorld
+{
+    NetLagCompensationTime time;
+    int spriteX, spriteAngle, wallX, floorZ;
+    NetPlayerView observerView;
+    bool hasObserverView;
+};
+
+static RenderedWorld renderWorld()
+{
+    netPredictBeginRender();
+    tspritetype render = {};
+    render.x = sprite[1].x;
+    render.ang = sprite[1].ang;
+    render.sectnum = sprite[1].sectnum;
+    netPredictInterpolateSprite(1, &render);
+    NetPlayerView observerView{};
+    bool const hasObserverView = netPredictPlayerView(1, observerView);
+    RenderedWorld const result = {netPredictViewTime(), render.x, render.ang, wall[0].x, sector[0].floorz,
+        observerView, hasObserverView};
+    netPredictEndRender();
+    return result;
+}
+
+static bool sameViewTime(NetLagCompensationTime a, NetLagCompensationTime b)
+{
+    return a.tick == b.tick && a.fraction == b.fraction;
+}
+
+static void checkBufferedRemotePresentation()
 {
     reset();
-    auto sameTime = [](uint32_t tick, uint16_t fraction) {
-        auto const time = netPredictViewTime();
-        return time.tick == tick && time.fraction == fraction;
-    };
-    check(sameTime(1, 0), "first snapshot provides a command time before the first render");
-    netPredictBeforeSnapshot();
-    clockMs = 34; netPredictSnapshot(0, 2, false);
-    clockMs += 17;
-    netPredictBeginRender(); netPredictEndRender();
-    check(sameTime(1, 32768), "command time matches the remote sprite's half-tick rendered position");
-    clockMs += 1000;
-    check(sameTime(1, 32768), "input retains the last displayed time when no newer frame has rendered");
-    netPredictBeforeSnapshot(); netPredictSnapshot(0, 3, false);
-    check(sameTime(1, 32768), "snapshot reception alone does not change the frame the shooter saw");
-    netPredictBeginRender(); netPredictEndRender();
-    check(sameTime(2, 0), "the next frame starts interpolation from the preceding snapshot tick");
+    check(sameViewTime(netPredictViewTime(), {1, 0}), "first snapshot provides a command time before the first render");
+    remoteSnapshot(3, 67);
+    clockMs = 80;
+    auto const initial = renderWorld();
+    check(initial.spriteX == 0 && sameViewTime(initial.time, {1, 0}), "startup holds the first pose while the buffer fills");
+    remoteSnapshot(4, 100);
+    remoteSnapshot(6, 167);
+    check(sameViewTime(netPredictViewTime(), initial.time), "received snapshots do not change the last displayed time");
+
+    // At 173 ms the displayed position is near tick 3.2, earlier than either
+    // of the two newest snapshots. Resetting the local command clock must not
+    // move the remote timeline.
+    clockMs = 173;
+    auto previous = renderWorld();
+    check(previous.spriteX >= 208 && previous.spriteX <= 230 && previous.time.tick == 3,
+          "remote pose draws from buffered history about three server ticks behind");
+    netPredictCommand(1, input(100));
+    auto const afterInput = renderWorld();
+    check(afterInput.spriteX == previous.spriteX && sameViewTime(afterInput.time, previous.time),
+          "local input does not restart the remote blend");
+
+    constexpr std::array<uint32_t, 6> snapshotTicks = {{7, 9, 10, 12, 13, 15}};
+    size_t nextSnapshot = 0;
+    for (uint32_t frameTime = 183; frameTime <= 493; frameTime += 10)
+    {
+        if (nextSnapshot < snapshotTicks.size())
+        {
+            uint32_t const tick = snapshotTicks[nextSnapshot];
+            uint32_t const arrival = ((tick - 1) * 1000 + 15) / 30;
+            if (arrival <= frameTime)
+            {
+                remoteSnapshot(tick, arrival);
+                ++nextSnapshot;
+                check(sameViewTime(netPredictViewTime(), previous.time), "input retains the last rendered time between frames");
+            }
+        }
+        clockMs = frameTime;
+        int const newestSpriteX = sprite[1].x, newestWallX = wall[0].x, newestFloorZ = sector[0].floorz;
+        auto const frame = renderWorld();
+        int const step = frame.spriteX - previous.spriteX;
+        check(step >= 28 && step <= 32, "remote motion advances evenly across alternating snapshot intervals");
+        int const wholeTicks = int(frame.time.tick - 1);
+        int const expectedX = wholeTicks * 100 + frame.time.fraction * 100 / 65536;
+        int const expectedZ = wholeTicks * 1000 + frame.time.fraction * 1000 / 65536;
+        int const expectedAngle = (-(wholeTicks * 80 + frame.time.fraction * 80 / 65536)) & 2047;
+        check(std::abs(frame.spriteX - expectedX) <= 1 && std::abs(frame.wallX - expectedX) <= 1 &&
+              std::abs(frame.floorZ - expectedZ) <= 1 &&
+              std::abs(((frame.spriteAngle - expectedAngle + 1024) & 2047) - 1024) <= 1,
+              "remote sprite, facing and world geometry match the command's rendered time");
+        int const expectedViewZ = wholeTicks * 300 + frame.time.fraction * 300 / 65536;
+        check(frame.hasObserverView && frame.observerView.position.x == frame.spriteX &&
+              std::abs(frame.observerView.position.z - expectedViewZ) <= 1,
+              "observed-player camera uses the same server pose as the remote sprite");
+        check(sprite[1].x == newestSpriteX && wall[0].x == newestWallX && sector[0].floorz == newestFloorZ,
+              "rendering leaves sprites and restores world geometry at their authoritative positions");
+        previous = frame;
+    }
+
+    clockMs = 1500;
+    auto const stopped = renderWorld();
+    check(stopped.spriteX == sprite[1].x && stopped.wallX == wall[0].x && stopped.floorZ == sector[0].floorz &&
+          sameViewTime(stopped.time, {15, 0}), "presentation stops at the newest snapshot instead of extrapolating");
+
+    remoteSnapshot(16, 1501);
     gViewInterpolate = 0;
-    netPredictBeginRender(); netPredictEndRender();
-    check(sameTime(3, 0), "disabling interpolation reports the displayed newest snapshot");
-    gViewInterpolate = 1;
-    netPredictBeforeSnapshot(); netPredictSnapshot(0, 6, false);
-    clockMs += 50;
-    netPredictBeginRender(); netPredictEndRender();
-    check(sameTime(4, 32768), "missed snapshots interpolate the whole three-tick span");
-    clockMs += 1000;
-    netPredictBeginRender(); netPredictEndRender();
-    check(sameTime(6, 0), "remote display time stops at the newest snapshot instead of extrapolating");
+    auto const unbuffered = renderWorld();
+    check(unbuffered.spriteX == sprite[1].x && sameViewTime(unbuffered.time, {16, 0}),
+          "disabling interpolation reports and displays the newest snapshot");
     netPredictReset();
-    check(sameTime(0, 0), "session reset discards the previous rendered command time");
+    check(sameViewTime(netPredictViewTime(), {0, 0}), "session reset discards the previous rendered command time");
+}
+
+static void checkRemoteDiscontinuities()
+{
+    reset();
+    remoteSnapshot(3, 67);
+    remoteSnapshot(4, 100);
+    remoteSnapshot(6, 167);
+    clockMs = 183;
+    auto const beforeLocalTeleport = renderWorld();
+    netPredictBeforeSnapshot();
+    sprite[0].x = 20000;
+    sprite[1].x = 600;
+    wall[0].x = 600;
+    sector[0].floorz = 6000;
+    clockMs = 200;
+    netPredictSnapshot(0, 7, false);
+    auto const afterLocalTeleport = renderWorld();
+    check(predicted.x == 20000 && predictedOld.x == 20000, "local teleport snaps prediction");
+    check(afterLocalTeleport.spriteX > beforeLocalTeleport.spriteX && afterLocalTeleport.spriteX < 400 &&
+          afterLocalTeleport.wallX == afterLocalTeleport.spriteX,
+          "local teleport preserves remote sprite and geometry history");
+
+    intermission = true;
+    auto const ended = renderWorld();
+    check(ended.spriteX == 600 && ended.wallX == 600 && ended.floorZ == 6000,
+          "intermission renders final authoritative world positions");
+    intermission = false;
+
+    ++generations[1];
+    auto const reused = renderWorld();
+    check(reused.spriteX == 600, "reused entity slot snaps across generation change");
+
+    remoteSnapshot(9, 267, true);
+    auto const resetFrame = renderWorld();
+    check(resetFrame.spriteX == 800 && resetFrame.wallX == 800 && resetFrame.floorZ == 8000 &&
+          sameViewTime(resetFrame.time, {9, 0}), "whole-world discontinuity snaps to the new snapshot and resets presentation time");
+
+    netPredictBeforeSnapshot();
+    sprite[1].x = 20000;
+    clockMs = 367;
+    netPredictSnapshot(0, 12, false);
+    clockMs = 383;
+    auto const warped = renderWorld();
+    check(warped.spriteX == 20000, "remote teleport never blends across the map");
 }
 
 int main()
@@ -324,7 +462,8 @@ int main()
     checkCosmeticRandom();
     checkPredictedCosmetics();
     checkLocalCameraReconciliation();
-    checkRenderedCommandTime();
+    checkBufferedRemotePresentation();
+    checkRemoteDiscontinuities();
     picanm[100].num = 3; picanm[104].num = 2;
     check(viewAnimatedTile(100, 2) == 107, "ordinary chained sprite animation preserves artwork");
     check(viewAnimatedTile(kMaxTiles-1, 0) == kMaxTiles-1 && viewAnimatedTile(kMaxTiles-1, 1) == -1,
@@ -383,33 +522,10 @@ int main()
     netPredictCommand(1, input(10));
     check(netPredictActive() && predicted.x == 10 && liveWeaponCalls == 1,
           "new map reset resumes prediction with fresh command sequence");
-    reset();
-    sprite[1].x = 100; wall[0].x = 100; sector[0].floorz = 1000;
-    netPredictBeforeSnapshot();
-    sprite[1].x = 200; wall[0].x = 200; sector[0].floorz = 2000;
-    clockMs = 34; netPredictSnapshot(0, 2, false); clockMs += 17;
-    netPredictBeginRender();
-    tspritetype render = {}; render.x = 200; render.sectnum = 0;
-    netPredictInterpolateSprite(1, &render);
-    check(render.x == 150 && sprite[1].x == 200 && wall[0].x == 150 && sector[0].floorz == 1500,
-          "remote entity/world render at interpolated time without mutating authoritative entity");
-    netPredictEndRender();
-    check(wall[0].x == 200 && sector[0].floorz == 2000, "world geometry restored after render");
-    intermission = true; render.x = 200;
-    netPredictBeginRender(); netPredictInterpolateSprite(1, &render); netPredictEndRender();
-    check(render.x == 200 && wall[0].x == 200 && sector[0].floorz == 2000,
-          "intermission renders final authoritative entities and geometry without interpolation");
-    intermission = false;
-    ++generations[1]; render.x = 200;
-    netPredictBeginRender(); netPredictInterpolateSprite(1, &render); netPredictEndRender();
-    check(render.x == 200, "reused entity slot snaps across generation change");
-    netPredictBeforeSnapshot(); sprite[1].x = 20000; netPredictSnapshot(0, 3, false);
-    render.x = 20000; netPredictBeginRender(); netPredictInterpolateSprite(1, &render); netPredictEndRender();
-    check(render.x == 20000, "teleport never streaks across map");
     client = false; playback = true;
     check(netPredictActive(), "packet demo uses snapshot presentation");
     playback = false;
     check(!netPredictActive(), "offline and legacy demo paths stay independent");
     netPredictReset(); check(!netPredictActive() && netPredictGetStats().commands == 0, "session reset clears prediction history");
-    std::puts("prediction: cosmetic RNG isolation/variation, stable animation replay, ACK/replay, wrap, correction, overflow recovery, feedback dedup, intermission freeze, interpolation, generation, teleport passed");
+    std::puts("prediction: cosmetic RNG isolation/variation, stable animation replay, ACK/replay, wrap, correction, overflow recovery, feedback dedup, intermission freeze, buffered interpolation, generation, teleport passed");
 }
