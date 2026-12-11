@@ -105,7 +105,7 @@ class Game(shared.Game):
             'bind I norepeat "exec command.cfg"\n'
             'bind W "gamefunc_Move_Forward"\n' + autoexec_extra)
         environment = os.environ.copy()
-        environment.update(SDL_AUDIODRIVER='dummy', NETWORK_TEST_EVENTS=str(self.fifo),
+        environment.update(SDL_AUDIODRIVER='dummy', NETWORK_TEST_EVENTS=str(self.fifo), REDNUKEM_LOG_DEBUG='1',
                            LD_PRELOAD=str(library) + (':' + environment['LD_PRELOAD']
                                                       if environment.get('LD_PRELOAD') else ''))
         if dedicated:
@@ -392,6 +392,9 @@ def main():
         first = Game('client-first', args, root, library, port)
         games.append(first)
         first.wait(lambda text: 'NET content ready ' in text, 'first hot join content', args.timeout)
+        first.wait(lambda text: 'NET snapshot tick=' in text, 'automatic snapshot debug log', args.timeout)
+        require('NET snapshot tick=' not in first.console(),
+                'client snapshots leaked from the debug log to the console')
         poll_status(first, lambda row: row['state'] == 'playing', 'first authoritative snapshot', args.timeout)
         first.command_text('net_record session.rnpd\nnet_status')
         first_state = first.status()

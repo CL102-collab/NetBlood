@@ -2412,8 +2412,8 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
                 netDemoRecordPacket(tick, lastRecordedSnapshot);
         }
         if (initial || id % 30 == 0)
-            LOG_F(INFO, "NET client slot=%d snapshot=%u tick=%u ack=%u baseline=%u hash=%08x", myconnectindex, id, tick, ack[myconnectindex], baseline,
-                  netSnapshotHash(canonical));
+            VLOG_F(LOG_DEBUG, "NET client slot=%d snapshot=%u tick=%u ack=%u baseline=%u hash=%08x", myconnectindex, id, tick,
+                   ack[myconnectindex], baseline, netSnapshotHash(canonical));
         return true;
     }
     bool syntheticBaseline = replay && (h.type == netwire::Event || h.type == netwire::VoteStatus || h.type == netwire::VoteOptions

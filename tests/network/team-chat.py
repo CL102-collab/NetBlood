@@ -151,6 +151,8 @@ def main():
         games.append(game)
         game.wait(lambda text: "NET client map loaded " in text and "NET client slot=" in text,
                   "authoritative client snapshot", args.timeout)
+        require("NET client slot=" not in game.console(),
+                f"{name}: client snapshots leaked from the debug log to the console")
         require(records(game.text(), "NET welcome ")[-1]["slot"] == str(slot), f"{name}: unexpected slot")
         command(game, 'bind T "gamefunc_Send_Message"')
         return game
