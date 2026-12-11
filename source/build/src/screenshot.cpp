@@ -6,6 +6,11 @@
 
 #include "vfs.h"
 #include "communityapi.h"
+#include <string>
+
+#if defined(RENDERTYPESDL) && defined(USE_OPENGL)
+# include "polymost.h"
+#endif
 
 #include "screenshot.h"
 
@@ -41,6 +46,7 @@ buildvfs_FILE OutputFileCounter::opennextfile_withext(char *fn, const char *ext)
 }
 
 static OutputFileCounter capturecounter;
+static std::string pendingScreenshot;
 
 static void screencapture_end(char *fn, buildvfs_FILE * filptr)
 {
@@ -58,6 +64,54 @@ static void screencapture_end(char *fn, buildvfs_FILE * filptr)
 # else
 #  define HICOLOR 0
 # endif
+
+void videoRequestScreenshot(const char* filename)
+{
+    if (HICOLOR)
+        pendingScreenshot = filename;
+    else
+        videoCaptureScreen(filename, 0);
+}
+
+void videoCapturePendingScreenshot()
+{
+    if (pendingScreenshot.empty() || !in3dmode() || offscreenrendering)
+        return;
+
+    std::string filename;
+    filename.swap(pendingScreenshot);
+    videoCaptureScreen(filename.c_str(), 0);
+}
+
+static palette_t screenshotPaletteColor(int index, bool inverse)
+{
+    palette_t color = curpalettefaded[index];
+#if defined(RENDERTYPESDL) && defined(USE_OPENGL)
+    if (!nogl && bpp == 8)
+    {
+        // Classic SDL presents the indexed frame through glsurface's color
+        // correction shader. Apply the same transform to the captured palette.
+        auto const &correction = g_glColorCorrection;
+        float const red = color.r / 255.f, green = color.g / 255.f, blue = color.b / 255.f;
+        float const luma = red * 0.2126f + green * 0.7152f + blue * 0.0722f;
+        float const offset = (1.f - correction.y) * 0.5f + (correction.x - 1.f);
+        auto channel = [&](float value) {
+            float const saturated = value * correction.z + luma * (1.f - correction.z);
+            return uint8_t(Blrintf(255.f * clamp(saturated * correction.y + offset, 0.f, 1.f)));
+        };
+        color.r = channel(red);
+        color.g = channel(green);
+        color.b = channel(blue);
+    }
+#endif
+    if (inverse)
+    {
+        color.r = 255 - color.r;
+        color.g = 255 - color.g;
+        color.b = 255 - color.b;
+    }
+    return color;
+}
 
 static char* getScreenshotPath(const char* filename)
 {
@@ -135,19 +189,10 @@ int videoCaptureScreen(const char *filename, char inverseit)
             uint8_t r, g, b;
         } palette[256];
 
-        if (inverseit)
+        for (int i = 0; i < 256; ++i)
         {
-            for (bssize_t i = 0; i < 256; ++i)
-            {
-                palette[i].r = 255 - curpalettefaded[i].r;
-                palette[i].g = 255 - curpalettefaded[i].g;
-                palette[i].b = 255 - curpalettefaded[i].b;
-            }
-        }
-        else
-        {
-            for (bssize_t i = 0; i < 256; ++i)
-                Bmemcpy(&palette[i], &curpalettefaded[i], sizeof(palette[0]));
+            auto const color = screenshotPaletteColor(i, inverseit);
+            palette[i] = { color.r, color.g, color.b };
         }
 
         png_set_pal((uint8_t *)palette, 256);
@@ -206,23 +251,12 @@ int videoCaptureScreenTGA(const char *filename, char inverseit)
     if (!HICOLOR)
 #endif
     {
-        if (inverseit)
+        for (i = 0; i < 256; ++i)
         {
-            for (i=0; i<256; i++)
-            {
-                buildvfs_fputc(255 - curpalettefaded[i].b, fil);
-                buildvfs_fputc(255 - curpalettefaded[i].g, fil);
-                buildvfs_fputc(255 - curpalettefaded[i].r, fil);
-            }
-        }
-        else
-        {
-            for (i=0; i<256; i++)
-            {
-                buildvfs_fputc(curpalettefaded[i].b, fil);
-                buildvfs_fputc(curpalettefaded[i].g, fil);
-                buildvfs_fputc(curpalettefaded[i].r, fil);
-            }
+            auto const color = screenshotPaletteColor(i, inverseit);
+            buildvfs_fputc(color.b, fil);
+            buildvfs_fputc(color.g, fil);
+            buildvfs_fputc(color.r, fil);
         }
     }
 
