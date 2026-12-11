@@ -1965,9 +1965,11 @@ void viewDrawListenStunEndpoint()
 bool viewDrawScoreboard()
 {
     bool const intermission = netIntermissionActive();
-    if (gGameOptions.nGameType == kGameTypeSinglePlayer
-        || (!intermission && (!gShowScoreboard || gInputMode != INPUT_MODE_0))
-        || gGameMenuMgr.m_bActive || OSD_GetRowsCur() > 0) return false;
+    bool const displayScoreboard = gGameMenuMgr.m_bActive
+        ? BloodDemoPlayer::isHiddenPacketPlayback() && gShowScoreboard
+        : intermission || (gShowScoreboard && gInputMode == INPUT_MODE_0);
+    if (!displayScoreboard || gGameOptions.nGameType == kGameTypeSinglePlayer || OSD_GetRowsCur() > 0)
+        return false;
     int endpointColor;
     std::string const endpoint = netGetScoreboardEndpoint(endpointColor);
     bool const hasEndpoint = !endpoint.empty();

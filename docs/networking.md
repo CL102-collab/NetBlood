@@ -596,8 +596,9 @@ presets from 0.25× to 3×.
 The camera starts in first person. Use **Demo Cam**, **3rd Person**, and
 **1st Person** to cycle through the demo's usual camera, chase view, and
 first person. Use **Hide UI** or Escape to hide the controls, and Escape
-to show them again. **Close** returns to the title menu. Title music is
-muted while the player is open.
+to show them again. In multiplayer packet demos, press F11 while the
+controls are hidden to toggle the scoreboard. **Close** returns to the
+title menu. Title music is muted while the player is open.
 
 Use Tab or the arrow keys to navigate, and Enter to activate a control.
 Left and Right seek one second when the timeline is focused. Space toggles

@@ -18,7 +18,7 @@ from run import Failure, Game, build_driver, inspect_demo, records, require
 
 
 ENTER, ESCAPE, CONSOLE = 40, 41, 53
-COMMA, PERIOD, F12 = 54, 55, 69
+COMMA, PERIOD, F11, F12 = 54, 55, 68, 69
 HOME, END, PAGE_DOWN, LEFT, DOWN, UP = 74, 77, 78, 80, 81, 82
 FORWARD, YES = 26, 28
 
@@ -29,6 +29,7 @@ WORLD = (0.25, 0.35, 0.75, 0.56)
 TITLE = (0.32, 0.02, 0.68, 0.14)
 ELAPSED = (0.07, 0.69, 0.20, 0.742)
 VIEW_LABEL = (0.77, 0.78, 0.92, 0.84)
+SCOREBOARD_PANEL = (0.05, 0.34, 0.95, 0.66)
 
 
 def tap(game, *keys):
@@ -277,6 +278,50 @@ def packet_status(viewer, timeout):
     raise Failure("packet demo did not finish loading or seeking")
 
 
+def scoreboard_visible(frame):
+    # Polymost draws the scoreboard with an opaque background and cream title.
+    panel = image_region(frame, SCOREBOARD_PANEL)
+    colors = {color: count for count, color in panel.getcolors(panel.width * panel.height)}
+    return colors.get((20, 20, 22), 0) > 10000 and colors.get((243, 229, 200), 0) > 200
+
+
+def check_hidden_scoreboard(viewer, position, timeout):
+    shown = screenshot(viewer, "packet-toolbar-before-scoreboard")
+    tap(viewer, F11)
+    require(not scoreboard_visible(screenshot(viewer, "packet-f11-with-toolbar")),
+            "F11 opened the scoreboard over the visible toolbar")
+
+    click(viewer, HIDE)
+    hidden = screenshot(viewer, "packet-hidden-before-scoreboard")
+    require(not same_region(shown, hidden, TITLE) and not scoreboard_visible(hidden),
+            "Hide UI did not leave the paused packet view alone")
+    tap(viewer, F11)
+    scores = screenshot(viewer, "packet-hidden-scoreboard")
+    require(scoreboard_visible(scores), "F11 did not open the scoreboard while the toolbar was hidden")
+    require(same_region(hidden, scores, TITLE), "F11 revealed the toolbar with the scoreboard")
+
+    tap(viewer, F11)
+    closed = screenshot(viewer, "packet-hidden-scoreboard-closed")
+    require(not scoreboard_visible(closed) and same_region(hidden, closed),
+            "F11 did not restore the paused view after closing the scoreboard")
+
+    tap(viewer, F11)
+    require(scoreboard_visible(screenshot(viewer, "packet-hidden-scoreboard-reopened")),
+            "F11 did not reopen the hidden packet scoreboard")
+    tap(viewer, ESCAPE)
+    revealed = screenshot(viewer, "packet-toolbar-after-scoreboard")
+    require(same_region(shown, revealed, TITLE) and not scoreboard_visible(revealed),
+            "Escape did not replace the scoreboard with the toolbar")
+    tap(viewer, ESCAPE)
+    rehidden = screenshot(viewer, "packet-hidden-after-reveal")
+    require(not scoreboard_visible(rehidden) and same_region(hidden, rehidden),
+            "hiding the toolbar again reopened the scoreboard")
+    tap(viewer, ESCAPE)
+    _, state = packet_status(viewer, timeout)
+    require(state["paused"] == "1" and state["position"] == position,
+            "using the scoreboard changed the paused packet playback position")
+
+
 def check_packet(args, root, library, games):
     demo, last = record_packet(args, root, library, games)
     viewer = open_player(args, root, library, games, demo, "packet-viewer")
@@ -302,6 +347,7 @@ def check_packet(args, root, library, games):
     _, faster = packet_status(viewer, args.timeout)
     require(faster["speed"] == "2" and faster["position"] == positioned["position"] and faster["paused"] == "1",
             "packet speed changed the paused position")
+    check_hidden_scoreboard(viewer, faster["position"], args.timeout)
     tap(viewer, END)
     status, eof = packet_status(viewer, args.timeout)
     require(eof["paused"] == "1" and eof["position"] == eof["duration"], "packet End did not pause at EOF")
