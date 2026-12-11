@@ -747,7 +747,10 @@ bool message(int player,uint8_t type,const uint8_t* data,size_t size)
     {
         cinemaSerial=get32(data); cinematicVolume=data[4]; cinematicEog=data[5]; cinematicLevel=data[6];
         if (cinematicVolume>=MAXVOLUMES || cinematicLevel>=MAXLEVELS) return true;
-        watching=pendingCinema=true;
+        watching=true;
+        // Interactive playback keeps the timeline available while traversing
+        // recorded transitions. Console playback still shows the cutscene.
+        pendingCinema=!demoPlayback().active;
     }
     return true;
 }

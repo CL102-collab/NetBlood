@@ -2650,10 +2650,13 @@ int G_EnterLevel(int gameMode)
 
     if (gameMode & (MODE_GAME|MODE_EOL))
     {
+        bool const keepDemoMenu = (g_currentMenu == MENU_DEMOPLAYER || g_currentMenu == MENU_PLAYDEMO)
+            && rnet::demoPlayback().active;
         for (TRAVERSE_CONNECT(i))
         {
-            g_player[i].ps->gm = MODE_GAME;
-            Menu_Close(i);
+            g_player[i].ps->gm = MODE_GAME | (keepDemoMenu ? MODE_MENU : 0);
+            if (!keepDemoMenu)
+                Menu_Close(i);
         }
     }
     else if (gameMode & MODE_RESTART)

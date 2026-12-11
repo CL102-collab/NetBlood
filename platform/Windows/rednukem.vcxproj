@@ -156,6 +156,7 @@
     <ClInclude Include="..\..\source\rr\src\cmdline.h" />
     <ClInclude Include="..\..\source\rr\src\common_game.h" />
     <ClInclude Include="..\..\source\rr\src\demo.h" />
+    <ClInclude Include="..\..\source\rr\src\demoplayer.h" />
     <ClInclude Include="..\..\source\rr\src\events_defs.h" />
     <ClInclude Include="..\..\source\rr\src\game.h" />
     <ClInclude Include="..\..\source\rr\src\gameexec.h" />
@@ -214,6 +215,7 @@
     <ClCompile Include="..\..\source\rr\src\config.cpp" />
     <ClCompile Include="..\..\source\rr\src\common.cpp" />
     <ClCompile Include="..\..\source\rr\src\demo.cpp" />
+    <ClCompile Include="..\..\source\rr\src\demoplayer.cpp" />
     <ClCompile Include="..\..\source\rr\src\filestream.cpp" />
     <ClCompile Include="..\..\source\rr\src\game.cpp" />
     <ClCompile Include="..\..\source\rr\src\gamedef.cpp" />

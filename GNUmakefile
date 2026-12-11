@@ -976,6 +976,7 @@ rr_game_objs := \
     common.cpp \
     config.cpp \
     demo.cpp \
+    demoplayer.cpp \
     input.cpp \
     menus.cpp \
     namesdyn.cpp \

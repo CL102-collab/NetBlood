@@ -9052,10 +9052,12 @@ MAIN_LOOP_RESTART:
     for (int & q : user_quote_time)
         q = 0;
 
-    Menu_Change(MENU_MAIN);
+    if (g_currentMenu != MENU_DEMOPLAYER && g_currentMenu != MENU_PLAYDEMO)
+        Menu_Change(MENU_MAIN);
     // External Discord launches skip the attract/demo loop that normally
     // initializes menu mode. Stay in the menu until its IPC invite is applied.
-    if (rnet::presence::externalLaunch() && !rnet::active())
+    bool const skipAttract = rnet::presence::externalLaunch() && !(g_player[myconnectindex].ps->gm & MODE_DEMO);
+    if (skipAttract && !rnet::active())
     {
         g_player[myconnectindex].ps->gm = MODE_MENU;
         Menu_Open(myconnectindex);
@@ -9073,7 +9075,7 @@ MAIN_LOOP_RESTART:
         // may change ud.warp_on in an error condition
     }
 
-    if (!rnet::active() && !rnet::presence::externalLaunch() && ud.warp_on == 0)
+    if (!rnet::active() && !skipAttract && ud.warp_on == 0)
     {
         if ((g_netServer || ud.multimode > 1) && boardfilename[0] != 0)
         {
@@ -9094,7 +9096,7 @@ MAIN_LOOP_RESTART:
 
             Net_WaitForEverybody();
         }
-        else// if (g_networkMode != NET_DEDICATED_SERVER)
+        else if (g_currentMenu != MENU_DEMOPLAYER && g_currentMenu != MENU_PLAYDEMO)
             G_DisplayLogo();
 
         //if (g_networkMode != NET_DEDICATED_SERVER)
@@ -9273,6 +9275,8 @@ MAIN_LOOP_RESTART:
             else
             {
                 int const smoothRatio = calc_smoothratio(totalclock, ototalclock);
+                if (g_currentMenu == MENU_DEMOPLAYER || g_currentMenu == MENU_PLAYDEMO)
+                    videoClearScreen(0);
                 G_DrawRooms(screenpeek, smoothRatio);
                 if (videoGetRenderMode() >= REND_POLYMOST)
                     G_DrawBackground();

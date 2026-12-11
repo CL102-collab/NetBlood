@@ -24,6 +24,8 @@
 #include "../../blood/src/netsnapshot.h"
 #include <algorithm>
 #include <array>
+#include <cinttypes>
+#include <cmath>
 #include <deque>
 #include <cstdlib>
 #include <cstring>
@@ -72,6 +74,15 @@ bool mapQueued = false, freshMap = false, haveWelcome = false, transportConnecte
 bool recordWelcomePending = false, recordWelcomeRebase = false, playbackFinished = false;
 bool recordMapPending = false;
 bool contentLoadPending = false;
+struct PlaybackControl
+{
+    DemoPlayback state;
+    std::string path;
+    double position = 0, lastClock = 0;
+    uint64_t seekTarget = 0;
+    bool rewind = false;
+};
+PlaybackControl demoControl;
 int pendingVolume = 0, pendingLevel = 0, pendingSkill = 1;
 std::vector<uint8_t> welcomeBytes;
 std::deque<Command> localCommands;
@@ -79,6 +90,19 @@ uint32_t received = 0, sent = 0;
 
 bool validSlot(int p) { return p >= 0 && p < MAXPLAYERS; }
 bool supportedGame() { return !REALITY && !DEER && !NAM && !WW2GI; }
+bool demoToolMenu() { return g_currentMenu == MENU_DEMOPLAYER || g_currentMenu == MENU_PLAYDEMO; }
+bool beginPlayback(const char* path, std::string& error, uint64_t* duration, NetDemoInfo& info)
+{
+    if (active()) { error = "Disconnect before packet demo playback."; return false; }
+    if (!supportedGame()) { error = "Packet demos require Duke Nukem 3D or Redneck Rampage game data."; return false; }
+    if (!netDemoStartPlayback(path, info, error, duration)) { error = "NET playback error: " + error; return false; }
+    if (info.protocolVersion != Protocol && info.protocolVersion != LegacyDemoProtocol) {
+        netDemoStopPlayback(); error = "Packet demo protocol mismatch"; return false;
+    }
+    playbackProtocol = info.protocolVersion;
+    isPlayback = true; playbackFinished = false; local = info.localSlot; playbackStart = timerGetTicks(); lastError.clear();
+    return true;
+}
 std::vector<uint8_t> envelope(uint8_t type, const std::vector<uint8_t>& body) {
     netwire::Writer out;
     out.u32(Magic); out.u32(Protocol); out.u32(generation); out.u32(serverTick); out.u8(type);
@@ -636,8 +660,9 @@ bool dedicated() { return isDedicated; }
 bool playback() { return isPlayback; }
 bool inGame() { return loaded && !loading && (server() || lastApplied); }
 int snapshotInterpolationFraction() {
+    if (demoControl.state.active && (demoControl.state.paused || demoControl.state.seeking)) return 65536;
     if (presentationInterval <= 0) return 65536;
-    auto const elapsed = timerGetFractionalTicks() - presentationTime;
+    auto const elapsed = (timerGetFractionalTicks() - presentationTime) * demoControl.state.speed;
     return int(65536 * clamp(elapsed / presentationInterval, 0.0, 1.0));
 }
 uint32_t tick() { return serverTick; }
@@ -744,9 +769,10 @@ void contentReady(int p) {
     if (rules::cinematicPlaying()) { contentLoadPending = true; return; }
     contentLoadPending = false;
     std::string name = currentMap;
+    bool const demoMenu = demoControl.state.active && demoToolMenu();
     if (load(name, true, pendingVolume, pendingLevel, pendingSkill)) {
         myconnectindex = screenpeek = local;
-        g_player[local].ps->gm = MODE_GAME;
+        g_player[local].ps->gm = MODE_GAME | (demoMenu ? MODE_MENU : 0);
         resetPrediction();
         if (recordWelcomePending) { remember(Welcome, welcomeBytes, recordWelcomeRebase); recordWelcomePending = false; }
         if (client() && transmit(g_netClientPeer, Ready, {}, true))
@@ -772,7 +798,7 @@ void startup() {
     }
     if (!pendingConnect.empty()) beginConnect();
 }
-void disconnect(const std::string& reason) {
+static void resetSession(const std::string& reason, bool returnToMain) {
     bool const wasLoaded = loaded;
     cancelPasswordPrompt();
     Bmemset(serverPassword, 0, sizeof(serverPassword));
@@ -784,6 +810,7 @@ void disconnect(const std::string& reason) {
     g_netServer = g_netClient = nullptr; g_netClientPeer = nullptr;
     running = loaded = isPlayback = haveWelcome = transportConnected = false;
     playbackProtocol = Protocol;
+    demoControl = PlaybackControl{};
     mapQueued = contentLoadPending = playbackFinished = recordMapPending = false; welcomeBytes.clear(); recordView = -1; recordWelcomePending = false;
     for (auto& slot : slots) slot = Slot{};
     clearHistory(); social::init(); audio::reset(); currentMap.clear(); generation = serverTick = 0;
@@ -792,13 +819,69 @@ void disconnect(const std::string& reason) {
     numplayers = ud.multimode = g_mostConcurrentPlayers = 1;
     for (int p = 0; p < MAXPLAYERS; ++p) g_player[p].playerquitflag = p == 0;
     g_networkMode = NET_CLIENT;
-    if (initialized && !dedicated()) {
+    if (returnToMain && initialized && !dedicated()) {
         if (wasLoaded) P_SetGamePalette(g_player[0].ps, BASEPAL, 0);
         g_player[0].ps->gm = MODE_MENU; Menu_Open(0); Menu_Change(MENU_MAIN);
     }
     if (!reason.empty()) { lastError = reason; OSD_Printf("NET error: %s\n", reason.c_str()); }
 }
+void disconnect(const std::string& reason) { resetSession(reason, true); }
 void shutdown() { presence::shutdown(); disconnect(); content::shutdown(); initialized = false; }
+
+static void resetDemoTool(const std::string& error)
+{
+    bool const demoMenu = demoToolMenu();
+    resetSession(error, !demoMenu);
+    demoControl.state.error = error;
+    if (demoMenu) {
+        g_player[0].ps->gm = MODE_MENU;
+        Menu_Open(0);
+    }
+}
+
+static void pumpDemoTool()
+{
+    if (demoControl.rewind) {
+        // Server messages can depend on earlier map, roster, and presentation state.
+        // Rebuild these in stream order from the original Welcome packet.
+        auto controls = std::move(demoControl);
+        resetSession({}, false);
+        std::string error;
+        if (!playDemo(controls.path.c_str(), error)) { resetDemoTool(error); return; }
+        demoControl.state.paused = controls.state.paused;
+        demoControl.state.speed = controls.state.speed;
+        demoControl.state.seeking = true;
+        demoControl.seekTarget = std::min(controls.seekTarget, demoControl.state.duration);
+    }
+
+    auto& state = demoControl.state;
+    double const now = timerGetFractionalTicks();
+    if (!state.paused && !state.seeking) {
+        double const elapsed = std::max(0.0, now - demoControl.lastClock);
+        demoControl.position += elapsed * state.speed * state.tickRate / 1000.0;
+    }
+    demoControl.lastClock = now;
+
+    uint64_t const position = demoControl.position >= double(state.duration) ? state.duration : uint64_t(demoControl.position);
+    uint64_t const target = state.seeking ? demoControl.seekTarget : position;
+    std::vector<uint8_t> packet;
+    uint64_t elapsed;
+    for (unsigned budget = 128; budget && pendingError.empty(); --budget) {
+        if (!netDemoNextPacketAtTick(target, packet, elapsed)) {
+            state.position = target;
+            if (state.seeking) {
+                demoControl.position = double(target);
+                demoControl.lastClock = timerGetFractionalTicks();
+                state.seeking = false;
+            }
+            break;
+        }
+        state.position = elapsed;
+        process(-1, packet.data(), packet.size());
+        if (!haveWelcome && pendingError.empty()) fail("Packet demo does not begin with a Welcome message.");
+    }
+}
+
 void pump() {
     if (!initialized || pumping) return;
     pumping = true;
@@ -832,13 +915,17 @@ void pump() {
     if (client() && !transportConnected && timerGetTicks() - connectStart > 15000)
         fail("No response from server. Check its address and UDP port forwarding; STUN cannot bypass restrictive NAT or CGNAT.");
     if (playback() && !rules::cinematicPlaying()) {
-        std::vector<uint8_t> packet; uint32_t time; unsigned budget = 128;
-        while (budget-- && netDemoNextPacket(timerGetTicks() - playbackStart, packet, time)) process(-1, packet.data(), packet.size());
-        if (!netDemoIsPlaying()) {
+        if (demoControl.state.active) pumpDemoTool();
+        else {
+            std::vector<uint8_t> packet; uint32_t time; unsigned budget = 128;
+            while (budget-- && netDemoNextPacket(timerGetTicks() - playbackStart, packet, time)) process(-1, packet.data(), packet.size());
+        }
+        if (playback() && !netDemoIsPlaying()) {
             if (!netDemoLastError().empty()) fail(netDemoLastError());
             else {
                 if (!playbackFinished) OSD_Printf("NET playback finished tick=%u sequence=%u\n", serverTick, lastApplied);
                 playbackFinished = true;
+                if (demoControl.state.active) demoControl.state.paused = true;
             }
         }
     }
@@ -849,7 +936,8 @@ void pump() {
         std::string error; error.swap(pendingError);
         std::string const retryAddress = passwordRetryAddress;
         bool const prompt = passwordPromptQueued;
-        disconnect(error);
+        if (demoControl.state.active) resetDemoTool(error);
+        else disconnect(error);
         if (prompt && !dedicated()) { passwordRetryAddress = retryAddress; passwordPromptQueued = true; }
     }
 }
@@ -946,7 +1034,8 @@ void draw() {
     if (client() && !inGame()) {
         printext256(16, std::max(16, ydim / 2), whitecol, blackcol, "CONNECTING / LOADING SERVER CONTENT", 0);
     }
-    if (!lastError.empty() && !active()) printext256(8, std::max(16, ydim / 2), whitecol, blackcol, lastError.c_str(), 1);
+    if (!lastError.empty() && !active() && !(demoToolMenu() && !demoControl.state.error.empty()))
+        printext256(8, std::max(16, ydim / 2), whitecol, blackcol, lastError.c_str(), 1);
 }
 void status() {
     rules::status();
@@ -961,6 +1050,10 @@ void status() {
     }
     if (lastApplied && history[lastApplied % HistorySize].sequence == lastApplied)
         OSD_Printf("NET snapshot tick=%u sequence=%u hash=%08x local=%d\n", serverTick, lastApplied, netSnapshotHash(history[lastApplied % HistorySize].bytes), local);
+    auto const& demo = demoControl.state;
+    if (demo.active)
+        OSD_Printf("NET demo position=%" PRIu64 " duration=%" PRIu64 " paused=%d seeking=%d speed=%g\n",
+                   demo.position, demo.duration, demo.paused, demo.seeking, demo.speed);
 }
 bool record(const char* path) {
     if (!inGame() || playback()) { OSD_Printf("Join a live game before recording.\n"); return false; }
@@ -984,16 +1077,51 @@ bool record(const char* path) {
 }
 void stopRecord() { netDemoStopRecording(); OSD_Printf("NET recording stopped\n"); }
 bool play(const char* path) {
-    if (active()) { OSD_Printf("Disconnect before packet demo playback.\n"); return false; }
-    if (!supportedGame()) { OSD_Printf("Packet demos require Duke Nukem 3D or Redneck Rampage game data.\n"); return false; }
     NetDemoInfo info; std::string error;
-    if (!netDemoStartPlayback(path, info, error)) { OSD_Printf("NET playback error: %s\n", error.c_str()); return false; }
-    if (info.protocolVersion != Protocol && info.protocolVersion != LegacyDemoProtocol) {
-        netDemoStopPlayback(); OSD_Printf("Packet demo protocol mismatch\n"); return false;
-    }
-    playbackProtocol = info.protocolVersion;
-    isPlayback = true; playbackFinished = false; local = info.localSlot; playbackStart = timerGetTicks(); lastError.clear();
+    if (!beginPlayback(path, error, nullptr, info)) { OSD_Printf("%s\n", error.c_str()); return false; }
     OSD_Printf("NET playback %s\n", path); return true;
+}
+bool canPlayDemos() { return supportedGame() && !dedicated(); }
+bool playDemo(const char* path, std::string& error)
+{
+    NetDemoInfo info;
+    uint64_t duration = 0;
+    if (!beginPlayback(path, error, &duration, info)) return false;
+
+    demoControl = PlaybackControl{};
+    demoControl.state.active = demoControl.state.seeking = true;
+    demoControl.state.duration = duration;
+    demoControl.state.tickRate = info.tickRate;
+    demoControl.path = path;
+    demoControl.lastClock = timerGetFractionalTicks();
+    return true;
+}
+void stopDemo()
+{
+    if (demoControl.state.active) resetDemoTool({});
+}
+DemoPlayback demoPlayback() { return demoControl.state; }
+void seekDemo(uint64_t position)
+{
+    auto& state = demoControl.state;
+    if (!state.active) return;
+    state.seeking = true;
+    demoControl.seekTarget = std::min(position, state.duration);
+    demoControl.rewind = demoControl.seekTarget < state.position || (playbackFinished && demoControl.seekTarget == 0);
+}
+void setDemoPaused(bool paused)
+{
+    auto& state = demoControl.state;
+    if (!state.active) return;
+    if (!paused && playbackFinished) seekDemo(0);
+    if (paused) demoControl.position = double(state.position);
+    state.paused = paused;
+    demoControl.lastClock = timerGetFractionalTicks();
+}
+void setDemoSpeed(double speed)
+{
+    if (demoControl.state.active && std::isfinite(speed))
+        demoControl.state.speed = clamp(speed, 0.125, 8.0);
 }
 void registerCommands() {
     for (const char* name : {"net_status", "net_disconnect", "net_record", "net_stoprecord", "net_playback"})

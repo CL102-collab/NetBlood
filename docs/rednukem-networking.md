@@ -325,6 +325,19 @@ needed. Configure the local game installation before using external links.
 
 ## Demos and compatibility
 
+Choose **Play Demo** below **Multiplayer** on the title screen, then use
+**Open** to browse for an `.edm`, `.dmo`, or `.rnpd` file. Click the
+timeline to seek. The player shows elapsed and remaining time and offers
+rewind, a Play/Pause toggle, one-tick stepping, and speed presets from
+0.25× to 3×. **Hide UI** clears the controls from the view. Press Escape
+to show them again. **Close**, or Escape with the controls visible,
+returns to the title menu and its automatic demo rotation.
+
+Use Tab or the arrow keys to navigate, and Enter to activate a control.
+With the timeline focused, Left and Right seek one second at a time.
+Space toggles playback, Home and End seek to the beginning and end, and
+comma and period step backward and forward one tick.
+
 Record a live session from a client or host with:
 
 ```text
