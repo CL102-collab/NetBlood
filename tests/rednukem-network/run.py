@@ -111,7 +111,7 @@ class Game(shared.Game):
     """Reuse ordinary SDL FIFO events and device audit, without changing game state."""
     def __init__(self, name, args, root, library, port=None, dedicated=False, playback=False,
                  capacity=8, password='fixture-password', extra_arguments=(),
-                 network_options=True, autoexec_extra='', launch_arguments=None, audio=False):
+                 network_options=True, autoexec_extra='', launch_arguments=None, audio=False, capture_audio=False):
         self.name = name
         self.path = root / name
         self.path.mkdir()
@@ -132,6 +132,8 @@ class Game(shared.Game):
         environment.update(SDL_AUDIODRIVER='dummy', NETWORK_TEST_EVENTS=str(self.fifo), REDNUKEM_LOG_DEBUG='1',
                            LD_PRELOAD=str(library) + (':' + environment['LD_PRELOAD']
                                                       if environment.get('LD_PRELOAD') else ''))
+        if capture_audio:
+            environment['NETWORK_TEST_AUDIO_PCM'] = str(self.path / 'audio.pcm')
         if dedicated:
             for variable in ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY'):
                 environment.pop(variable, None)
@@ -141,7 +143,7 @@ class Game(shared.Game):
                    '-cfg', 'network.cfg', '-j', str(args.assets), '-j', str(args.grp.parent),
                    '-j', str(root / 'fixture'),
                    '-gamegrp', 'fixture.grp', '-g', args.grp.name, '-x', 'fixture.con']
-        if not audio:
+        if not (audio or capture_audio):
             command += ['-ns']
         if network_options:
             command += ['-stunserver', 'off', '-password', password]

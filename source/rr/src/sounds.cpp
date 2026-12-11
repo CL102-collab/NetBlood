@@ -23,6 +23,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "compat.h"
 
 #include "duke3d.h"
+#include "demo.h"
 #include "rnet.h"
 #include "rnet_sound.h"
 #include "renderlayer.h" // for win_gethwnd()
@@ -693,7 +694,8 @@ int S_PlaySound3D(int num, int spriteNum, const vec3_t *pos)
 
     const DukePlayer_t *const pPlayer = g_player[myconnectindex].ps;
 
-    if (((snd.m & SF_ADULT) && ud.lockout) || (unsigned)spriteNum >= MAXSPRITES || ((pPlayer->gm & MODE_MENU) && !rnet::active()) || !FX_VoiceAvailable(snd.pr)
+    bool const muteForMenu = (pPlayer->gm & MODE_MENU) && !rnet::active() && !Demo_PlayerIsActive();
+    if (((snd.m & SF_ADULT) && ud.lockout) || (unsigned)spriteNum >= MAXSPRITES || muteForMenu || !FX_VoiceAvailable(snd.pr)
         || (pPlayer->timebeforeexit > 0 && pPlayer->timebeforeexit <= GAMETICSPERSEC * 3))
         return -1;
 

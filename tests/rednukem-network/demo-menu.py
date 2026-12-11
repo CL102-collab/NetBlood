@@ -3,14 +3,17 @@
 # SPDX-License-Identifier: GPL-2.0-only
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import wave
 
 from PIL import Image, ImageChops
 
@@ -29,6 +32,7 @@ KEY_FORWARD = 26
 KEY_LEFT = 80
 KEY_F12 = 69
 KEY_Q = 20
+KEY_FIRE = 13  # SDL_SCANCODE_J
 
 PLAY_PAUSE = (195, 161)
 REWIND = (56, 161)
@@ -90,20 +94,60 @@ def same_region(before, after, region=GAME_VIEW):
     return ImageChops.difference(image_region(before, region), image_region(after, region)).getbbox() is None
 
 
+def add_audio_fixture(directory):
+    # An original positional tone lets the test measure firing on real SDL PCM.
+    sample_rate = 8000
+    frames = b''.join(struct.pack('<h', int(9000 * math.sin(i * 2 * math.pi * 440 / sample_rate)))
+                      for i in range(3200))
+    with wave.open(str(directory / 'demo-tone.wav'), 'wb') as sound:
+        sound.setparams((1, 2, sample_rate, len(frames) // 2, 'NONE', 'not compressed'))
+        sound.writeframes(frames)
+    with (directory / 'fixture.con').open('a') as con:
+        con.write('definesound 100 demo-tone.wav 0 0 128 0 0\ndefine EVENT_FIRE 15\n'
+                  'onevent EVENT_FIRE\nsound 100\nendevent\n')
+
+
+def pcm_position(game):
+    return (game.path / 'audio.pcm').stat().st_size
+
+
+def check_pcm(game, stage, *, start=0, audible, timeout=0):
+    deadline = time.monotonic() + timeout
+    while True:
+        with (game.path / 'audio.pcm').open('rb') as capture:
+            capture.seek(start)
+            data = capture.read()
+        # SDL still calls the mixer while paused. Require real samples and
+        # ignore values close to silence, such as rounding noise.
+        samples = len(data) // 2
+        activity = sum(abs(sample) > 40 for (sample,) in struct.iter_unpack('=h', data))
+        if not audible or activity > 1000 or time.monotonic() >= deadline:
+            break
+        time.sleep(0.1)
+    require(samples > 1000, f'{stage}: SDL did not provide enough PCM samples')
+    require(activity > 1000 if audible else activity == 0,
+            f'{stage}: {activity}/{samples} sample values exceeded the silence threshold')
+    return {'samples': samples, 'above_silence': activity}
+
+
 def record(args, root, library, games):
     recorder = Game('input-recorder', args, root, library, playback=True, network_options=False,
-                    extra_arguments=['-r'], autoexec_extra='demorec_diffs 1\ndemorec_difftics 20\n')
+                    extra_arguments=['-r'], capture_audio=True,
+                    autoexec_extra='demorec_diffs 1\ndemorec_difftics 20\nbind J "gamefunc_Fire"\n')
     games.append(recorder)
     recorder.wait(lambda text: 'E1L1: NETWORK ROOM ONE' in text and 'RECORDING STARTED' in text,
                   'input recording', args.timeout)
+    recorder.key(KEY_FIRE, True)
     for key, seconds in ((KEY_FORWARD, 0.9), (KEY_LEFT, 0.8), (KEY_FORWARD, 0.9), (KEY_LEFT, 0.8)):
         recorder.key(key, True)
         time.sleep(seconds)
         recorder.key(key, False)
         recorder.input_barrier()
+    recorder.key(KEY_FIRE, False)
     time.sleep(0.8)
     recorder.stop()
     require(recorder.process.returncode == 0 and not recorder.forced, 'input recorder did not exit cleanly')
+    check_pcm(recorder, 'fixture recording tone', audible=True)
     demo = recorder.path / 'edemo001.edm'
     require(demo.read_bytes().endswith(b'EnD!'), 'input demo was not finalized')
     return demo
@@ -122,9 +166,9 @@ def choose_demo(viewer, capture=False):
         screenshot(viewer, 'demo-selection')
 
 
-def open_in_player(args, root, library, games, demo, name, check_idle_close=False):
+def open_in_player(args, root, library, games, demo, name, check_idle_close=False, capture_audio=False):
     viewer = Game(name, args, root, library, network_options=False, launch_arguments=[],
-                  autoexec_extra='hud_showmapname 0\ncl_viewbob 0\ncl_weaponsway 0\n')
+                  capture_audio=capture_audio, autoexec_extra='hud_showmapname 0\ncl_viewbob 0\ncl_weaponsway 0\n')
     games.append(viewer)
     shutil.copyfile(demo, viewer.path / ('Menu sample' + demo.suffix))
     viewer.status()
@@ -167,14 +211,19 @@ def close_to_attract(viewer, attract, player_frame, timeout):
 
 
 def check_input_demo(args, root, library, games, demo):
-    viewer = open_in_player(args, root, library, games, demo, 'input-viewer', check_idle_close=True)
+    viewer = open_in_player(args, root, library, games, demo, 'input-viewer', check_idle_close=True, capture_audio=True)
     viewer.wait(lambda text: ' duration: ' in text, 'input demo opened from browser', args.timeout)
+    # The first shot plays once the pistol is raised, about a second into the demo.
+    audio = {'playing': check_pcm(viewer, 'interactive demo playback', audible=True, timeout=2)}
 
     click(viewer, *PLAY_PAUSE)
     paused_view = screenshot(viewer, 'paused')
+    paused_pcm = pcm_position(viewer)
     time.sleep(0.35)
     require(same_region(paused_view, screenshot(viewer, 'paused-after-wait')), 'Play/Pause did not freeze playback')
+    audio['paused'] = check_pcm(viewer, 'paused demo', start=paused_pcm, audible=False)
 
+    seek_pcm = pcm_position(viewer)
     click(viewer, *REWIND)
     at_start = screenshot(viewer, 'paused-at-start')
 
@@ -193,10 +242,13 @@ def check_input_demo(args, root, library, games, demo):
     tap(viewer, KEY_HOME)
     require(same_region(at_start, screenshot(viewer, 'seek-back-to-start')),
             'Home did not restore the opening view')
+    audio['seeking'] = check_pcm(viewer, 'paused rewind and timeline seek', start=seek_pcm, audible=False)
+    resume_pcm = pcm_position(viewer)
     click(viewer, *PLAY_PAUSE)
     time.sleep(0.65)
     require(not same_region(at_start, screenshot(viewer, 'resumed-playback')),
             'Play/Pause did not resume demo playback')
+    audio['resumed'] = check_pcm(viewer, 'resumed demo', start=resume_pcm, audible=True, timeout=2)
 
     tap(viewer, KEY_SPACE)
     check_hidden_ui(viewer)
@@ -210,6 +262,7 @@ def check_input_demo(args, root, library, games, demo):
     close_to_attract(viewer, demo, screenshot(viewer, 'reopened-player'), args.timeout)
     viewer.stop()
     require(viewer.process.returncode == 0 and not viewer.forced, 'input viewer did not exit cleanly')
+    return audio
 
 
 def record_packet_demo(args, root, library, games):
@@ -322,12 +375,13 @@ def main():
     if args.output:
         root.mkdir(parents=True, exist_ok=False)
     generate(root / 'fixture')
+    add_audio_fixture(root / 'fixture')
     library = build_driver(root)
     games = []
     result = {'passed': False, 'failures': []}
     try:
         input_demo = record(args, root, library, games)
-        check_input_demo(args, root, library, games, input_demo)
+        result['audio'] = check_input_demo(args, root, library, games, input_demo)
         packet_demo, info = record_packet_demo(args, root, library, games)
         check_packet_demo(args, root, library, games, packet_demo, info, input_demo)
         result['passed'] = True
