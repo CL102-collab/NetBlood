@@ -832,6 +832,14 @@ static int32_t readspecdata(const dataspec_t *spec, int32_t fil, uint8_t **dumpv
 #define VAL(bits,p) (*(UINT(bits) const *)(p))
 #define WVAL(bits,p) (*(UINT(bits) *)(p))
 
+static constexpr uint32_t diffSkipFlags = DS_STRING | DS_CMP | DS_NOCHK | DS_SAVEFN | DS_LOADFN;
+
+static int32_t diffIndexSize(uint32_t count)
+{
+    // The highest index value is reserved for the end of the list.
+    return count > UINT16_MAX ? 4 : count > UINT8_MAX ? 2 : 1;
+}
+
 static void docmpsd(const void *ptr, void *dump, uint32_t size, uint32_t cnt, uint8_t **diffvar)
 {
     uint8_t *retdiff = *diffvar;
@@ -879,9 +887,9 @@ static void docmpsd(const void *ptr, void *dump, uint32_t size, uint32_t cnt, ui
         auto p     = (UINT(Datbits) const *)ptr;                         \
         auto op    = (UINT(Datbits) *)dump;                              \
         int  nelts = tabledivide32_noinline(size * cnt, BYTES(Datbits)); \
-        if (nelts > 65536)                                               \
+        if (nelts > UINT16_MAX)                                           \
             CPELTS(32, Datbits);                                         \
-        else if (nelts > 256)                                            \
+        else if (nelts > UINT8_MAX)                                       \
             CPELTS(16, Datbits);                                         \
         else                                                             \
             CPELTS(8, Datbits);                                          \
@@ -903,14 +911,39 @@ static void docmpsd(const void *ptr, void *dump, uint32_t size, uint32_t cnt, ui
 #undef CPDATA
 }
 
-// get the number of elements to be monitored for changes
-static int32_t getnumvar(const dataspec_t *spec)
+static int32_t diffBitmapSize(const dataspec_t *spec)
 {
     int n = 0;
     for (; spec->flags != DS_END; spec++)
-        if (spec->flags & (DS_STRING|DS_CMP|DS_NOCHK|DS_SAVEFN|DS_LOADFN))
+        if (!(spec->flags & diffSkipFlags))
             ++n;
-    return n;
+    return (n + 7) >> 3;
+}
+
+static size_t maxDiffSize(const dataspec_t *spec)
+{
+    size_t bytes = Bstrlen((const char *)spec->ptr) + diffBitmapSize(spec);
+    for (++spec; spec->flags != DS_END; ++spec)
+    {
+        if (spec->flags & diffSkipFlags)
+            continue;
+
+        int32_t const count = ds_getcnt(spec);
+        if (count <= 0)
+            continue;
+
+        uint32_t const size = spec->size;
+        if (count == 1 && (size == 1 || size == 2 || size == 4 || size == 8))
+        {
+            bytes += size;
+            continue;
+        }
+
+        uint32_t const valueSize = size == 8 ? 8 : !(size & 3) ? 4 : !(size & 1) ? 2 : 1;
+        uint32_t const values = size * count / valueSize;
+        bytes += size_t(values) * valueSize + (size_t(values) + 1) * diffIndexSize(values);
+    }
+    return bytes;
 }
 
 // update dump at *dumpvar with new state and write diff to *diffvar
@@ -918,7 +951,7 @@ static void cmpspecdata(const dataspec_t *spec, uint8_t **dumpvar, uint8_t **dif
 {
     uint8_t * dump   = *dumpvar;
     uint8_t * diff   = *diffvar;
-    int       nbytes = (getnumvar(spec) + 7) >> 3;
+    int       nbytes = diffBitmapSize(spec);
     int const slen   = Bstrlen((const char *)spec->ptr);
 
     Bmemcpy(diff, spec->ptr, slen);
@@ -949,17 +982,15 @@ static void cmpspecdata(const dataspec_t *spec, uint8_t **dumpvar, uint8_t **dif
         if (cnt < 0)
         {
             OSD_Printf("csd: cnt=%d, f=0x%x\n", cnt, spec->flags);
-            continue;
         }
-
-        uint8_t * const tmptr = diff;
-
-        docmpsd(ptr, dump, spec->size, cnt, &diff);
-
-        if (diff != tmptr)
-            (*diffvar + slen)[eltnum>>3] |= 1<<(eltnum&7);
-
-        dump += spec->size*cnt;
+        else if (cnt > 0)
+        {
+            uint8_t * const oldDiff = diff;
+            docmpsd(ptr, dump, spec->size, cnt, &diff);
+            if (diff != oldDiff)
+                (*diffvar + slen)[eltnum>>3] |= 1<<(eltnum&7);
+            dump += spec->size * cnt;
+        }
         eltnum++;
     }
 
@@ -970,14 +1001,14 @@ static void cmpspecdata(const dataspec_t *spec, uint8_t **dumpvar, uint8_t **dif
 #define VALOFS(bits,p,ofs) (*(((UINT(bits) *)(p)) + (ofs)))
 
 // apply diff to dump, not to state! state is restored from dump afterwards.
-static int32_t applydiff(const dataspec_t *spec, uint8_t **dumpvar, uint8_t **diffvar)
+static int32_t applydiff(const dataspec_t *spec, uint8_t **dumpvar, uint8_t **diffvar, const uint8_t *end)
 {
     uint8_t * dump   = *dumpvar;
     uint8_t * diff   = *diffvar;
-    int const nbytes = (getnumvar(spec)+7)>>3;
+    int const nbytes = diffBitmapSize(spec);
     int const slen   = Bstrlen((const char *)spec->ptr);
 
-    if (Bmemcmp(diff, spec->ptr, slen))  // check STRING magic (sync check)
+    if (end - diff < slen + nbytes || Bmemcmp(diff, spec->ptr, slen))
         return 1;
 
     diff += slen+nbytes;
@@ -985,7 +1016,7 @@ static int32_t applydiff(const dataspec_t *spec, uint8_t **dumpvar, uint8_t **di
     int eltnum = -1;
     for (spec++; spec->flags != DS_END; spec++)
     {
-        if ((spec->flags & (DS_NOCHK|DS_STRING|DS_CMP|DS_LOADFN|DS_SAVEFN)))
+        if (spec->flags & diffSkipFlags)
             continue;
 
         int const cnt = ds_getcnt(spec);
@@ -1000,6 +1031,7 @@ static int32_t applydiff(const dataspec_t *spec, uint8_t **dumpvar, uint8_t **di
 
 // ----------
 #define CPSINGLEVAL(Datbits)                  \
+    if (end - diff < BYTES(Datbits)) return 1; \
     WVAL(Datbits, dump) = VAL(Datbits, diff); \
     diff += BYTES(Datbits);                   \
     dump += BYTES(Datbits)
@@ -1018,25 +1050,25 @@ static int32_t applydiff(const dataspec_t *spec, uint8_t **dumpvar, uint8_t **di
 #define CPELTS(Idxbits, Datbits)                             \
     do                                                       \
     {                                                        \
-        UINT(Idxbits) idx;                                   \
-        goto readidx_##Idxbits##_##Datbits;                  \
-        do                                                   \
+        for (;;)                                            \
         {                                                    \
+            if (end - diff < BYTES(Idxbits)) return 1;        \
+            UINT(Idxbits) const idx = VAL(Idxbits, diff);    \
+            diff += BYTES(Idxbits);                          \
+            if (idx == UINT(Idxbits)(-1)) break;              \
+            if (idx >= elts || end - diff < BYTES(Datbits)) return 1; \
             VALOFS(Datbits, dump, idx) = VAL(Datbits, diff); \
             diff += BYTES(Datbits);                          \
-readidx_##Idxbits##_##Datbits:                               \
-            idx = VAL(Idxbits, diff);                        \
-            diff += BYTES(Idxbits);                          \
-        } while ((int##Idxbits##_t)idx != -1);               \
+        }                                                    \
     } while (0)
 
 #define CPDATA(Datbits)                                                            \
     do                                                                             \
     {                                                                              \
-        int const elts = tabledivide32_noinline(spec->size * cnt, BYTES(Datbits)); \
-        if (elts > 65536)                                                          \
+        uint32_t const elts = spec->size * cnt / BYTES(Datbits);                    \
+        if (elts > UINT16_MAX)                                                     \
             CPELTS(32, Datbits);                                                   \
-        else if (elts > 256)                                                       \
+        else if (elts > UINT8_MAX)                                                 \
             CPELTS(16, Datbits);                                                   \
         else                                                                       \
             CPELTS(8, Datbits);                                                    \
@@ -1430,7 +1462,14 @@ static void SV_AllocSnap(int32_t allocinit)
     svsnapshot = (uint8_t *)Xmalloc(svsnapsiz);
     if (allocinit)
         svinitsnap = (uint8_t *)Xmalloc(svsnapsiz);
-    svdiffsiz = svsnapsiz;  // theoretically it's less than could be needed in the worst case, but practically it's overkill
+}
+
+static void SV_AllocDiff()
+{
+    svdiffsiz = maxDiffSize(svgm_udnetw) + maxDiffSize(svgm_secwsp) + maxDiffSize(svgm_script)
+               + maxDiffSize(svgm_anmisc) + maxDiffSize((const dataspec_t *)svgm_vars);
+    if (REALITY)
+        svdiffsiz += maxDiffSize(svgm_dn64);
     svdiff = (uint8_t *)Xmalloc(svdiffsiz);
 }
 
@@ -1454,7 +1493,7 @@ int32_t sv_saveandmakesnapshot(FILE *fil, char const *name, int8_t spot, int8_t 
     // create header
     Bmemcpy(h.headerstr, "E32SAVEGAME", 11);
     h.majorver = SV_MAJOR_VER;
-    h.minorver = SV_MINOR_VER;
+    h.minorver = spot < 0 && recdiffsp ? SV_DEMO_MINOR_VER : SV_MINOR_VER;
     h.ptrsize  = sizeof(intptr_t);
 
     if (isAutoSave)
@@ -1579,15 +1618,16 @@ int32_t sv_loadheader(int32_t fil, int32_t spot, savehead_t *h)
         return -2;
     }
 
-    if (h->majorver != SV_MAJOR_VER || h->minorver != SV_MINOR_VER || h->bytever != BYTEVERSION || h->userbytever != ud.userbytever || (apScript != NULL && h->scriptcrc != g_scriptcrc))
+    bool const compatibleMinor = h->minorver == SV_MINOR_VER || (havedemo && h->minorver == SV_DEMO_MINOR_VER);
+    if (h->majorver != SV_MAJOR_VER || !compatibleMinor || h->bytever != BYTEVERSION || h->userbytever != ud.userbytever || (apScript != NULL && h->scriptcrc != g_scriptcrc))
     {
 #ifndef DEBUGGINGAIDS
         if (havedemo)
 #endif
-            OSD_Printf("Incompatible file version. Expected %d.%d.%d.%d.%0x, found %d.%d.%d.%d.%0x\n", SV_MAJOR_VER, SV_MINOR_VER, BYTEVERSION,
+            OSD_Printf("Incompatible file version. Expected %d.%d.%d.%d.%0x, found %d.%d.%d.%d.%0x\n", SV_MAJOR_VER, havedemo ? SV_DEMO_MINOR_VER : SV_MINOR_VER, BYTEVERSION,
                        ud.userbytever, g_scriptcrc, h->majorver, h->minorver, h->bytever, h->userbytever, h->scriptcrc);
 
-        if (h->majorver == SV_MAJOR_VER && h->minorver == SV_MINOR_VER)
+        if (h->majorver == SV_MAJOR_VER && compatibleMinor)
         {
             return 1;
         }
@@ -1596,6 +1636,12 @@ int32_t sv_loadheader(int32_t fil, int32_t spot, savehead_t *h)
             Bmemset(h->headerstr, 0, sizeof(h->headerstr));
             return -3;
         }
+    }
+
+    if (havedemo && h->recdiffsp && h->minorver != SV_DEMO_MINOR_VER)
+    {
+        OSD_Printf("Demo %d uses the old, broken state checkpoint format. A new recording is needed.\n", -spot);
+        return -3;
     }
 
     if (h->getPtrSize() != sizeof(intptr_t))
@@ -1699,6 +1745,9 @@ int32_t sv_loadsnapshot(int32_t fil, int32_t spot, savehead_t *h)
 
 uint32_t sv_writediff(FILE *fil)
 {
+    if (!svdiff)
+        SV_AllocDiff();
+
     uint8_t *p = svsnapshot;
     uint8_t *d = svdiff;
 
@@ -1730,8 +1779,13 @@ int32_t sv_readdiff(int32_t fil)
 {
     int32_t diffsiz;
 
-    if (kread(fil, &diffsiz, sizeof(uint32_t)) != sizeof(uint32_t))
+    if (kread(fil, &diffsiz, sizeof(diffsiz)) != sizeof(diffsiz) || diffsiz <= 0)
         return -1;
+
+    if (!svdiff)
+        SV_AllocDiff();
+    if ((uint32_t)diffsiz > svdiffsiz)
+        return -2;
 
     if (savegame_diffcompress)
     {
@@ -1746,19 +1800,20 @@ int32_t sv_readdiff(int32_t fil)
 
     uint8_t *p = svsnapshot;
     uint8_t *d = svdiff;
+    uint8_t const *end = svdiff + diffsiz;
 
-    if (applydiff(svgm_udnetw, &p, &d)) return -3;
-    if (applydiff(svgm_secwsp, &p, &d)) return -4;
-    if (REALITY && applydiff(svgm_dn64, &p, &d)) return -5;
-    if (applydiff(svgm_script, &p, &d)) return -6;
-    if (applydiff(svgm_anmisc, &p, &d)) return -7;
-    if (applydiff((const dataspec_t *)svgm_vars, &p, &d)) return -8;
+    if (applydiff(svgm_udnetw, &p, &d, end)) return -3;
+    if (applydiff(svgm_secwsp, &p, &d, end)) return -4;
+    if (REALITY && applydiff(svgm_dn64, &p, &d, end)) return -5;
+    if (applydiff(svgm_script, &p, &d, end)) return -6;
+    if (applydiff(svgm_anmisc, &p, &d, end)) return -7;
+    if (applydiff((const dataspec_t *)svgm_vars, &p, &d, end)) return -8;
 
     int i = 0;
 
     if (p!=svsnapshot+svsnapsiz)
         i|=1;
-    if (d!=svdiff+diffsiz)
+    if (d!=end)
         i|=2;
     if (i)
         OSD_Printf("sv_readdiff: p=%p, svsnapshot+svsnapsiz=%p; d=%p, svdiff+diffsiz=%p",

@@ -31,6 +31,7 @@ extern "C" {
 
 # define SV_MAJOR_VER 1
 #define SV_MINOR_VER 7
+#define SV_DEMO_MINOR_VER 8 // corrected state-diff bitmap
 
 #pragma pack(push,1)
 typedef struct _savehead
