@@ -556,6 +556,7 @@ void EndLevel(void)
     gViewPos = VIEWPOS_0;
     gViewIndex = myconnectindex;
     gGameMessageMgr.Clear();
+    viewClearKillMessages();
     sndKillAllSounds();
     sfxKillAllSounds();
     ambKillAll();

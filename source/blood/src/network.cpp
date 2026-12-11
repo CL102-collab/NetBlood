@@ -4654,21 +4654,31 @@ bool netDemoReplayPacket(const uint8_t *data, size_t size)
         return false;
     return acceptClientPacket(data, size, true);
 }
-void netBroadcastEvent(const uint8_t *data, size_t size)
+void netSendEvent(const uint8_t* data, size_t size, int target)
 {
 #ifndef NETCODE_DISABLE
-    if (!netIsServer() || !data || !size || size > 1024)
+    if (!netIsServer() || !data || !size || size > 1024 || target < -1 || target >= kMaxPlayers)
         return;
     netwire::Writer w;
     w.u32(serverTick);
     w.bytes(data, size);
-    if (netDemoIsRecording() && recordSlot >= 0 && slots[recordSlot].active && !recordNeedsWelcome)
+    if (netDemoIsRecording() && recordSlot >= 0 && (target < 0 || target == recordSlot)
+        && slots[recordSlot].active && !recordNeedsWelcome)
         netDemoRecordPacket(serverTick, envelope(netwire::Event, w.data));
-    for (auto &c : slots)
-        if (c.ready)
-            sendTo(c.peer, netwire::Event, w.data);
+    if (target >= 0)
+    {
+        if (slots[target].ready)
+            sendTo(slots[target].peer, netwire::Event, w.data);
+    }
+    else
+    {
+        for (auto &c : slots)
+            if (c.ready)
+                sendTo(c.peer, netwire::Event, w.data);
+    }
 #else
     UNREFERENCED_PARAMETER(data);
     UNREFERENCED_PARAMETER(size);
+    UNREFERENCED_PARAMETER(target);
 #endif
 }

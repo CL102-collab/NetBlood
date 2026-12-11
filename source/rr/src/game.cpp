@@ -115,6 +115,7 @@ int32_t ticrandomseed;
 GAME_STATIC GAME_INLINE int32_t G_MoveLoop(void);
 
 int32_t hud_showmapname = 1;
+int32_t hud_killmessages = 1;
 
 int32_t g_levelTextTime = 0;
 

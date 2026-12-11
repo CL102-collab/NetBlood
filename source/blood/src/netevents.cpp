@@ -110,6 +110,7 @@ bool Valid(const SoundEvent &e)
         // Palette uses pitch and priority uses volume in the generic envelope.
         if (e.pitch > 255 || (e.volume != MESSAGE_PRIORITY_PICKUP && e.volume != MESSAGE_PRIORITY_NORMAL
             && e.volume != MESSAGE_PRIORITY_SECRET && e.volume != MESSAGE_PRIORITY_INI && e.volume != MESSAGE_PRIORITY_SYSTEM)) return false;
+        if (e.flags > int(KillMessageKind::Death) || (e.flags && e.target < 0)) return false;
     }
     else if (!e.name.empty()) return false;
     return true;
@@ -132,7 +133,8 @@ void Send(const SoundEvent &e)
     if (gApplyingEvent || !netInServerTick() || !Valid(e)) return;
     Remember(e);
     auto const bytes = Encode(e);
-    netBroadcastEvent(bytes.data(), bytes.size());
+    bool const killMessage = e.kind == NetSoundKind::Message && e.flags != 0;
+    netSendEvent(bytes.data(), bytes.size(), killMessage ? e.target : -1);
 }
 
 bool Read(const uint8_t *bytes, size_t size, SoundEvent &e)
@@ -237,6 +239,23 @@ void netMessageForPlayer(int player, const char *text, int palette, int priority
     gApplyingEvent = saved;
 }
 
+void netKillMessageForPlayer(int player, KillMessageKind kind, const char* text)
+{
+    if (netInServerTick())
+    {
+        // The placement flag keeps this a valid ordinary message for older clients.
+        SoundEvent e;
+        e.kind = NetSoundKind::Message;
+        e.target = player;
+        e.flags = int(kind);
+        e.pitch = kind == KillMessageKind::Death ? 7 : 0;
+        e.name.assign(text, std::min<size_t>(240, std::strlen(text)));
+        Send(e);
+    }
+    if (player == myconnectindex && gMe)
+        viewSetKillMessage(kind, text);
+}
+
 bool netPlayEvent(const uint8_t *data, size_t size)
 {
     SoundEvent e;
@@ -275,13 +294,22 @@ bool netPlayEvent(const uint8_t *data, size_t size)
     case NetSoundKind::NamedSample: sndStartSample(e.name.c_str(), e.volume, e.channel); break;
     case NetSoundKind::Wave: sndStartWavID(unsigned(e.sound), e.volume, e.channel); break;
     case NetSoundKind::KillAll2D: sndKillAllSounds(); break;
-    case NetSoundKind::Message: viewSetMessage(e.name.c_str(), e.pitch, MESSAGE_PRIORITY(e.volume)); break;
+    case NetSoundKind::Message:
+        if (e.flags)
+            viewSetKillMessage(KillMessageKind(e.flags), e.name.c_str());
+        else
+            viewSetMessage(e.name.c_str(), e.pitch, MESSAGE_PRIORITY(e.volume));
+        break;
     }
     gApplyingEvent = false;
     return true;
 }
 
-void netEventsReset() { gLoops.clear(); }
+void netEventsReset()
+{
+    gLoops.clear();
+    viewClearKillMessages();
+}
 
 void netEventsOnSnapshot()
 {

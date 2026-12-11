@@ -1480,6 +1480,7 @@ int32_t registerosdcommands(void)
         { "cl_democams", "enable/disable demo playback cameras", (void *)&ud.democams, CVAR_BOOL, 0, 1 },
 
         { "cl_idplayers", "enable/disable name display when aiming at opponents", (void *)&ud.idplayers, CVAR_BOOL, 0, 1 },
+        { "cl_killmessages", "show personal multiplayer kill and death messages", (void *)&hud_killmessages, CVAR_BOOL, 0, 1 },
 
         { "cl_runmode", "enable/disable modernized run key operation", (void *)&ud.runkey_mode, CVAR_BOOL, 0, 1 },
 
