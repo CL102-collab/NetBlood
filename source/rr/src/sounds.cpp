@@ -24,6 +24,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 
 #include "duke3d.h"
 #include "demo.h"
+#include "demoplayer.h"
 #include "rnet.h"
 #include "rnet_sound.h"
 #include "renderlayer.h" // for win_gethwnd()
@@ -39,6 +40,8 @@ static char *MusicPtr = NULL;
 static int32_t MusicVoice = -1;
 static bool MusicPaused = false;
 static bool SoundPaused = false;
+static bool DemoPlayerMenuMusicSuppressed;
+static int32_t DemoPlayerMenuTrack = -1;
 
 std::atomic<uint32_t> dnum;
 uint32_t dq[DQSIZE];
@@ -347,6 +350,13 @@ void S_PlayLevelMusicOrNothing(unsigned int m)
 
 int S_TryPlaySpecialMusic(unsigned int m)
 {
+    if (m == MUS_INTRO && DemoPlayerMenuMusicSuppressed)
+    {
+        if (!RR && ud.config.MusicToggle)
+            DemoPlayerMenuTrack = MUS_INTRO;
+        return 0;
+    }
+
     if (REALITY && m == MUS_INTRO)
     {
         if (g_musicIndex != MUS_INTRO)
@@ -392,6 +402,35 @@ void S_PlaySpecialMusicOrNothing(unsigned int m)
         S_StopMusic();
         S_SetMusicIndex(m);
     }
+}
+
+void S_SetDemoPlayerMenuMusicSuppressed(bool suppressed)
+{
+    if (DemoPlayerMenuMusicSuppressed == suppressed)
+        return;
+
+    DemoPlayerMenuMusicSuppressed = suppressed;
+    if (suppressed)
+    {
+        if (RR && MusicPtr)
+            DemoPlayerMenuTrack = g_cdTrack;
+        else if (!RR && g_musicIndex == MUS_INTRO && (MusicPtr || REALITY))
+            DemoPlayerMenuTrack = MUS_INTRO;
+
+        if (DemoPlayerMenuTrack >= 0)
+            S_StopMusic();
+        return;
+    }
+
+    int32_t const track = DemoPlayerMenuTrack;
+    DemoPlayerMenuTrack = -1;
+    if (!ud.config.MusicToggle)
+        return;
+
+    if (track == MUS_INTRO)
+        S_PlaySpecialMusicOrNothing(MUS_INTRO);
+    else if (track >= 0)
+        S_PlayRRMusic(track);
 }
 
 int32_t S_GetMusicPosition(void)
@@ -973,7 +1012,7 @@ void S_Update(void)
     const vec3_t *c;
     int32_t ca,cs;
 
-    if (ud.camerasprite == -1)
+    if (ud.camerasprite == -1 || demoPlayer::useFirstPersonView() || demoPlayer::useThirdPersonView())
     {
         c = &CAMERA(pos);
         cs = CAMERA(sect);

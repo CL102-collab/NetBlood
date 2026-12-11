@@ -6,7 +6,9 @@ void enter();
 void close();
 bool open(const char *path);
 bool hidden();
-void show();
+void toggleUi();
+bool useFirstPersonView();
+bool useThirdPersonView();
 void input();
 void draw();
 }

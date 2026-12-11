@@ -11,7 +11,7 @@ WALL = struct.Struct('<iihhhHhhbBBBBBhhh')
 SPRITE = struct.Struct('<iiiHhbBBBBBbb10h')
 
 
-def room_map(second=False):
+def room_map(second=False, *, demo_camera=False):
     """One original room with eight player starts; no monsters or random actors."""
     length = 10240 if second else 8192
     points = ((0, 0), (length, 0), (length, 8192), (0, 8192))
@@ -22,18 +22,23 @@ def room_map(second=False):
     for index, (x, y) in enumerate(points):
         data += WALL.pack(x, y, (index + 1) % 4, -1, -1, 0,
                           1, 0, 8, 0, 16, 16, 0, 0, 0, 0, -1)
-    data += struct.pack('<H', 8)
+    data += struct.pack('<H', 8 + int(demo_camera))
     for index in range(8):
         data += SPRITE.pack(1024, 1024 + 768 * index, 0, 0, 1405,
                             0, 0, 32, 0, 32, 32, 0, 0,
                             0, 0, 0, -1, 0, 0, 0, 0, 0, -1)
+    if demo_camera:
+        # A stock SE 27 cinematic camera with the whole room in range.
+        data += SPRITE.pack(6144, 6144, -8192, 0, 1,
+                            0, 0, 32, 0, 32, 32, 0, 0,
+                            0, 0, 1024, -1, 0, 0, 0, 27, 32767, -1)
     return bytes(data)
 
 
-def generate(directory):
+def generate(directory, *, demo_camera=False):
     directory = Path(directory)
     directory.mkdir(parents=True)
-    maps = {'RNET1.MAP': room_map(), 'RNET2.MAP': room_map(True)}
+    maps = {'RNET1.MAP': room_map(demo_camera=demo_camera), 'RNET2.MAP': room_map(True)}
     for name, data in maps.items():
         (directory / name).write_bytes(data)
     script = ('definevolumename 0 NETWORK FIXTURE\n'

@@ -111,7 +111,8 @@ class Game(shared.Game):
     """Reuse ordinary SDL FIFO events and device audit, without changing game state."""
     def __init__(self, name, args, root, library, port=None, dedicated=False, playback=False,
                  capacity=8, password='fixture-password', extra_arguments=(),
-                 network_options=True, autoexec_extra='', launch_arguments=None, audio=False, capture_audio=False):
+                 network_options=True, autoexec_extra='', launch_arguments=None, audio=False, capture_audio=False,
+                 startup_music=False):
         self.name = name
         self.path = root / name
         self.path.mkdir()
@@ -139,10 +140,12 @@ class Game(shared.Game):
                 environment.pop(variable, None)
             environment.update(SDL_VIDEODRIVER='network-test-invalid-video-driver',
                                SDL_AUDIODRIVER='network-test-invalid-audio-driver', NETWORK_TEST_HEADLESS='1')
-        command = [str(args.binary), '-usecwd', '-nosetup', '-noautoload', '-nologo', '-nm',
-                   '-cfg', 'network.cfg', '-j', str(args.assets), '-j', str(args.grp.parent),
-                   '-j', str(root / 'fixture'),
-                   '-gamegrp', 'fixture.grp', '-g', args.grp.name, '-x', 'fixture.con']
+        command = [str(args.binary), '-usecwd', '-nosetup', '-noautoload']
+        if not startup_music:
+            command += ['-nologo', '-nm']
+        command += ['-cfg', 'network.cfg', '-j', str(args.assets), '-j', str(args.grp.parent),
+                    '-j', str(root / 'fixture'),
+                    '-gamegrp', 'fixture.grp', '-g', args.grp.name, '-x', 'fixture.con']
         if not (audio or capture_audio):
             command += ['-ns']
         if network_options:

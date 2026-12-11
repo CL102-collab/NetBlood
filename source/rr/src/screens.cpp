@@ -32,6 +32,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "menus.h"
 #include "osdfuncs.h"
 #include "demo.h"
+#include "demoplayer.h"
 #include "mdsprite.h"
 
 #ifdef __ANDROID__
@@ -916,6 +917,10 @@ void G_DisplayRest(int32_t smoothratio)
     palaccum_t tint = PALACCUM_INITIALIZER;
 
     DukePlayer_t *const pp = g_player[screenpeek].ps;
+    bool const firstPerson = demoPlayer::useFirstPersonView();
+    bool const thirdPerson = demoPlayer::useThirdPersonView();
+    bool const overrideCamera = firstPerson || thirdPerson;
+    bool const showPlayerView = overrideCamera || ud.camerasprite == -1;
 #ifdef SPLITSCREEN_MOD_HACKS
     DukePlayer_t *const pp2 = g_fakeMultiMode==2 ? g_player[1].ps : NULL;
 #endif
@@ -1049,26 +1054,26 @@ void G_DisplayRest(int32_t smoothratio)
         }
     }
 
-    if (ud.camerasprite == -1)
+    if (showPlayerView)
     {
         if (ud.overhead_on != 2)
         {
-            if (!RR && pp->newowner >= 0)
+            if (!overrideCamera && !RR && pp->newowner >= 0)
                 G_DrawCameraText(pp->newowner);
             else
             {
-                P_DisplayWeapon();
+                P_DisplayWeapon(firstPerson, thirdPerson);
 #ifdef SPLITSCREEN_MOD_HACKS
                 if (pp2)  // HACK
                 {
                     const int32_t oscreenpeek = screenpeek;
                     screenpeek = 1;
-                    P_DisplayWeapon();
+                    P_DisplayWeapon(false, false);
                     screenpeek = oscreenpeek;
                 }
 #endif
 
-                if (pp->over_shoulder_on == 0)
+                if (firstPerson || (!thirdPerson && pp->over_shoulder_on == 0))
                 {
                     if (REALITY)
                         RT_P_DisplayScuba();
@@ -1085,7 +1090,7 @@ void G_DisplayRest(int32_t smoothratio)
                 }
 #endif
             }
-            if (!RR)
+            if (!RR && ud.camerasprite == -1)
                 G_MoveClouds();
         }
 
@@ -1237,12 +1242,13 @@ void G_DisplayRest(int32_t smoothratio)
         }
     }
 
-    if (!DEER && g_player[myconnectindex].ps->newowner == -1 && ud.overhead_on == 0 && ud.crosshair && ud.camerasprite == -1)
+    if (!DEER && (overrideCamera || g_player[myconnectindex].ps->newowner == -1) && ud.overhead_on == 0 && ud.crosshair && showPlayerView)
     {
         int32_t a = CROSSHAIR;
         if ((unsigned) a < MAXTILES)
         {
-            vec2_t crosshairpos = { (160<<16) - (g_player[myconnectindex].ps->look_ang<<15), 100<<16 };
+            int const lookAngle = overrideCamera ? pp->look_ang : g_player[myconnectindex].ps->look_ang;
+            vec2_t crosshairpos = { (160<<16) - (lookAngle<<15), 100<<16 };
             uint8_t crosshair_pal = CROSSHAIR_PAL;
             uint32_t crosshair_o = 1|2;
             uint32_t crosshair_scale = divscale16(ud.crosshairscale, 100);
@@ -1255,7 +1261,7 @@ void G_DisplayRest(int32_t smoothratio)
 
 #ifdef GEKKO
     // like the mouse cursor, the pointer doesn't use the crosshair enabled / scale options
-    if (g_player[myconnectindex].ps->newowner == -1 && ud.overhead_on == 0 && ud.camerasprite == -1 &&
+    if ((overrideCamera || g_player[myconnectindex].ps->newowner == -1) && ud.overhead_on == 0 && showPlayerView &&
         (g_player[myconnectindex].ps->gm&MODE_MENU) == 0 && mouseReadAbs((vec2_t *)&ud.returnvar[0], &g_mouseAbs))
     {
         int32_t a = VM_OnEventWithReturn(EVENT_DISPLAYPOINTER, g_player[screenpeek].ps->i, screenpeek, CROSSHAIR);
