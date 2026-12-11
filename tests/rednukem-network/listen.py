@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Menu and CLI listen hosts, reconnects, slot15 gameplay and host packet demos."""
+"""Menu and CLI listen hosts, input recovery, reconnects, slot15 gameplay and packet demos."""
 # SPDX-License-Identifier: GPL-2.0-only
 import argparse
 import hashlib
@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -18,6 +19,7 @@ from run import Game, Failure, ROOT, build_driver, generate, inspect_demo, poll_
 
 KEY_Y, KEY_ENTER, KEY_ESCAPE, KEY_BACKSPACE = 28, 40, 41, 42
 KEY_HOME, KEY_END, KEY_RIGHT, KEY_LEFT, KEY_DOWN, KEY_UP = 74, 77, 79, 80, 81, 82
+KEY_W = 26
 
 
 def check_menu_host(args, root, library, port, games):
@@ -94,19 +96,58 @@ def check_menu_host(args, root, library, port, games):
 
 def position(game, slot):
     game.status()
+    return latest_player(game, slot)
+
+
+def latest_player(game, slot):
     return [row for row in records(game.text(), 'NET player ') if row['slot'] == str(slot)][-1]
 
 
 def move(game, slot):
     before = position(game, slot)
-    game.key(26, True)
+    game.key(KEY_W, True)
     time.sleep(1)
-    game.key(26, False)
+    game.key(KEY_W, False)
     game.input_barrier()
     time.sleep(0.5)
     after = position(game, slot)
     require(any(before[key] != after[key] for key in ('x', 'y', 'z')), game.name + ': player did not move')
     return {'before': before, 'after': after}
+
+
+def movement_after_stall(host, mover, slot, timeout):
+    stall_seconds = 1.4
+    max_movement_ticks = 18
+    before_stall = int(host.status()['tick'])
+    host.process.send_signal(signal.SIGSTOP)
+    try:
+        # Both guests keep sampling and sending while only the host is stalled.
+        time.sleep(stall_seconds)
+    finally:
+        host.process.send_signal(signal.SIGCONT)
+
+    state = poll_status(host, lambda row: int(row['tick']) >= before_stall + 10,
+                        'listen host resumes ticking', timeout)
+    before_tick = int(state['tick'])
+    before = latest_player(host, slot)
+    after_tick, after = before_tick, before
+    moved = False
+    mover.key(KEY_W, True)
+    try:
+        mover.input_barrier(timeout)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and after_tick - before_tick < max_movement_ticks:
+            after_tick = int(host.status()['tick'])
+            after = latest_player(host, slot)
+            # Landing can still change Z. Only the key can move the guest along the floor.
+            moved = any(before[axis] != after[axis] for axis in ('x', 'y'))
+            if moved:
+                break
+    finally:
+        mover.key(KEY_W, False)
+    mover.input_barrier(timeout)
+    return {'stall_seconds': stall_seconds, 'moved': moved, 'before': before, 'after': after,
+            'elapsed_ticks': after_tick - before_tick, 'max_movement_ticks': max_movement_ticks}
 
 
 def main():
@@ -165,6 +206,18 @@ def main():
         result['host_camera_motion'] = {'mean_rgb_change': mean_change,
                                         'before': str(before_image), 'after': str(after_image)}
         require(mean_change > 0.01, 'listen host camera remained frozen while its authoritative player moved')
+
+        second = Game('second-listen-client', args, root, library, port)
+        games.append(second)
+        joined = poll_status(second, lambda row: row['state'] == 'playing' and row['players'] == '3',
+                             'both graphical guests in play', args.timeout)
+        recovery = movement_after_stall(host, second, int(joined['local']), args.timeout)
+        result['input_recovery_after_stall'] = recovery
+        require(recovery['moved'] and recovery['elapsed_ticks'] <= recovery['max_movement_ticks'],
+                'fresh guest movement did not reach the simulation promptly after a listen-server stall')
+        second.stop()
+        poll_status(host, lambda row: row['players'] == '2', 'second guest leaves', args.timeout)
+
         rounds = []
         for index in range(3):
             client.command_text('disconnect' if index == 0 else 'net_disconnect')
