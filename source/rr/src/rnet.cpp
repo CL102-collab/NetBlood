@@ -497,7 +497,8 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
                 remember(Snapshot, out.data);
             }
         }
-        if (seq == 1 || !(seq % 300)) OSD_Printf("NET snapshot tick=%u sequence=%u hash=%08x local=%d\n", time, seq, netSnapshotHash(canonical), local);
+        if (seq == 1 || !(seq % 300))
+            VLOG_F(LOG_DEBUG, "NET snapshot tick=%u sequence=%u hash=%08x local=%d", time, seq, netSnapshotHash(canonical), local);
         return;
     }
     bool accepted = false;
