@@ -334,8 +334,12 @@ void formatTime(char (&out)[24], uint64_t ticks, uint32_t rate)
 
 class DemoToolbar : public CGameMenuItem
 {
+    bool scoreboardKeyHeld = false;
+
     bool Event(CGameMenuEvent &event) override
     {
+        bool const scoreboardKeyPressed = event.at2 == sc_F11 && !scoreboardKeyHeld;
+        scoreboardKeyHeld = KB_KeyPressed(sc_F11);
         if (event.at0 == kMenuEventInit)
         {
             stop();
@@ -359,11 +363,17 @@ class DemoToolbar : public CGameMenuItem
             return false;
         if (event.at0 == kMenuEventEscape)
         {
+            if (isHiddenPacketPlayback())
+                gShowScoreboard = false;
             hidden = !hidden;
             return false;
         }
         if (hidden)
+        {
+            if (scoreboardKeyPressed && isHiddenPacketPlayback() && gGameOptions.nGameType != kGameTypeSinglePlayer)
+                gShowScoreboard = !gShowScoreboard;
             return false;
+        }
 
         Playback const state = playback();
         if (!enabled(focus, state))
@@ -527,6 +537,11 @@ bool isOpen()
 bool isToolbarHidden()
 {
     return gGameMenuMgr.pActiveMenu == &toolbarMenu && hidden;
+}
+
+bool isHiddenPacketPlayback()
+{
+    return isToolbarHidden() && source == Source::Packet && netGetPacketDemoPlayback().active;
 }
 
 Camera camera()
