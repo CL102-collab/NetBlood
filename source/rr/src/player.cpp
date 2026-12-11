@@ -2125,13 +2125,17 @@ static int P_DisplayAccess(int accessShade)
     return 1;
 }
 
-void P_DisplayWeapon(void)
+void P_DisplayWeapon(bool firstPerson, bool thirdPerson)
 {
     if (rnet::rules::downed(screenpeek) || rnet::rules::spectating(screenpeek))
         return;
 
     if (REALITY)
-        return RT_P_DisplayWeapon();
+    {
+        if (!thirdPerson)
+            RT_P_DisplayWeapon(firstPerson);
+        return;
+    }
 
     DukePlayer_t *const  pPlayer     = g_player[screenpeek].ps;
     const int16_t *const weaponFrame = &pPlayer->kickback_pic;
@@ -2168,9 +2172,14 @@ void P_DisplayWeapon(void)
         return;
     }
 
-    if (pPlayer->newowner >= 0 || ud.camerasprite >= 0 || (!RR && pPlayer->over_shoulder_on > 0)
-        || (sprite[pPlayer->i].pal != 1 && sprite[pPlayer->i].extra <= 0))
+    bool const recordedCameraHidesWeapon = pPlayer->newowner >= 0 || ud.camerasprite >= 0 || (!RR && pPlayer->over_shoulder_on > 0);
+    bool const overrideCamera = firstPerson || thirdPerson;
+    bool const hideWeapon = overrideCamera ? thirdPerson && !RR : recordedCameraHidesWeapon;
+    if (hideWeapon || (sprite[pPlayer->i].pal != 1 && sprite[pPlayer->i].extra <= 0))
         return;
+
+    // A HUD added by the camera override must not advance Redneck's gameplay RNG.
+    bool const addedWeaponView = overrideCamera && recordedCameraHidesWeapon;
 
     int weaponX       = (160) - 90;
     int weaponY       = klabs(pPlayer->look_ang) / 9;
@@ -2231,7 +2240,7 @@ void P_DisplayWeapon(void)
         if (pPlayer->on_motorcycle)
         {
             int motoTile = MOTOHIT;
-            if (!g_netServer && numplayers == 1)
+            if (!addedWeaponView && !g_netServer && numplayers == 1)
             {
                 if (*weaponFrame)
                 {
@@ -2504,7 +2513,7 @@ void P_DisplayWeapon(void)
                 }
                 else
                 {
-                    if (!g_netServer && ud.multimode < 2)
+                    if (!addedWeaponView && !g_netServer && ud.multimode < 2)
                     {
                         if (g_chickenWeaponTimer)
                         {

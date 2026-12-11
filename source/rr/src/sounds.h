@@ -78,6 +78,7 @@ void S_MusicShutdown(void);
 void S_MusicStartup(void);
 void S_MusicVolume(int32_t volume);
 void S_RestartMusic(void);
+void S_SetDemoPlayerMenuMusicSuppressed(bool suppressed);
 void S_PauseMusic(bool paused);
 void S_PauseSounds(bool paused);
 void S_PlayRRMusic(int newTrack = -1);

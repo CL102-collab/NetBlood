@@ -316,7 +316,7 @@ RPG2 = 14
 
 */
 
-void RT_P_DisplayWeapon(void)
+void RT_P_DisplayWeapon(bool firstPerson)
 {
     DukePlayer_t *const  pPlayer     = g_player[screenpeek].ps;
     const int16_t *const weaponFrame = &pPlayer->kickback_pic;
@@ -328,7 +328,7 @@ void RT_P_DisplayWeapon(void)
     g_snum = screenpeek;
 #endif
 
-    if (pPlayer->newowner >= 0 || ud.camerasprite >= 0 || pPlayer->over_shoulder_on > 0
+    if ((!firstPerson && (pPlayer->newowner >= 0 || ud.camerasprite >= 0 || pPlayer->over_shoulder_on > 0))
         || (sprite[pPlayer->i].pal != 1 && sprite[pPlayer->i].extra <= 0))
         return;
 

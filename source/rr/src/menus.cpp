@@ -6162,7 +6162,12 @@ int Menu_Change(MenuID_t cm)
     Menu_AboutToStartDisplaying(m_currentMenu);
     Menu_ChangingTo(m_currentMenu);
     if (g_currentMenu == MENU_DEMOPLAYER && beginMenu->menuID == MENU_MAIN)
+    {
         demoPlayer::enter();
+        S_SetDemoPlayerMenuMusicSuppressed(true);
+    }
+    else if (g_currentMenu == MENU_MAIN)
+        S_SetDemoPlayerMenuMusicSuppressed(false);
 
 #if !defined EDUKE32_TOUCH_DEVICES
     m_menuchange_watchpoint = 1;
@@ -7513,7 +7518,7 @@ static void Menu_Run_MouseReturn(Menu_t *cm, const vec2_t origin)
     if (!MOUSEACTIVECONDITION)
         return;
 
-    if (cm->menuID == MENU_MAIN)
+    if (cm->menuID == MENU_MAIN || cm->menuID == MENU_DEMOPLAYER)
         return;
 
     uint32_t const posx = tilesiz[SELECTDIR].y * SELECTDIR_z;
@@ -8415,23 +8420,12 @@ static void Menu_RunInput(Menu_t *cm)
     switch (cm->type)
     {
         case DemoPlayer:
-            if (demoPlayer::hidden())
+            if (I_EscapeTrigger())
             {
-                if (I_EscapeTrigger())
-                {
-                    I_EscapeTriggerClear();
-                    demoPlayer::show();
-                }
-            }
-            else if (I_ReturnTrigger() || I_EscapeTrigger() || Menu_RunInput_MouseReturn())
-            {
-                I_ReturnTriggerClear();
                 I_EscapeTriggerClear();
-                m_mousecaught = 1;
-                S_PlaySound(REALITY ? 0x33 : EXITMENUSOUND);
-                Menu_CloseDemoPlayer();
+                demoPlayer::toggleUi();
             }
-            else
+            else if (!demoPlayer::hidden())
                 demoPlayer::input();
             break;
 

@@ -329,9 +329,11 @@ Choose **Play Demo** below **Multiplayer** on the title screen, then use
 **Open** to browse for an `.edm`, `.dmo`, or `.rnpd` file. Click the
 timeline to seek. The player shows elapsed and remaining time and offers
 rewind, a Play/Pause toggle, one-tick stepping, and speed presets from
-0.25× to 3×. **Hide UI** clears the controls from the view. Press Escape
-to show them again. **Close**, or Escape with the controls visible,
-returns to the title menu and its automatic demo rotation.
+0.25× to 3×. Demos start in first person. Use the camera button to cycle
+through **Demo Cam**, **3rd Person** (the F7 chase view), and **1st Person**.
+The button shows the next view in the cycle. **Hide UI** hides the controls,
+and Escape toggles them. Select **Close** to return to the title menu and
+its automatic demo rotation. Title music is muted while the player is open.
 
 Use Tab or the arrow keys to navigate, and Enter to activate a control.
 With the timeline focused, Left and Right seek one second at a time.

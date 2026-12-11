@@ -18,7 +18,8 @@ namespace demoPlayer
 namespace
 {
 enum class Source { Idle, Offline, Packet };
-enum Control { Open, HideUi, Close, Timeline, Rewind, BackTick, TogglePlayback, NextTick, FirstSpeed };
+enum class Camera { FirstPerson, Demo, ThirdPerson };
+enum Control { Open, HideUi, Close, Timeline, Rewind, BackTick, TogglePlayback, NextTick, ToggleCamera, FirstSpeed };
 
 struct Bounds
 {
@@ -46,10 +47,11 @@ constexpr Button buttons[] = {
     { "Hide UI", {248,  12, 52, 20 }, 0 },
     { "Close",   {248,  36, 52, 18 }, 1 },
     { "",        { 70, 136,180, 14 }, 2 },
-    { "Rewind",  { 24, 153, 64, 17 }, 3 },
-    { "-1 Tick", { 93, 153, 63, 17 }, 3 },
-    { "",        {163, 153, 64, 17 }, 3 },
-    { "+1 Tick", {232, 153, 64, 17 }, 3 },
+    { "Rewind",  { 24, 153, 50, 17 }, 3 },
+    { "-1 Tick", { 79, 153, 50, 17 }, 3 },
+    { "",        {134, 153, 51, 17 }, 3 },
+    { "+1 Tick", {190, 153, 50, 17 }, 3 },
+    { "",        {245, 153, 51, 17 }, 3 },
     { "0.25x",   { 70, 176, 30, 17 }, 4, 25 },
     { "0.5x",    {103, 176, 29, 17 }, 4, 50 },
     { "1x",      {135, 176, 29, 17 }, 4, 100 },
@@ -58,6 +60,8 @@ constexpr Button buttons[] = {
     { "2x",      {232, 176, 29, 17 }, 4, 200 },
     { "3x",      {264, 176, 32, 17 }, 4, 300 },
 };
+
+constexpr const char *cameraLabels[] = { "1st Person", "Demo Cam", "3rd Person" };
 
 struct Playback
 {
@@ -73,6 +77,18 @@ std::string filename;
 std::string openError;
 int focus = Open;
 bool uiHidden = false;
+Camera camera = Camera::FirstPerson;
+
+Camera nextCamera()
+{
+    return Camera((int(camera) + 1) % ARRAY_SIZE(cameraLabels));
+}
+
+bool usesCamera(Camera mode)
+{
+    return camera == mode && ((source == Source::Offline && Demo_PlayerIsActive())
+                           || (source == Source::Packet && rnet::demoPlayback().active));
+}
 
 Playback playback()
 {
@@ -163,12 +179,13 @@ void activate(int control, const Playback &state)
     switch (control)
     {
         case Open: Menu_OpenDemoBrowser(); break;
-        case HideUi: uiHidden = true; break;
+        case HideUi: toggleUi(); break;
         case Close: Menu_CloseDemoPlayer(); break;
         case Rewind: setPaused(true); seek(0); break;
         case BackTick: step(state, false); break;
         case TogglePlayback: togglePlayback(state); break;
         case NextTick: step(state, true); break;
+        case ToggleCamera: camera = nextCamera(); break;
         default:
             if (control >= FirstSpeed)
                 setSpeed(buttons[control].speed);
@@ -283,7 +300,8 @@ void enter()
     filename.clear();
     openError.clear();
     focus = Open;
-    show();
+    camera = Camera::FirstPerson;
+    uiHidden = false;
     Demo_SetPlayerMenuOpen(true);
 }
 
@@ -291,11 +309,13 @@ void close()
 {
     stop();
     Demo_SetPlayerMenuOpen(false);
-    show();
+    uiHidden = false;
 }
 
 bool hidden() { return uiHidden; }
-void show() { uiHidden = false; }
+void toggleUi() { uiHidden = !uiHidden; }
+bool useFirstPersonView() { return usesCamera(Camera::FirstPerson); }
+bool useThirdPersonView() { return usesCamera(Camera::ThirdPerson); }
 
 bool open(const char *path)
 {
@@ -315,6 +335,7 @@ bool open(const char *path)
     openError.clear();
     Demo_SetPlayerMenuOpen(true);
     focus = Open;
+    camera = Camera::FirstPerson;
     if (file.size() >= 5 && !Bstrcasecmp(file.c_str() + file.size() - 5, ".rnpd"))
     {
         if (rnet::playDemo(path, openError))
@@ -458,7 +479,11 @@ void draw()
         if (i != Timeline)
         {
             outline(box, color);
-            const char *text = i == TogglePlayback ? (isPlaying(state) ? "Pause" : "Play") : button.label;
+            const char *text = button.label;
+            if (i == TogglePlayback)
+                text = isPlaying(state) ? "Pause" : "Play";
+            else if (i == ToggleCamera)
+                text = cameraLabels[int(nextCamera())];
             label(text, box.center(), box.y + box.h / 2, TEXT_XCENTER, selected || current, disabled);
             continue;
         }

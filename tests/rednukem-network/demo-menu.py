@@ -34,13 +34,19 @@ KEY_F12 = 69
 KEY_Q = 20
 KEY_FIRE = 13  # SDL_SCANCODE_J
 
-PLAY_PAUSE = (195, 161)
-REWIND = (56, 161)
+PLAY_PAUSE = (159, 161)
+REWIND = (49, 161)
+CAMERA = (270, 161)
+OPEN = (46, 22)
 HIDE_UI = (274, 22)
 CLOSE = (274, 45)
+TURN_POSITION = (130, 143)
 GAME_VIEW = (0.25, 1 / 3, 0.75, 0.5)
 PLAYER_TITLE = (0.34, 0.02, 0.66, 0.125)
 MAIN_LOGO = (0.34, 0.06, 0.66, 0.18)
+ELAPSED_TIME = (0.07, 0.69, 0.20, 0.742)
+STABLE_VIEW = 'hud_showmapname 0\ncl_viewbob 0\ncl_weaponsway 0\n'
+TITLE_HZ = 1000
 
 
 def tap(game, *keys):
@@ -94,16 +100,21 @@ def same_region(before, after, region=GAME_VIEW):
     return ImageChops.difference(image_region(before, region), image_region(after, region)).getbbox() is None
 
 
-def add_audio_fixture(directory):
-    # An original positional tone lets the test measure firing on real SDL PCM.
+def write_fixture_tone(path, frequency, frame_count):
     sample_rate = 8000
-    frames = b''.join(struct.pack('<h', int(9000 * math.sin(i * 2 * math.pi * 440 / sample_rate)))
-                      for i in range(3200))
-    with wave.open(str(directory / 'demo-tone.wav'), 'wb') as sound:
+    frames = b''.join(struct.pack('<h', int(9000 * math.sin(i * 2 * math.pi * frequency / sample_rate)))
+                      for i in range(frame_count))
+    with wave.open(str(path), 'wb') as sound:
         sound.setparams((1, 2, sample_rate, len(frames) // 2, 'NONE', 'not compressed'))
         sound.writeframes(frames)
+
+
+def add_audio_fixture(directory):
+    # Distinct original tones for positional firing and the title theme.
+    write_fixture_tone(directory / 'demo-tone.wav', 440, 3200)
+    write_fixture_tone(directory / 'demo-title.wav', TITLE_HZ, 8000)
     with (directory / 'fixture.con').open('a') as con:
-        con.write('definesound 100 demo-tone.wav 0 0 128 0 0\ndefine EVENT_FIRE 15\n'
+        con.write('music 0 demo-title.wav\ndefinesound 100 demo-tone.wav 0 0 128 0 0\ndefine EVENT_FIRE 15\n'
                   'onevent EVENT_FIRE\nsound 100\nendevent\n')
 
 
@@ -128,6 +139,55 @@ def check_pcm(game, stage, *, start=0, audible, timeout=0):
     require(activity > 1000 if audible else activity == 0,
             f'{stage}: {activity}/{samples} sample values exceeded the silence threshold')
     return {'samples': samples, 'above_silence': activity}
+
+
+def check_title_tone(viewer, stage, *, audible):
+    # Measure only the title frequency so in-demo effects do not count as music.
+    time.sleep(0.15)  # Drain the previous state's audio buffers.
+    start = pcm_position(viewer)
+    time.sleep(0.25)
+    frames = 4800  # 100 ms of the harness's 48 kHz stereo output.
+    with (viewer.path / 'audio.pcm').open('rb') as capture:
+        capture.seek(start)
+        data = capture.read(frames * 4)
+    require(len(data) == frames * 4, f'{stage}: SDL did not provide enough music samples')
+    left = struct.unpack(f'={frames * 2}h', data)[::2]
+    omega = 2 * math.pi * TITLE_HZ / 48000
+    sine = sum(value * math.sin(omega * i) for i, value in enumerate(left))
+    cosine = sum(value * math.cos(omega * i) for i, value in enumerate(left))
+    amplitude = 2 * math.hypot(sine, cosine) / frames
+    require(amplitude > 100 if audible else amplitude < 20,
+            f'{stage}: unexpected title theme amplitude {amplitude:.1f}')
+    return round(amplitude, 1)
+
+
+def check_title_music(args, root, library, games, demo):
+    viewer = Game('title-music-viewer', args, root, library, network_options=False, launch_arguments=[],
+                  capture_audio=True, startup_music=True)
+    games.append(viewer)
+    # Attract playback starts only after the logo screens finish.
+    shutil.copyfile(demo, viewer.path / 'edemo001.edm')
+    viewer.wait(lambda text: ' duration: ' in text, 'title after logo screens', max(args.timeout, 25))
+    tap(viewer, KEY_ESCAPE)  # Open the main menu over the attract demo.
+    audio = {'title': check_title_tone(viewer, 'title before opening the demo player', audible=True)}
+
+    tap(viewer, KEY_HOME, KEY_DOWN, KEY_DOWN, KEY_ENTER)
+    audio['idle'] = check_title_tone(viewer, 'idle demo player', audible=False)
+    tap(viewer, KEY_ENTER)
+    audio['browser'] = check_title_tone(viewer, 'demo browser', audible=False)
+    durations = viewer.text().count(' duration: ')
+    click(viewer, 182, 49)
+    viewer.wait(lambda text: text.count(' duration: ') > durations, 'input demo opened from browser', args.timeout)
+    audio['playing'] = check_title_tone(viewer, 'playing demo', audible=False)
+
+    click(viewer, *HIDE_UI)
+    audio['hidden'] = check_title_tone(viewer, 'hidden demo player', audible=False)
+    tap(viewer, KEY_ESCAPE)
+    click(viewer, *CLOSE)
+    audio['closed'] = check_title_tone(viewer, 'title after closing the demo player', audible=True)
+    viewer.stop()
+    require(viewer.process.returncode == 0 and not viewer.forced, 'title music viewer did not exit cleanly')
+    return audio
 
 
 def record(args, root, library, games):
@@ -166,9 +226,10 @@ def choose_demo(viewer, capture=False):
         screenshot(viewer, 'demo-selection')
 
 
-def open_in_player(args, root, library, games, demo, name, check_idle_close=False, capture_audio=False):
+def open_in_player(args, root, library, games, demo, name, check_idle_close=False, capture_audio=False,
+                   demo_cams=True):
     viewer = Game(name, args, root, library, network_options=False, launch_arguments=[],
-                  capture_audio=capture_audio, autoexec_extra='hud_showmapname 0\ncl_viewbob 0\ncl_weaponsway 0\n')
+                  capture_audio=capture_audio, autoexec_extra=STABLE_VIEW + f'cl_democams {int(demo_cams)}\n')
     games.append(viewer)
     shutil.copyfile(demo, viewer.path / ('Menu sample' + demo.suffix))
     viewer.status()
@@ -198,7 +259,16 @@ def check_hidden_ui(viewer):
     restored = screenshot(viewer, 'restored-ui')
     require(same_region(with_ui, restored, PLAYER_TITLE), 'Escape did not restore the player UI')
     require(same_region(with_ui, restored), 'restoring the UI changed the paused recording view')
-    return restored
+
+    tap(viewer, KEY_ESCAPE)
+    escaped = screenshot(viewer, 'hidden-ui-after-escape')
+    require(same_region(hidden, escaped, PLAYER_TITLE), 'Escape with the UI visible did not hide it')
+    require(same_region(hidden, escaped), 'Escape interrupted the paused recording')
+    tap(viewer, KEY_ESCAPE)
+    revealed = screenshot(viewer, 'revealed-ui-after-escape')
+    require(same_region(with_ui, revealed, PLAYER_TITLE), 'Escape did not reveal the player UI a second time')
+    require(same_region(with_ui, revealed), 'revealing the UI changed the paused recording view')
+    return revealed
 
 
 def close_to_attract(viewer, attract, player_frame, timeout):
@@ -210,7 +280,65 @@ def close_to_attract(viewer, attract, player_frame, timeout):
             'Close left the player UI on screen')
 
 
+def first_person_reference(args, root, library, games, demo):
+    # Legacy demo camera mode with automatic cameras disabled observes the player.
+    viewer = open_in_player(args, root, library, games, demo, 'camera-reference', demo_cams=False)
+    viewer.wait(lambda text: ' duration: ' in text, 'input demo opened from browser', args.timeout)
+    tap(viewer, KEY_END)
+    click(viewer, *CAMERA)
+    reference = screenshot(viewer, 'legacy-view-with-demo-cams-disabled')
+    viewer.stop()
+    require(viewer.process.returncode == 0 and not viewer.forced, 'camera reference viewer did not exit cleanly')
+    return reference
+
+
+def check_demo_camera(viewer, first_person, at_turn):
+    tap(viewer, KEY_END)
+    at_end = screenshot(viewer, 'first-person-at-end')
+    difference = ImageChops.difference(image_region(first_person, GAME_VIEW), image_region(at_end, GAME_VIEW))
+    # Separate GL contexts can differ by a few texture samples at polygon edges.
+    require(all(high <= 2 for _, high in difference.getextrema()),
+            'the default demo view did not match the first-person reference')
+
+    click(viewer, *CAMERA)
+    demo_cam = screenshot(viewer, 'demo-camera-at-end')
+    require(not same_region(at_end, demo_cam), 'Demo Cam did not switch to the map camera')
+    require(same_region(at_end, demo_cam, ELAPSED_TIME), 'Demo Cam changed the elapsed time')
+
+    click(viewer, *TURN_POSITION)
+    camera_at_turn = screenshot(viewer, 'demo-camera-after-seek')
+    require(not same_region(at_turn, camera_at_turn), 'seeking lost the selected demo camera view')
+    require(not same_region(demo_cam, camera_at_turn), 'seeking did not update the demo camera view')
+    require(same_region(camera_at_turn, screenshot(viewer, 'demo-camera-still-paused')),
+            'seeking in Demo Cam mode resumed playback')
+
+    click(viewer, *CAMERA)
+    chase_at_turn = screenshot(viewer, 'third-person-at-turn')
+    require(not same_region(chase_at_turn, camera_at_turn) and not same_region(chase_at_turn, at_turn),
+            '3rd Person did not select a distinct chase view')
+    require(same_region(at_turn, chase_at_turn, ELAPSED_TIME), '3rd Person changed the elapsed time')
+
+    tap(viewer, KEY_END)
+    chase_at_end = screenshot(viewer, 'third-person-at-end')
+    require(not same_region(chase_at_end, at_end) and not same_region(chase_at_end, demo_cam),
+            'seeking lost the selected chase view')
+    click(viewer, *TURN_POSITION)
+    time.sleep(0.65)  # Let the chase camera ease out after encountering a wall.
+    chase_after_seek = screenshot(viewer, 'third-person-after-seek')
+    require(not same_region(chase_after_seek, at_turn) and not same_region(chase_after_seek, camera_at_turn),
+            'seeking back lost the selected chase view')
+    require(same_region(chase_at_turn, chase_after_seek, ELAPSED_TIME), '3rd Person seek changed the target time')
+    require(same_region(chase_after_seek, screenshot(viewer, 'third-person-still-paused')),
+            'seeking in 3rd Person resumed playback')
+
+    click(viewer, *CAMERA)
+    restored = screenshot(viewer, 'first-person-after-seek')
+    require(same_region(at_turn, restored) and same_region(at_turn, restored, ELAPSED_TIME),
+            '1st Person did not restore the player view at the seek position')
+
+
 def check_input_demo(args, root, library, games, demo):
+    first_person = first_person_reference(args, root, library, games, demo)
     viewer = open_in_player(args, root, library, games, demo, 'input-viewer', check_idle_close=True, capture_audio=True)
     viewer.wait(lambda text: ' duration: ' in text, 'input demo opened from browser', args.timeout)
     # The first shot plays once the pistol is raised, about a second into the demo.
@@ -227,7 +355,7 @@ def check_input_demo(args, root, library, games, demo):
     click(viewer, *REWIND)
     at_start = screenshot(viewer, 'paused-at-start')
 
-    click(viewer, 130, 143)  # Seek to the turn about one third into the recording
+    click(viewer, *TURN_POSITION)  # Seek to the turn about one third into the recording
     at_turn = screenshot(viewer, 'seek-to-turn')
     require(not same_region(at_start, at_turn), 'timeline seek did not change the recorded view')
     time.sleep(0.35)
@@ -238,6 +366,16 @@ def check_input_demo(args, root, library, games, demo):
     require(not same_region(at_turn, screenshot(viewer, 'step-forward')), 'period did not advance one tick')
     tap(viewer, KEY_COMMA)
     require(same_region(at_turn, screenshot(viewer, 'step-backward')), 'comma did not restore the previous tick')
+
+    check_demo_camera(viewer, first_person, at_turn)
+    click(viewer, *OPEN)
+    browser = screenshot(viewer, 'browser-before-cancel')
+    require(not same_region(at_turn, browser, PLAYER_TITLE), 'Open did not show the file browser')
+    tap(viewer, KEY_ESCAPE)
+    after_browser = screenshot(viewer, 'after-browser-cancel')
+    require(same_region(at_turn, after_browser, PLAYER_TITLE), 'Escape did not return from the browser to the toolbar')
+    require(same_region(at_turn, after_browser) and same_region(at_turn, after_browser, ELAPSED_TIME),
+            'canceling the file browser changed the paused recording')
 
     tap(viewer, KEY_HOME)
     require(same_region(at_start, screenshot(viewer, 'seek-back-to-start')),
@@ -251,15 +389,8 @@ def check_input_demo(args, root, library, games, demo):
     audio['resumed'] = check_pcm(viewer, 'resumed demo', start=resume_pcm, audible=True, timeout=2)
 
     tap(viewer, KEY_SPACE)
-    check_hidden_ui(viewer)
-    tap(viewer, KEY_ESCAPE)
-    require(same_region(viewer.path / 'main-menu.png', screenshot(viewer, 'escaped-to-main'), MAIN_LOGO),
-            'Escape with the player UI visible did not return to the main menu')
-
-    durations = viewer.text().count(' duration: ')
-    choose_demo(viewer)
-    viewer.wait(lambda text: text.count(' duration: ') > durations, 'input demo reopened after Escape', args.timeout)
-    close_to_attract(viewer, demo, screenshot(viewer, 'reopened-player'), args.timeout)
+    restored = check_hidden_ui(viewer)
+    close_to_attract(viewer, demo, restored, args.timeout)
     viewer.stop()
     require(viewer.process.returncode == 0 and not viewer.forced, 'input viewer did not exit cleanly')
     return audio
@@ -374,13 +505,14 @@ def main():
     root = args.output.resolve() if args.output else Path(tempfile.mkdtemp(prefix='rednukem-demo-menu-'))
     if args.output:
         root.mkdir(parents=True, exist_ok=False)
-    generate(root / 'fixture')
+    generate(root / 'fixture', demo_camera=True)
     add_audio_fixture(root / 'fixture')
     library = build_driver(root)
     games = []
     result = {'passed': False, 'failures': []}
     try:
         input_demo = record(args, root, library, games)
+        result['title_music'] = check_title_music(args, root, library, games, input_demo)
         result['audio'] = check_input_demo(args, root, library, games, input_demo)
         packet_demo, info = record_packet_demo(args, root, library, games)
         check_packet_demo(args, root, library, games, packet_demo, info, input_demo)
