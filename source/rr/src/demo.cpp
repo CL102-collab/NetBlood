@@ -92,11 +92,9 @@ static void Demo_RestoreModes(int32_t menu)
 
 void Demo_PrepareWarp(void)
 {
+    g_demo_soundToggle = ud.config.SoundToggle;
     if (!g_demo_paused)
-    {
-        g_demo_soundToggle = ud.config.SoundToggle;
         ud.config.SoundToggle = 0;
-    }
 
     FX_StopAllSounds();
     S_ClearSoundLocks();
@@ -113,6 +111,8 @@ static int32_t G_OpenDemoRead(int32_t g_whichDemo) // 0 = mine
 
     if (DEER)
         return 0;
+
+    demo_hasdiffs = demo_hasseeds = 0;
 
     if (g_whichDemo == 1 && g_firstDemoFile[0])
     {
@@ -465,6 +465,8 @@ static int32_t Demo_ReadSync(int32_t errcode)
         return errcode;
 
     i = si;
+    if (i == 0 || i > RECSYNCBUFSIZ || ud.multimode <= 0 || i % ud.multimode != 0)
+        return errcode;
     if (demo_hasseeds)
     {
         if (kread(g_demo_recFilePtr, g_demo_seedbuf, i) != i)
@@ -750,7 +752,7 @@ RECHECK:
                 }
                 else
                 {
-                    if (g_demo_goalCnt > lastsynctic)
+                    if (demo_hasdiffs && demoplay_diffs && lastsynctic > 1 && g_demo_goalCnt >= lastsynctic)
                     {
                         // we can use a previous diff
                         if (Demo_UpdateState(0)==0)
@@ -773,23 +775,29 @@ RECHECK:
 
                             g_demo_cnt = 1;
                             ud.reccnt = 0;
-
-                            //                        ud.god = ud.cashman = ud.eog = ud.showallmap = 0;
-                            //                        ud.noclip = ud.scrollmode = ud.overhead_on = ud.pause_on = 0;
-
+                            lastsyncofs = initsyncofs;
+                            lastsynctic = g_demo_cnt;
+                            lastsyncclock = 0;
                             totalclock = ototalclock = lockclock = 0;
                         }
                         else CORRUPT(0);
                     }
                 }
 
+                ready2send = 0;
                 Demo_RestoreModes(menu);
+            }
+
+            if (g_demo_goalCnt == g_demo_cnt)
+            {
+                g_demo_goalCnt = 0;
+                ud.config.SoundToggle = g_demo_soundToggle;
             }
 
             if (g_demo_stopProfile)
                 Demo_FinishProfile();
 
-            while ((!g_demo_legacy || g_demo_cnt < g_demo_totalCnt)
+            while ((!g_demo_paused || g_demo_goalCnt) && (!g_demo_legacy || g_demo_cnt < g_demo_totalCnt)
                    && (totalclock >= (lockclock+TICSPERFRAME)
                        || (g_demo_goalCnt>0 && g_demo_cnt<g_demo_goalCnt)))
             {
@@ -830,36 +838,28 @@ RECHECK:
 
                         else if (demo_hasdiffs && Bmemcmp(tmpbuf, "dIfF", 4)==0)
                         {
-                            int32_t k = sv_readdiff(g_demo_recFilePtr);
+                            int32_t const k = sv_readdiff(g_demo_recFilePtr);
 
                             if (k)
                             {
                                 OSD_Printf("sv_readdiff() returned %d.\n", k);
                                 CORRUPT(6);
                             }
-                            else
-                            {
-                                lastsyncofs = ktell(g_demo_recFilePtr);
-                                lastsynctic = g_demo_cnt;
-                                lastsyncclock = (int32_t) totalclock;
+                            lastsyncofs = ktell(g_demo_recFilePtr);
+                            lastsynctic = g_demo_cnt;
+                            lastsyncclock = (int32_t) lockclock;
 
-                                if (kread(g_demo_recFilePtr, tmpbuf, 4) != 4)
-                                    CORRUPT(7);
-                                if (Bmemcmp(tmpbuf, "sYnC", 4))
-                                    CORRUPT(8);
+                            if (kread(g_demo_recFilePtr, tmpbuf, 4) != 4)
+                                CORRUPT(7);
+                            if (Bmemcmp(tmpbuf, "sYnC", 4))
+                                CORRUPT(8);
 
-                                {
-                                    int32_t err = Demo_ReadSync(9);
-                                    if (err)
-                                        CORRUPT(err);
-                                }
+                            int32_t const err = Demo_ReadSync(9);
+                            if (err)
+                                CORRUPT(err);
 
-                                if ((g_demo_goalCnt==0 && demoplay_diffs) ||
-                                    (g_demo_goalCnt>0 && ud.reccnt/ud.multimode >= g_demo_goalCnt-g_demo_cnt))
-                                {
-                                    Demo_UpdateState(0);
-                                }
-                            }
+                            if (demoplay_diffs && Demo_UpdateState(0) != 0)
+                                CORRUPT(6);
                         }
                         else if (Bmemcmp(tmpbuf, "EnD!", 4)==0)
                             goto nextdemo;
@@ -916,26 +916,15 @@ nextdemo_nomenu:
                     G_DoMoveThings();
                     Demo_GToc(t);
                 }
-                else if (!g_demo_paused)
-                {
-                    // assumption that ud.multimode doesn't change in a demo may not be true
-                    // sometime in the future                    v v v v v v v v v
-                    if (g_demo_goalCnt==0 || !demo_hasdiffs || ud.reccnt/ud.multimode>=g_demo_goalCnt-g_demo_cnt)
-                    {
-                        G_DoMoveThings();  // increases lockclock by TICSPERFRAME
-                    }
-                    else
-                    {
-                        lockclock += TICSPERFRAME;
-                    }
-                }
-                else
+                else if (g_demo_paused)
                 {
                     int32_t k = ud.config.SoundToggle;
                     ud.config.SoundToggle = 0;
                     G_DoMoveThings();
                     ud.config.SoundToggle = k;
                 }
+                else
+                    G_DoMoveThings();
 
                 ototalclock += TICSPERFRAME;
 
