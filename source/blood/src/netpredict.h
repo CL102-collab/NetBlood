@@ -39,6 +39,7 @@ struct NetPlayerView
     int32_t spriteZ, weaponOffset;
     fix16_t angle, horizon, slopeHorizon;
     vec2_t bob, sway;
+    int16_t sector;
 };
 bool netPredictPlayerView(int player, NetPlayerView &view);
 

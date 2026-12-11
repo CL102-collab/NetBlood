@@ -45,6 +45,13 @@ bool netIsClient() { return client; }
 bool netDemoIsPlaying() { return playback; }
 bool netIntermissionActive() { return intermission; }
 uint32_t timerGetTicks() { return clockMs; }
+// Test camera movement through three linked strips and into a disconnected sector.
+bool AreSectorsNeighbors(int a, int b) { return a < 3 && b < 3 && std::abs(a - b) == 1; }
+int32_t inside(int32_t x, int32_t, int16_t sectorIndex)
+{
+    int const containingSector = x < 250 ? 0 : x < 450 ? 1 : x < 650 ? 2 : 3;
+    return sectorIndex == containingSector;
+}
 uint32_t netSnapshotSpriteGeneration(int n) { return generations[n]; }
 void netLagFrame(int) {}
 void viewBackupView(int) {}
@@ -89,9 +96,10 @@ static GINPUT input(int forward)
     result.buttonFlags.shoot = 1;
     return result;
 }
-static void reset(uint32_t ack = 0)
+static void reset(uint32_t ack = 0, int16_t sectors = 1)
 {
     netPredictReset();
+    numsectors = sectors;
     client = true; playback = false; intermission = false; clockMs = 0;
     gViewInterpolate = 1;
     for (auto &player : gPlayer) player = {};
@@ -406,7 +414,7 @@ static void checkBufferedRemotePresentation()
     remoteSnapshot(16, 1501);
     gViewInterpolate = 0;
     auto const unbuffered = renderWorld();
-    check(unbuffered.spriteX == sprite[1].x && sameViewTime(unbuffered.time, {16, 0}),
+    check(unbuffered.spriteX == sprite[1].x && !unbuffered.hasObserverView && sameViewTime(unbuffered.time, {16, 0}),
           "disabling interpolation reports and displays the newest snapshot");
     netPredictReset();
     check(sameViewTime(netPredictViewTime(), {0, 0}), "session reset discards the previous rendered command time");
@@ -454,7 +462,58 @@ static void checkRemoteDiscontinuities()
     netPredictSnapshot(0, 12, false);
     clockMs = 383;
     auto const warped = renderWorld();
-    check(warped.spriteX == 20000, "remote teleport never blends across the map");
+    check(warped.spriteX == 20000 && warped.hasObserverView && warped.observerView.position.x == 20000,
+          "remote teleport snaps both the sprite and watched camera");
+}
+
+static void checkObservedCameraCrossesSectors()
+{
+    reset(0, 4);
+    remoteSnapshot(3, 67);
+    sprite[1].sectnum = 1;
+    remoteSnapshot(4, 100);
+    sprite[1].sectnum = 2;
+    remoteSnapshot(6, 167);
+
+    clockMs = 178;
+    auto frame = renderWorld();
+    check(frame.hasObserverView && frame.observerView.position.x > 200 && frame.observerView.position.x < 250 &&
+          frame.observerView.sector == 0 && frame.spriteX == 500,
+          "watched camera approaches the doorway while sprite interpolation preserves the newest sector list");
+    clockMs = 190;
+    frame = renderWorld();
+    check(frame.hasObserverView && frame.observerView.position.x > 250 && frame.observerView.position.x < 300 &&
+          frame.observerView.sector == 1 && sprite[1].sectnum == 2,
+          "watched camera crosses into its interpolated sector without changing authoritative sprite state");
+
+    remoteSnapshot(7, 200);
+    clockMs = 255;
+    frame = renderWorld();
+    check(frame.hasObserverView && frame.observerView.position.x > 450 && frame.observerView.position.x < 500 &&
+          frame.observerView.sector == 2, "watched camera can traverse multiple portals within its buffered history");
+    sprite[1].sectnum = 3;
+    remoteSnapshot(9, 267);
+    frame = renderWorld();
+    check(frame.hasObserverView && frame.observerView.position.x == 800 && frame.observerView.sector == 3,
+          "a short warp between disconnected sectors snaps the watched camera to the new pose");
+}
+
+static void checkArrivalJitterDoesNotShiftCamera()
+{
+    reset();
+    remoteSnapshot(3, 67);
+    remoteSnapshot(4, 100);
+    remoteSnapshot(6, 167);
+    clockMs = 260;
+    auto const before = renderWorld();
+    remoteSnapshot(7, 260); // 60 ms late, still within the existing buffer.
+    auto const after = renderWorld();
+    check(before.hasObserverView && after.hasObserverView && after.observerView.position.x == before.observerView.position.x,
+          "a late snapshot does not shift the displayed camera immediately");
+    clockMs = 270;
+    auto const next = renderWorld();
+    int const step = next.observerView.position.x - after.observerView.position.x;
+    check(next.hasObserverView && step >= 28 && step <= 32, "camera keeps moving at an even pace after a late arrival");
 }
 
 int main()
@@ -464,6 +523,8 @@ int main()
     checkLocalCameraReconciliation();
     checkBufferedRemotePresentation();
     checkRemoteDiscontinuities();
+    checkObservedCameraCrossesSectors();
+    checkArrivalJitterDoesNotShiftCamera();
     picanm[100].num = 3; picanm[104].num = 2;
     check(viewAnimatedTile(100, 2) == 107, "ordinary chained sprite animation preserves artwork");
     check(viewAnimatedTile(kMaxTiles-1, 0) == kMaxTiles-1 && viewAnimatedTile(kMaxTiles-1, 1) == -1,
