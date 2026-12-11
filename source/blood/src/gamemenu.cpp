@@ -27,6 +27,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "blood.h"
 #include "config.h"
 #include "gamemenu.h"
+#include "demoplayer.h"
 #include "globals.h"
 #include "gui.h"
 #include "inifile.h"
@@ -162,6 +163,13 @@ void CGameMenuMgr::PostPop(void)
 
 void CGameMenuMgr::Draw(void)
 {
+    if (BloodDemoPlayer::isToolbarHidden())
+    {
+        g_mouseClickState = MOUSE_IDLE;
+        m_mousecaught = 0;
+        return;
+    }
+
     if (pActiveMenu)
     {
         // A welcome/snapshot can arrive while the options menu is already open.
@@ -340,6 +348,12 @@ void CGameMenuMgr::Process(void)
         }
         joyold = joy;
     }
+    if (event.at2 == sc_F12 && BloodDemoPlayer::isOpen())
+    {
+        videoRequestScreenshot("blud0000.png");
+        return;
+    }
+
     if (pActiveMenu->Event(event))
         Pop();
 
@@ -3362,7 +3376,7 @@ bool CGameMenuItemPassword::Event(CGameMenuEvent &event)
     return CGameMenuItem::Event(event);
 }
 
-CGameMenuFileSelect::CGameMenuFileSelect(const char* _pzText, int _nFont, int _x, int _y, int _nWidth, const char* _startdir, const char* _pattern, char* _destination, void(*_onFileSelectedEventHandler)(), const char _doPop)
+CGameMenuFileSelect::CGameMenuFileSelect(const char* _pzText, int _nFont, int _x, int _y, int _nWidth, const char* _startdir, const char* _pattern, char* _destination, void(*_onFileSelectedEventHandler)(), const char _doPop, bool (*fileFilter)(const char *))
 {
     m_pzText = _pzText;
     m_nFont = _nFont;
@@ -3378,6 +3392,7 @@ CGameMenuFileSelect::CGameMenuFileSelect(const char* _pzText, int _nFont, int _x
         destination = browseDirectory;
     }
     onFileSelectedEventHandler = _onFileSelectedEventHandler;
+    localFileFilter = fileFilter;
     doPop = _doPop;
 }
 
@@ -3430,7 +3445,7 @@ void CGameMenuFileSelect::Draw(void)
     // path
     constexpr bsize_t kFolderPathDisplayLength = 36;
     auto const pathLength = Bstrlen(destination);
-    if (selectedDirectory && pathLength > kFolderPathDisplayLength)
+    if ((selectedDirectory || localFileFilter) && pathLength > kFolderPathDisplayLength)
         Bsnprintf(tempbuf, sizeof(tempbuf), "Path: ...%s", destination + pathLength - kFolderPathDisplayLength);
     else
         Bsnprintf(tempbuf, sizeof(tempbuf), "Path: %s", destination);
@@ -3534,18 +3549,22 @@ bool CGameMenuFileSelect::Event(CGameMenuEvent &event)
     case kMenuEventInit:
         if (selectedDirectory && !SetBrowseDirectory(selectedDirectory) && !SetBrowseDirectory(startdir) && !SetBrowseDirectory("."))
             Bstrcpy(destination, "/");
+        if (localFileFilter && !SetBrowseDirectory(destination) && !SetBrowseDirectory(startdir) && !SetBrowseDirectory("."))
+            Bstrcpy(destination, "/");
         FileSelectInit();
         break;
     case kMenuEventDeInit:
         fnlist_clearnames(&fnlist);
         break;
     case kMenuEventEscape:
-        if (!selectedDirectory)
+        if (!selectedDirectory && !localFileFilter)
             destination[0] = 0;
         return true;
     case kMenuEventEnter:
         return Select();
     case kMenuEventKey:
+        if (!findhigh[currentList])
+            return false;
         switch (event.at2)
         {
         case sc_Home:
@@ -3695,7 +3714,7 @@ bool CGameMenuFileSelect::Select(void)
 {
     if (!findhigh[currentList])
         return false;
-    if (selectedDirectory)
+    if (selectedDirectory || (localFileFilter && currentList == 0))
         return SelectDirectory();
 
     char name[BMAX_PATH];
@@ -3707,6 +3726,8 @@ bool CGameMenuFileSelect::Select(void)
     else
     {
         RemoveFilenameFromDestination();
+        if (Bstrlen(destination) + Bstrlen(name) + 1 >= BMAX_PATH)
+            return false;
         Bstrcat(destination, name);
     }
 
@@ -3818,6 +3839,31 @@ void CGameMenuFileSelect::FileSelectInit(void)
         pathsearchmode = previousPathSearchMode;
         if (klistaddentry(&fnlist.findfiles, "SELECT THIS FOLDER", BUILDVFS_FIND_FILE, BUILDVFS_SOURCE_CURDIR) == 0)
             fnlist.numfiles = 1;
+    }
+    else if (localFileFilter)
+    {
+        int32_t const previousPathSearchMode = pathsearchmode;
+        pathsearchmode = 1;
+        fnlist_getnames(&fnlist, destination, pattern, BUILDVFS_FIND_DRIVE, 0);
+        pathsearchmode = previousPathSearchMode;
+
+        for (auto *file = fnlist.findfiles; file; )
+        {
+            auto *next = file->next;
+            if (!localFileFilter(file->name))
+            {
+                if (file->prev)
+                    file->prev->next = next;
+                else
+                    fnlist.findfiles = next;
+                if (next)
+                    next->prev = file->prev;
+                file->next = nullptr;
+                klistfree(file);
+                --fnlist.numfiles;
+            }
+            file = next;
+        }
     }
     else
     {

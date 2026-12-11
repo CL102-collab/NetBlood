@@ -26,6 +26,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "controls.h"
 #include "netscoreboard.h"
 #include "playerlimits.h"
+#include <string>
 
 enum PACKETMODE {
     PACKETMODE_0 = 0,
@@ -118,7 +119,7 @@ extern PKT_STARTGAME gPacketStartGame;
 
 
 void netResetState(void);
-void netResetToSinglePlayer(void);
+void netResetToSinglePlayer(bool resetMenu = true);
 void netBroadcastMessage(int nPlayer, const char *pzMessage);
 bool netTeamChatAvailable();
 bool netSendChat(const char* text, bool teamOnly);
@@ -185,6 +186,25 @@ bool netStartPacketRecording(const char *path);
 void netStopPacketRecording();
 bool netStartPacketPlayback(const char *path);
 bool netDemoReplayPacket(const uint8_t *data, size_t size);
+
+struct NetDemoPlayback
+{
+    bool active = false;
+    bool paused = false;
+    bool seeking = false;
+    uint64_t position = 0;
+    uint64_t duration = 0;
+    uint32_t tickRate = 30;
+    double speed = 1.;
+    std::string error;
+};
+bool netCanPlayPacketDemos();
+bool netOpenPacketDemo(const char *path, std::string &error);
+void netClosePacketDemo();
+NetDemoPlayback const &netGetPacketDemoPlayback();
+void netSetPacketDemoPaused(bool paused);
+void netSetPacketDemoSpeed(double speed);
+void netSeekPacketDemo(uint64_t position);
 
 void netSendEvent(const uint8_t* data, size_t size, int target = -1);
 bool netInServerTick();

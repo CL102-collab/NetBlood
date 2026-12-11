@@ -34,8 +34,11 @@ bool netDemoIsRecording();
 // A false NextPacket result can mean "not due yet", clean EOF, or failure;
 // IsPlaying and LastError distinguish these cases. Packets use the ordinary
 // client message/snapshot apply path; playback must not simulate the world.
-bool netDemoStartPlayback(const char *path, NetDemoInfo &info, std::string &error);
+// The optional duration check requires a complete recording. Tick-based
+// playback uses elapsed ticks across map generations rather than server ticks.
+bool netDemoStartPlayback(const char *path, NetDemoInfo &info, std::string &error, uint64_t *durationTicks = nullptr);
 bool netDemoNextPacket(uint64_t elapsedMs, std::vector<uint8_t> &packet, uint32_t &serverTick);
+bool netDemoNextPacketAtTick(uint64_t target, std::vector<uint8_t> &packet, uint64_t &elapsedTicks);
 void netDemoStopPlayback();
 bool netDemoIsPlaying();
 const std::string &netDemoLastError();

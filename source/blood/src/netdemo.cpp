@@ -29,6 +29,8 @@ struct DemoState
     std::vector<uint8_t> pending;
     uint32_t pendingTick = 0;
     uint64_t pendingElapsedTicks = 0;
+    uint64_t duration = 0;
+    bool haveDuration = false;
 };
 
 DemoState gRecorder, gPlayback;
@@ -122,6 +124,8 @@ bool ReadPending()
         return Fail(gPlayback, "Invalid packet demo record type or length");
     if (gPlayback.first ? elapsed != 0 : elapsed < gPlayback.elapsedTicks)
         return Fail(gPlayback, "Invalid packet demo timeline");
+    if (gPlayback.haveDuration && (elapsed > gPlayback.duration || (marker == kEnd && elapsed != gPlayback.duration)))
+        return Fail(gPlayback, "Packet demo duration disagrees with timeline");
     if (!gPlayback.first)
     {
         uint32_t const delta = marker == kRebase ? 0 : tick - gPlayback.lastTick;
@@ -149,6 +153,27 @@ bool ReadPending()
     gPlayback.lastTick = tick;
     gPlayback.first = false;
     return true;
+}
+
+bool ReadDuration()
+{
+    fpos_t firstRecord;
+    FILE *const file = gPlayback.file;
+    uint8_t end[kRecordHeaderBytes];
+    if (std::fgetpos(file, &firstRecord) || std::fseek(file, -long(sizeof(end)), SEEK_END)
+        || std::fread(end, 1, sizeof(end), file) != sizeof(end) || std::fsetpos(file, &firstRecord)
+        || Get32(end) != kEnd || Get32(end + 4) != 0 || ~Checksum(end, 20) != Get32(end + 20))
+        return Fail(gPlayback, "Packet demo is missing a valid end record");
+
+    gPlayback.duration = Get64(end + 8);
+    gPlayback.haveDuration = true;
+    return true;
+}
+
+void TakePending(std::vector<uint8_t> &packet)
+{
+    packet = std::move(gPlayback.pending);
+    gPlayback.pending.clear();
 }
 } // namespace
 
@@ -224,7 +249,7 @@ void netDemoStopRecording()
 
 bool netDemoIsRecording() { return gRecorder.file != nullptr; }
 
-bool netDemoStartPlayback(const char *path, NetDemoInfo &info, std::string &error)
+bool netDemoStartPlayback(const char *path, NetDemoInfo &info, std::string &error, uint64_t *durationTicks)
 {
     error.clear();
     if (gRecorder.file || gPlayback.file)
@@ -274,9 +299,10 @@ bool netDemoStartPlayback(const char *path, NetDemoInfo &info, std::string &erro
                 else
                 {
                     gPlayback.tickRate = parsed.tickRate;
-                    if (ReadPending())
+                    if ((!durationTicks || ReadDuration()) && ReadPending())
                     {
                         info = parsed;
+                        if (durationTicks) *durationTicks = gPlayback.duration;
                         return true;
                     }
                 }
@@ -298,9 +324,18 @@ bool netDemoNextPacket(uint64_t elapsedMs, std::vector<uint8_t> &packet, uint32_
     uint64_t const dueMs = wholeSeconds > (std::numeric_limits<uint64_t>::max() - remainder) / 1000
         ? std::numeric_limits<uint64_t>::max() : wholeSeconds * 1000 + remainder;
     if (elapsedMs < dueMs) return false;
-    packet = std::move(gPlayback.pending);
-    gPlayback.pending.clear();
+    TakePending(packet);
     serverTick = gPlayback.pendingTick;
+    return true;
+}
+
+bool netDemoNextPacketAtTick(uint64_t target, std::vector<uint8_t> &packet, uint64_t &elapsedTicks)
+{
+    if (!gPlayback.file || (gPlayback.pending.empty() && !ReadPending()) || target < gPlayback.pendingElapsedTicks)
+        return false;
+
+    elapsedTicks = gPlayback.pendingElapsedTicks;
+    TakePending(packet);
     return true;
 }
 

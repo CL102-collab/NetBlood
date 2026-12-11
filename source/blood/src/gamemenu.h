@@ -453,6 +453,7 @@ private:
     char *selectedDirectory = nullptr;
     char browseDirectory[BMAX_PATH];
     void (*onFileSelectedEventHandler)();
+    bool (*localFileFilter)(const char *);
     char doPop;
     BUILDVFS_FIND_REC *findhigh[2];
     int32_t nTopDelta[2];
@@ -466,8 +467,8 @@ private:
     void RemoveFilenameFromDestination(void);
     void SetDestinationToParentDir(void);
 public:
-    // A null pattern selects a directory instead of a file.
-    CGameMenuFileSelect(const char *_pzText, int _nFont, int _x, int _y, int _nWidth, const char *_startdir, const char *_pattern, char *_destination, void(*)() = nullptr, const char doPop = 1);
+    // A null pattern selects a directory. A filter browses files on the local filesystem.
+    CGameMenuFileSelect(const char *_pzText, int _nFont, int _x, int _y, int _nWidth, const char *_startdir, const char *_pattern, char *_destination, void(*)() = nullptr, const char doPop = 1, bool (*fileFilter)(const char *) = nullptr);
     virtual void Draw(void);
     virtual bool Event(CGameMenuEvent&);
     virtual bool MouseEvent(CGameMenuEvent &);

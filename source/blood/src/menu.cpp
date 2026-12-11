@@ -27,6 +27,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "music.h"
 #include "blood.h"
 #include "demo.h"
+#include "demoplayer.h"
 #include "config.h"
 #include "gamemenu.h"
 #include "globals.h"
@@ -232,12 +233,13 @@ CGameMenuItemQAV itemHelp5QAV("", 3, 160, 100, "HELP5", false, true);
 CGameMenuItemTitle itemMainTitle(gGameTitle, 1, 160, 20, 2038);
 CGameMenuItemChain itemMain1("NEW GAME", 1, 0, 45, 320, 1, &menuEpisode, -1, NULL, 0);
 //CGameMenuItemChain itemMain2("PLAY ONLINE", 1, 0, 65, 320, 1, &menuPlayOnline, -1, NULL, 0);
-CGameMenuItemChain itemMain2("MULTIPLAYER", 1, 0, 65, 320, 1, &menuNetwork, -1, NULL, 0);
-CGameMenuItemChain itemMain3("OPTIONS", 1, 0, 85, 320, 1, &menuOptions, -1, NULL, 0);
-CGameMenuItemChain itemMain4("LOAD GAME", 1, 0, 105, 320, 1, &menuLoadGame, -1, NULL, 0);
-CGameMenuItemChain itemMain5("HELP", 1, 0, 125, 320, 1, &menuOrder, -1, NULL, 0);
-CGameMenuItemChain itemMain6("CREDITS", 1, 0, 145, 320, 1, &menuCredits, -1, NULL, 0);
-CGameMenuItemChain itemMain7("QUIT", 1, 0, 165, 320, 1, &menuQuit, -1, NULL, 0);
+CGameMenuItemChain itemMain2("MULTIPLAYER", 1, 0, 62, 320, 1, &menuNetwork, -1, NULL, 0);
+CGameMenuItemChain itemMainPlayDemo("PLAY DEMO", 1, 0, 79, 320, 1, BloodDemoPlayer::menu(), -1, nullptr, 0);
+CGameMenuItemChain itemMain3("OPTIONS", 1, 0, 96, 320, 1, &menuOptions, -1, NULL, 0);
+CGameMenuItemChain itemMain4("LOAD GAME", 1, 0, 113, 320, 1, &menuLoadGame, -1, NULL, 0);
+CGameMenuItemChain itemMain5("HELP", 1, 0, 130, 320, 1, &menuOrder, -1, NULL, 0);
+CGameMenuItemChain itemMain6("CREDITS", 1, 0, 147, 320, 1, &menuCredits, -1, NULL, 0);
+CGameMenuItemChain itemMain7("QUIT", 1, 0, 164, 320, 1, &menuQuit, -1, NULL, 0);
 
 CGameMenuItemTitle itemMainSaveTitle(gGameTitle, 1, 160, 20, 2038);
 CGameMenuItemChain itemMainSave1("NEW GAME", 1, 0, 45, 320, 1, &menuEpisode, -1, NULL, 0);
@@ -1144,6 +1146,7 @@ void SetupMainMenu(void)
         itemMain1.at28 = -1;
     }
     menuMain.Add(&itemMain2, false);
+    menuMain.Add(&itemMainPlayDemo, false);
     menuMain.Add(&itemMain3, false);
     menuMain.Add(&itemMain4, false);
     menuMain.Add(&itemMain5, false);
@@ -1801,6 +1804,7 @@ void SetupMenus(void)
     SetupSoundsMenu();
     SetupDifficultyMenu();
     SetupEpisodeMenu();
+    BloodDemoPlayer::setup();
     SetupMainMenu();
     SetupMainMenuWithSave();
     SetupNetStartMenu();
@@ -1823,6 +1827,7 @@ void UpdateNetworkMenus(void)
     itemMain1.at24 = itemMainSave1.at24 = server ? &menuNetStart : &menuEpisode;
     itemMain1.at28 = itemMainSave1.at28 = server ? 2 : -1;
     itemMain1.bEnable = itemMainSave1.bEnable = !client;
+    itemMainPlayDemo.bEnable = !netIsLive();
     itemMain4.bEnable = itemMainSave3.bEnable = itemMainSave4.bEnable = !netIsLive();
     itemNetworkHost.bEnable = itemNetworkHostHost.bEnable = !client;
     CGameMenuItem *const serverSettings[] = { &itemNetStart1, &itemNetStart2, &itemNetStart3, &itemNetStart4,
@@ -1843,7 +1848,7 @@ void UpdateNetworkMenus(void)
 
 bool CanOpenGameMenu(CGameMenu const *pMenu)
 {
-    if (netIsLive() && (pMenu == &menuSaveGame || pMenu == &menuLoadGame))
+    if (netIsLive() && (pMenu == &menuSaveGame || pMenu == &menuLoadGame || pMenu == BloodDemoPlayer::menu()))
         return false;
     if (netIsClient() && (pMenu == &menuEpisode || pMenu == &menuDifficulty || pMenu == &menuDifficultyCustom
         || pMenu == &menuUserMap || pMenu == &menuNetStart || pMenu == &menuMultiUserMaps

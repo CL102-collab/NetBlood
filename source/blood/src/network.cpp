@@ -108,6 +108,7 @@ PKT_STARTGAME gPacketStartGame;
 #include "timer.h"
 
 #include <algorithm>
+#include <cmath>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -244,6 +245,24 @@ uint64_t                     clientAddonBytes = 0, clientAddonTotal = 0;
 NetDemoInfo                  replayInfo;
 bool                         replayFirstWelcome  = false;
 bool                         playbackEndReported = false;
+struct PacketDemoControl
+{
+    NetDemoPlayback state;
+    std::string path;
+    double progress = 0.;
+    double lastClock = 0.;
+    uint64_t seekTarget = 0;
+    bool rewind = false;
+    bool finished = false;
+    bool loadingMap = false;
+};
+PacketDemoControl packetDemo;
+void failPacketDemo(std::string error)
+{
+    netClosePacketDemo();
+    LOG_F(ERROR, "NET demo playback failed: %s", error.c_str());
+    packetDemo.state.error = std::move(error);
+}
 int                          recordSlot          = -1;
 bool                         recordNeedsWelcome = false, recordResetClock = false;
 uint64_t                     sentMessages = 0, receivedMessages = 0, malformedMessages = 0, duplicateMessages = 0;
@@ -790,10 +809,18 @@ bool recordScoreboardBaseline()
     // Sequence zero provides the current board when recording starts mid-map.
     return netDemoRecordPacket(serverTick, netwire::encode(header, writer.data));
 }
+uint32_t presentationClock()
+{
+    auto const &demo = packetDemo.state;
+    if (!demo.active)
+        return timerGetTicks();
+    return uint32_t(demo.position / demo.tickRate) * 1000u
+        + uint32_t(demo.position % demo.tickRate) * 1000u / demo.tickRate;
+}
 netintermission::State currentIntermission()
 {
     auto state = intermission;
-    uint32_t const elapsed = timerGetTicks() - intermissionReceived;
+    uint32_t const elapsed = presentationClock() - intermissionReceived;
     state.remainingMs = elapsed >= state.remainingMs ? 0 : state.remainingMs - elapsed;
     return state;
 }
@@ -1208,7 +1235,7 @@ void showVoteStatus(const netwire::VoteStatusPayload& status)
     bool const changed = status.id != clientVote.id || status.state != clientVote.state
         || status.yes != clientVote.yes || status.no != clientVote.no;
     clientVote = status;
-    clientVoteReceived = timerGetTicks();
+    clientVoteReceived = presentationClock();
     if (changed || !status.notice.empty()) logVoteStatus(status);
     if (status.rejected) LOG_F(INFO, "NET vote rejected: %s", status.notice.c_str());
     if (!status.notice.empty()) viewSetMessage(status.notice.c_str(), 10);
@@ -1398,7 +1425,7 @@ bool recordVoteBaseline()
     status.notice.clear(); status.rejected = 0;
     if (!netIsServer())
     {
-        uint32_t const elapsed = timerGetTicks() - clientVoteReceived;
+        uint32_t const elapsed = presentationClock() - clientVoteReceived;
         status.remainingMs -= std::min(elapsed, status.remainingMs);
         status.cooldownMs -= std::min(elapsed, status.cooldownMs);
     }
@@ -1483,6 +1510,11 @@ bool prepareClientLevel(const GAMEOPTIONS &options)
 void failMapDownload(const std::string &reason)
 {
     LOG_F(ERROR, "NET map download failed: %s", reason.c_str());
+    if (packetDemo.state.active)
+    {
+        failPacketDemo(reason);
+        return;
+    }
     netDisconnect();
     gStartNewGame = false;
     mapDownloadError = reason;
@@ -2202,7 +2234,7 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
         clientVoteOptions = {};
         scoreboard = {};
         intermission = {};
-        clientVoteReceived = timerGetTicks();
+        clientVoteReceived = presentationClock();
         std::fill(std::begin(clientReceived), std::end(clientReceived), 0);
         clientReceived[h.type] = h.sequence;
         myconnectindex         = slot;
@@ -2429,7 +2461,7 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
         if (!netintermission::readState(r, state)) { malformedMessages++; return false; }
         bool const starting = state.active && !intermission.active;
         intermission = std::move(state);
-        intermissionReceived = timerGetTicks();
+        intermissionReceived = presentationClock();
         if (starting)
         {
             commandHistory.clear();
@@ -3242,7 +3274,7 @@ bool netIntermissionActive()
 bool netIntermissionFinished()
 { return netIsServer() && intermission.active && timerGetTicks() - intermissionReceived >= netintermission::DurationMs; }
 int netIntermissionSecondsRemaining()
-{ return netintermission::secondsRemaining(intermission, timerGetTicks() - intermissionReceived); }
+{ return netintermission::secondsRemaining(intermission, presentationClock() - intermissionReceived); }
 void netBeginIntermission()
 {
     if (!netIsServer() || intermission.active) return;
@@ -3261,7 +3293,7 @@ void netBeginIntermission()
           gGameOptions.zLevelName, serverTick);
 }
 
-void netResetToSinglePlayer(void)
+void netResetToSinglePlayer(bool resetMenu)
 {
     serverPassword.clear();
     myconnectindex = connecthead = 0;
@@ -3272,7 +3304,8 @@ void netResetToSinglePlayer(void)
     gMe = gView = &gPlayer[0];
     gViewIndex  = 0;
     UpdateNetworkMenus();
-    gGameMenuMgr.Deactivate();
+    if (resetMenu)
+        gGameMenuMgr.Deactivate();
 }
 void netInitialize(bool bConsole)
 {
@@ -3404,6 +3437,7 @@ void netDeinitialize(void)
     netStopPacketRecording();
     netDemoStopPlayback();
     demoPlayback = false;
+    packetDemo = {};
     serverInTick = false;
     nextJoinOrder = 0;
     scoreboard = {};
@@ -3488,16 +3522,20 @@ void netDeinitialize(void)
     netEventsReset();
     netLagReset();
 }
-void netDisconnect()
+static void disconnectSession(bool resetMenu)
 {
     netStopPacketRecording();
     netDemoStopPlayback();
     demoPlayback = false;
     netDeinitialize();
-    netResetToSinglePlayer();
+    netResetToSinglePlayer(resetMenu);
     gGameStarted = false;
     ready2send   = false;
     discordPresencePump();
+}
+void netDisconnect()
+{
+    disconnectSession(true);
 }
 void netUpdate(void)
 {
@@ -3637,6 +3675,102 @@ void faketimerhandler(void)
 { netUpdate(); }
 void netGetPackets(void)
 { netUpdate(); }
+static bool beginPacketPlayback(const char *path, std::string &error, uint64_t *duration = nullptr);
+
+static void pumpPacketDemo()
+{
+    if (gStartNewGame)
+        return;
+    if (packetDemo.rewind)
+    {
+        // A map and its presentation state depend on preceding packets.
+        // Reinstall the original bootstrap, then replay to the target in order.
+        PacketDemoControl previous = std::move(packetDemo);
+        disconnectSession(false);
+        packetDemo.state.active = true;
+        std::string error;
+        uint64_t duration = 0;
+        if (!beginPacketPlayback(previous.path.c_str(), error, &duration))
+        {
+            failPacketDemo(std::move(error));
+            return;
+        }
+        packetDemo.state.seeking = true;
+        packetDemo.state.duration = duration;
+        packetDemo.state.tickRate = replayInfo.tickRate;
+        packetDemo.state.paused = previous.state.paused;
+        packetDemo.state.speed = previous.state.speed;
+        packetDemo.seekTarget = std::min(previous.seekTarget, duration);
+        packetDemo.path = std::move(previous.path);
+    }
+
+    auto &state = packetDemo.state;
+    if (packetDemo.finished && !state.seeking)
+        return;
+
+    double const now = timerGetFractionalTicks();
+    if (packetDemo.loadingMap)
+    {
+        // Disk I/O and precaching are outside the recorded clock.
+        packetDemo.progress = double(state.position);
+        packetDemo.loadingMap = false;
+    }
+    else if (!state.paused && !state.seeking)
+        packetDemo.progress += std::max(0., now - packetDemo.lastClock) * state.speed * state.tickRate / 1000.;
+    packetDemo.lastClock = now;
+    uint64_t const position = packetDemo.progress >= double(state.duration) ? state.duration : uint64_t(packetDemo.progress);
+    uint64_t const target = state.seeking ? packetDemo.seekTarget : position;
+
+    Bytes packet;
+    uint64_t elapsed;
+    for (unsigned budget = 128; budget; --budget)
+    {
+        if (!netDemoNextPacketAtTick(target, packet, elapsed))
+        {
+            if (!netDemoIsPlaying() && !packetDemo.finished)
+            {
+                if (!netDemoLastError().empty())
+                {
+                    failPacketDemo(netDemoLastError());
+                    return;
+                }
+                if (!clientSnapshotReady)
+                {
+                    failPacketDemo("Packet demo does not contain a playable snapshot for this map");
+                    return;
+                }
+                packetDemo.finished = state.paused = true;
+                LOG_F(INFO, "NET demo playback completed");
+            }
+            state.position = target;
+            if (state.seeking)
+            {
+                packetDemo.progress = double(target);
+                packetDemo.lastClock = timerGetFractionalTicks();
+                state.seeking = false;
+            }
+            return;
+        }
+
+        state.position = elapsed;
+        if (!netDemoReplayPacket(packet.data(), packet.size()) || replayFirstWelcome)
+        {
+            // A map lookup failure can already have reset the viewer session.
+            if (state.active)
+                failPacketDemo(replayFirstWelcome ? "Packet demo does not begin with a valid Welcome message"
+                                                  : "Packet demo contains an invalid protocol packet");
+            return;
+        }
+        if (gStartNewGame)
+        {
+            packetDemo.loadingMap = true;
+            return;
+        }
+        if (state.seeking && timerGetFractionalTicks() - now >= 8.)
+            return;
+    }
+}
+
 void netClientPump()
 {
     bool wasRecording = netDemoIsRecording();
@@ -3653,7 +3787,9 @@ void netClientPump()
         failMapDownload(mapDownloadDisconnected ? "Server disconnected during map transfer" : "Map transfer timed out");
         return;
     }
-    if (demoPlayback)
+    if (packetDemo.state.active)
+        pumpPacketDemo();
+    else if (demoPlayback)
     {
         Bytes    packet;
         uint32_t tick;
@@ -3953,7 +4089,10 @@ void netOnLevelStarted()
         if (clientMapCRC != gGameOptions.uMapCRC)
         {
             LOG_F(ERROR, "NET local map CRC mismatch expected=%08x actual=%08x", clientMapCRC, gGameOptions.uMapCRC);
-            netDisconnect();
+            if (packetDemo.state.active)
+                failPacketDemo("The local map does not match the packet demo");
+            else
+                netDisconnect();
             return;
         }
         clientLoaded = true;
@@ -4377,7 +4516,7 @@ netwire::VoteStatusPayload displayedVote()
 {
     if (netIsServer()) return voteStatus(myconnectindex);
     auto status = clientVote;
-    uint32_t const elapsed = timerGetTicks() - clientVoteReceived;
+    uint32_t const elapsed = presentationClock() - clientVoteReceived;
     status.remainingMs -= std::min(elapsed, status.remainingMs);
     status.cooldownMs -= std::min(elapsed, status.cooldownMs);
     return status;
@@ -4485,6 +4624,10 @@ int netDrawMapVote(int y)
 }
 void netPrintStatus()
 {
+    auto const& demo = packetDemo.state;
+    if (demo.active)
+        LOG_F(INFO, "NET demo position=%" PRIu64 " duration=%" PRIu64 " paused=%d seeking=%d speed=%g",
+              demo.position, demo.duration, int(demo.paused), int(demo.seeking), demo.speed);
     auto const& scene = netIsServer() ? serverCinematic : clientCinematic;
     LOG_F(INFO, "NET cinematic status id=%u state=%s kind=%s participants=%u done=%u remaining=%d local=%s",
           scene.id, scene.active ? "active" : "end", cinematicKind(scene.descriptor.kind), unsigned(scene.participants),
@@ -4609,27 +4752,19 @@ void netStopPacketRecording()
     if (wasRecording && !netDemoLastError().empty())
         LOG_F(ERROR, "NET demo recording failed: %s", netDemoLastError().c_str());
 }
-bool netStartPacketPlayback(const char *path)
+static bool beginPacketPlayback(const char *path, std::string &error, uint64_t *duration)
 {
-    if (gDemo.at1)
-        gDemo.StopPlayback();
-    if (gDemo.at0)
-        gDemo.Close();
-    netDisconnect();
     NetDemoInfo info;
-    std::string error;
-    if (!netDemoStartPlayback(path, info, error))
-    {
-        LOG_F(ERROR, "NET demo: %s", error.c_str());
+    if (!netDemoStartPlayback(path, info, error, duration))
         return false;
-    }
     contentCRC = netContentCRC();
     if ((info.protocolVersion != netwire::Version && info.protocolVersion != netwire::PreviousDemoVersion
          && info.protocolVersion != netwire::LegacyDemoVersion)
         || info.tickRate != 30 || info.contentCrc != contentCRC)
     {
-        LOG_F(ERROR, "NET unsupported packet demo protocol/tick rate");
         netDemoStopPlayback();
+        error = duration && info.contentCrc != contentCRC ? "Packet demo requires different game content"
+                                                         : "Unsupported packet demo protocol or tick rate";
         return false;
     }
     replayInfo          = info;
@@ -4644,6 +4779,97 @@ bool netStartPacketPlayback(const char *path)
     // interrupted by this console command must unwind before changing its roster.
     return true;
 }
+
+bool netStartPacketPlayback(const char *path)
+{
+    if (gDemo.at1)
+        gDemo.StopPlayback();
+    if (gDemo.at0)
+        gDemo.Close();
+    netDisconnect();
+    std::string error;
+    if (beginPacketPlayback(path, error))
+        return true;
+    LOG_F(ERROR, "NET demo: %s", error.c_str());
+    return false;
+}
+
+bool netCanPlayPacketDemos()
+{
+    return !gDedicated;
+}
+
+bool netOpenPacketDemo(const char *path, std::string &error)
+{
+    if (!netCanPlayPacketDemos() || gNetMode != NETWORK_NONE)
+    {
+        error = "Disconnect before playing a packet demo";
+        return false;
+    }
+    if (gDemo.at1)
+        gDemo.StopPlayback();
+    if (gDemo.at0)
+        gDemo.Close();
+    if (packetDemo.state.active)
+        netClosePacketDemo();
+    else
+        disconnectSession(false);
+    gStartNewGame = false;
+
+    uint64_t duration = 0;
+    if (!beginPacketPlayback(path, error, &duration))
+        return false;
+    packetDemo.state.active = packetDemo.state.seeking = true;
+    packetDemo.state.duration = duration;
+    packetDemo.state.tickRate = replayInfo.tickRate;
+    packetDemo.path = path;
+    return true;
+}
+
+void netClosePacketDemo()
+{
+    if (packetDemo.state.active)
+    {
+        disconnectSession(false);
+        gStartNewGame = false;
+        DemoPlayerResetTitleWorld();
+    }
+    packetDemo = {};
+}
+
+NetDemoPlayback const &netGetPacketDemoPlayback()
+{
+    return packetDemo.state;
+}
+
+void netSetPacketDemoPaused(bool paused)
+{
+    auto &state = packetDemo.state;
+    if (!state.active || state.paused == paused)
+        return;
+    if (!paused && packetDemo.finished)
+        netSeekPacketDemo(0);
+    packetDemo.progress = double(state.position);
+    packetDemo.lastClock = timerGetFractionalTicks();
+    state.paused = paused;
+}
+
+void netSetPacketDemoSpeed(double speed)
+{
+    if (packetDemo.state.active && std::isfinite(speed))
+        packetDemo.state.speed = clamp(speed, 0.125, 8.0);
+}
+
+void netSeekPacketDemo(uint64_t position)
+{
+    auto &state = packetDemo.state;
+    if (!state.active)
+        return;
+    state.seeking = true;
+    packetDemo.seekTarget = std::min(position, state.duration);
+    packetDemo.rewind = packetDemo.seekTarget < state.position || (packetDemo.finished && packetDemo.seekTarget == 0);
+}
+
 bool netDemoReplayPacket(const uint8_t *data, size_t size)
 {
     netwire::Header h;

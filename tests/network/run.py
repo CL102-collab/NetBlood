@@ -57,7 +57,7 @@ def snapshot_hashes(text, server=False):
 
 class Game:
     def __init__(self, name, args, root, library, port=None, dedicated=False, playback=None, renderer=None, listen=False,
-                 initial_files=None, launch_map=None, launch_arguments=None):
+                 initial_files=None, launch_map=None, launch_arguments=None, legacy_demos=False):
         self.name = name
         self.path = root / name
         self.path.mkdir()
@@ -93,9 +93,11 @@ class Game:
                            LD_PRELOAD=str(library) + (":"+environment["LD_PRELOAD"] if environment.get("LD_PRELOAD") else ""))
         if name == "client-1":
             environment["NBLOOD_NET_VERIFY_SNAPSHOTS"] = "1"
-        command = [str(args.binary), "-usecwd", "-nosetup", "-noautoload", "-quick", "-nodemo",
-                   "-cfg", "network.cfg", f"-j={args.assets}", f"-j={args.engine_data}",
-                   "-stunserver", "off"]  # Fixtures must not contact public discovery services.
+        command = [str(args.binary), "-usecwd", "-nosetup", "-noautoload", "-quick"]
+        if not legacy_demos:
+            command.append("-nodemo")
+        command += ["-cfg", "network.cfg", f"-j={args.assets}", f"-j={args.engine_data}",
+                    "-stunserver", "off"]  # Fixtures must not contact public discovery services.
         if dedicated:
             for variable in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"):
                 environment.pop(variable, None)

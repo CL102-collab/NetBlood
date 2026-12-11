@@ -30,7 +30,7 @@ NetLagCompensationTime netPredictViewTime();
 
 // Rendering only: never leave interpolated geometry in authoritative arrays.
 int netPredictLocalFraction();
-void netPredictBeginRender();
+void netPredictBeginRender(bool useLatestSnapshot = false);
 void netPredictEndRender();
 void netPredictInterpolateSprite(int spriteIndex, tspritetype *renderSprite);
 struct NetPlayerView

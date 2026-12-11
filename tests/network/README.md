@@ -166,6 +166,22 @@ server-full rejection. Add `--listen` to count the graphical host toward the
 16 slots, or `--scoreboard-screenshot` to capture the roster with a 320×200
 rendering area.
 
+## Demo player menus
+
+Run the interactive demo test with a Polymost build, X11, Pillow, and Blood 1.21 assets.
+
+```sh
+python3 tests/network/demo-menu.py \
+  --binary ./nblood --assets /path/to/blood-1.21 \
+  --stock-demos /path/to/original-demos --output /tmp/netblood-demo-menu
+```
+
+The test records input and two-map packet demos, drives the file picker and
+playback controls with SDL input, and checks the final authoritative packet
+snapshot. `--stock-demos` adds direct CLI playback checks for the supplied DOS
+recordings and opens the first in the graphical player. Use `--no-packet` with
+a `NETCODE=0` build.
+
 ## Public and team chat
 
 Open the ordinary chat input (the `Send_Message` action, normally T). In teams

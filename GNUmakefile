@@ -803,6 +803,7 @@ blood_game_objs := \
 	credits.cpp \
 	db.cpp \
 	demo.cpp \
+	demoplayer.cpp \
 	discord_presence.cpp \
 	discord_rpc.cpp \
 	dude.cpp \

@@ -345,7 +345,7 @@ int netPredictLocalFraction()
     return int(std::min<uint64_t>(65536, uint64_t(timerGetTicks() - commandTime) * 30 * 65536 / 1000));
 }
 
-void netPredictBeginRender()
+void netPredictBeginRender(bool useLatestSnapshot)
 {
     if (!netPredictActive() || rendering) return;
     const uint32_t elapsed = timerGetTicks() - snapshotTime;
@@ -355,6 +355,16 @@ void netPredictBeginRender()
     if (!gViewInterpolate)
     {
         renderFrom = renderTo = nullptr;
+        presentedTick = newest.timelineTick;
+        renderedTime = {snapshotTick, 0};
+        return;
+    }
+
+    if (useLatestSnapshot)
+    {
+        // Show the selected snapshot without advancing the view on wall time.
+        renderFrom = renderTo = &newest;
+        remoteFraction = 65536;
         presentedTick = newest.timelineTick;
         renderedTime = {snapshotTick, 0};
         return;
