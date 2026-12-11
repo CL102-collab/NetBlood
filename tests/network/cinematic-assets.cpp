@@ -28,7 +28,9 @@ Resource gSysRes;
 char *pUserRFF = nullptr, *pUserSoundRFF = nullptr, *pUserTiles = nullptr;
 vec2_16_t tilesiz[MAXTILES] = {};
 picanm_t picanm[MAXTILES] = {};
+rottile_t rottile[MAXTILES] = {};
 char surfType[kMaxTiles] = {};
+void tileLoadData(int16_t, int32_t, char*) { CHECK(false && "cinematic fixtures contain no tile data"); }
 IniFile::IniFile(unsigned char*, int, char) {}
 IniFile::~IniFile() {}
 int IniFile::KeyFind(const char*, const char* key)
@@ -63,6 +65,7 @@ void custom()
 {
     contentManifest.clear();
     contentFrozen = false;
+    std::fill_n(rottile, MAXTILES, rottile_t{-1, -1});
     gGameOptions = {};
     gEpisodeCount = 1;
     std::memset(gEpisodeInfo, 0, sizeof(EPISODEINFO) * (kMaxEpisodes + 1));
