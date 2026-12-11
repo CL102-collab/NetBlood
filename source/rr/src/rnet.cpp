@@ -19,6 +19,7 @@
 #include "rnet_presence.h"
 #include "rnet_uri.h"
 #include "rnet_demo.h"
+#include "osd_netemulation.h"
 #include "../../blood/src/netprotocol.h"
 #include "../../blood/src/netsnapshot.h"
 #include <algorithm>
@@ -972,6 +973,7 @@ void registerCommands() {
         {"net_snapshotrate", "Server snapshots per second", (void*)&snapshotRate, CVAR_INT, 1, 30},
     };
     for (auto& var : vars) OSD_RegisterCvar(&var, osdcmd_cvar_set);
+    OSD_RegisterNetEmulationCommands();
     social::registerCommands(); audio::registerCommands(); rules::registerCommands(); presence::registerCommands();
 }
 bool earlyArguments(int& argc, const char* const*& argv, int& code) {

@@ -62,6 +62,9 @@ The checks include:
   unreliable, and fragmented payloads each arrive exactly once. A run discards
   the first two of every three datagrams in both directions. Configured copy
   counts outside the supported range are clamped.
+- Real loopback datagrams with a controlled ENet clock. The test checks fixed
+  lag, per-packet jitter within the configured range, 50% and 100% loss,
+  teardown with delayed packets pending, and zero settings in both directions.
 - Packet-demo byte-exact round trips, 30 Hz pacing, multiple packets at one
   tick, tick wrap, map clock resets, exclusive record/playback state, every-byte
   truncation and corruption, trailing data, and invalid metadata/packet limits.
