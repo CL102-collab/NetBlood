@@ -25,6 +25,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "sbar.h"
 #include "menus.h"
 #include "rnet.h"
+#include "rnet_rules.h"
 
 // get the string length until the next '\n'
 int32_t G_GetStringLineLength(const char *text, const char *end, const int32_t iter)
@@ -1068,7 +1069,7 @@ static FORCE_INLINE int32_t text_ypos(void)
 void G_PrintGameQuotes(int32_t snum)
 {
     const DukePlayer_t *const ps = g_player[snum].ps;
-    int32_t const ybase = (fragbarheight()<<16) + text_ypos();
+    int32_t ybase = (fragbarheight()<<16) + text_ypos();
     int32_t height = 0;
     int32_t k = ps->fta;
     int quote = ps->ftq;
@@ -1088,6 +1089,21 @@ void G_PrintGameQuotes(int32_t snum)
     if (REALITY)
         RT_DisablePolymost(0);
 
+    if (DUKE && !REALITY && GTFLAGS(GAMETYPE_COOPVIEW) && snum == screenpeek && snum != myconnectindex &&
+        !ud.pause_on && ud.camerasprite == -1 && ps->newowner == -1 &&
+        !(g_player[myconnectindex].ps->gm & MODE_MENU) && !rnet::rules::spectating(myconnectindex) &&
+        (!rnet::active() || rnet::playing(snum)))
+    {
+        char label[sizeof(g_player[snum].user_name) + sizeof("Watching ")];
+        Bsnprintf(label, sizeof(label), "Watching %s", g_player[snum].user_name);
+        int32_t const labelY = max(ybase, 10<<16);
+        auto const labelSize = gametext_(160<<16, labelY, label, 0, MF_Bluefont.pal, 0, 0, TEXT_XCENTER|TEXT_IGNOREESCAPE);
+        ybase = labelY + labelSize.y + (1<<16);
+
+        // Clear labels drawn over the border of a reduced classic viewport.
+        if (videoGetRenderMode() == REND_CLASSIC && ud.screen_size > 8)
+            pub = NUMPAGES;
+    }
 
     // primary quote
 
