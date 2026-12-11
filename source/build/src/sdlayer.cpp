@@ -2366,6 +2366,7 @@ void videoShowFrame(int32_t w)
             nativeDrawImGui(ImGui::GetDrawData());
             g_ImGuiFrameActive = false;
         }
+        videoCapturePendingScreenshot();
         if (!nativePresent())
         {
             LOG_F(ERROR, "Native %s presentation failed.", nativeRendererMode() == REND_METAL ? "Metal" : "Vulkan");
@@ -2415,6 +2416,8 @@ void videoShowFrame(int32_t w)
             g_ImGuiFrameActive = false;
         }
 #endif
+        // Keep the game render size while capturing all presentation effects.
+        videoCapturePendingScreenshot();
         if (buildgl_hasRenderTarget())
         {
 #if SDL_MAJOR_VERSION >= 2
@@ -2525,6 +2528,8 @@ void videoShowFrame(int32_t w)
         LOG_F(WARNING, "Frame was still locked at a depth of %d when videoShowFrame() was called!", lockcount);
         while (lockcount) videoEndDrawing();
     }
+
+    videoCapturePendingScreenshot();
 
 #if SDL_MAJOR_VERSION >= 2
     // Resizing or switching fullscreen modes can invalidate the window surface.

@@ -1785,6 +1785,7 @@ void videoShowFrame(int32_t w)
             fullscreen_tint_gl(palfadergb.r, palfadergb.g, palfadergb.b, palfadedelta);
         fullscreen_tint_gl_blood();
 
+        videoCapturePendingScreenshot();
         buildgl_presentRenderTarget({ xres, yres });
         SwapBuffers(hDC);
         buildgl_bindRenderTarget();
@@ -1804,6 +1805,8 @@ void videoShowFrame(int32_t w)
         LOG_F(ERROR, "Frame still locked %d times when showframe() called.", lockcount);
         while (lockcount) videoEndDrawing();
     }
+
+    videoCapturePendingScreenshot();
 
     if (!fullscreen)
     {
