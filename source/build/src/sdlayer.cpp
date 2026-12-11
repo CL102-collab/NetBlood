@@ -2417,7 +2417,11 @@ void videoShowFrame(int32_t w)
         }
 #endif
         // Keep the game render size while capturing all presentation effects.
+#ifndef EDUKE32_GLES
+        videoCapturePendingScreenshot(bpp == 8);
+#else
         videoCapturePendingScreenshot();
+#endif
         if (buildgl_hasRenderTarget())
         {
 #if SDL_MAJOR_VERSION >= 2
@@ -2529,14 +2533,14 @@ void videoShowFrame(int32_t w)
         while (lockcount) videoEndDrawing();
     }
 
-    videoCapturePendingScreenshot();
-
 #if SDL_MAJOR_VERSION >= 2
     // Resizing or switching fullscreen modes can invalidate the window surface.
     sdl_surface = SDL_GetWindowSurface(sdl_window);
 #endif
     if (!sdl_surface)
         return;
+
+    videoCapturePendingScreenshot();
 
     SDL_PixelFormat const* const format = sdl_surface->format;
     vec2_t const outputSize = { sdl_surface->w, sdl_surface->h };
@@ -2575,6 +2579,22 @@ void videoShowFrame(int32_t w)
     SDL_Flip(sdl_surface);
 #endif
     MicroProfileFlip();
+}
+
+palette_t videoGetSoftwareScreenshotColor(palette_t color)
+{
+    if (sdl_surface)
+    {
+        auto const *const format = sdl_surface->format;
+        // Match the channel precision used by the software surface blit.
+        auto const pixel = SDL_MapRGB(format, color.r, color.g, color.b);
+        rgb24_t rgb;
+        SDL_GetRGB(pixel, format, &rgb.r, &rgb.g, &rgb.b);
+        color.r = rgb.r;
+        color.g = rgb.g;
+        color.b = rgb.b;
+    }
+    return color;
 }
 
 //
