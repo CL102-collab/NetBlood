@@ -8,8 +8,8 @@ extern char screenshot_dir[BMAX_PATH];
 int videoCaptureScreen(const char* filename, char inverseit) ATTRIBUTE((nonnull(1)));
 int videoCaptureScreenTGA(const char* filename, char inverseit) ATTRIBUTE((nonnull(1)));
 
-// Interactive PNG capture. Truecolor renderers complete it just before presenting.
+// Interactive PNG capture, completed just before presenting the frame.
 void videoRequestScreenshot(const char* filename) ATTRIBUTE((nonnull(1)));
-void videoCapturePendingScreenshot();
+void videoCapturePendingScreenshot(bool readClassicViewport = false);
 
 #endif // screenshot_h__

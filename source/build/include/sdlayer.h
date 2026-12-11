@@ -7,11 +7,14 @@
 
 #include "baselayer.h"
 #include "compat.h"
+#include "palette.h"
 #include "sdl_inc.h"
 
 #define EDUKE32_SDL_LINKED_PREREQ(x, a, b, c) ((x).major > (a) || ((x).major == (a) && ((x).minor > (b) || ((x).minor == (b) && (x).patch >= (c)))))
 
 extern int32_t maxrefreshfreq;
+
+palette_t videoGetSoftwareScreenshotColor(palette_t color);
 
 #ifdef _WIN32
 HWND win_gethwnd(void);

@@ -11,6 +11,9 @@
 #if defined(RENDERTYPESDL) && defined(USE_OPENGL)
 # include "polymost.h"
 #endif
+#ifdef RENDERTYPESDL
+# include "sdlayer.h"
+#endif
 
 #include "screenshot.h"
 
@@ -65,24 +68,6 @@ static void screencapture_end(char *fn, buildvfs_FILE * filptr)
 #  define HICOLOR 0
 # endif
 
-void videoRequestScreenshot(const char* filename)
-{
-    if (HICOLOR)
-        pendingScreenshot = filename;
-    else
-        videoCaptureScreen(filename, 0);
-}
-
-void videoCapturePendingScreenshot()
-{
-    if (pendingScreenshot.empty() || !in3dmode() || offscreenrendering)
-        return;
-
-    std::string filename;
-    filename.swap(pendingScreenshot);
-    videoCaptureScreen(filename.c_str(), 0);
-}
-
 static palette_t screenshotPaletteColor(int index, bool inverse)
 {
     palette_t color = curpalettefaded[index];
@@ -103,6 +88,10 @@ static palette_t screenshotPaletteColor(int index, bool inverse)
         color.g = channel(green);
         color.b = channel(blue);
     }
+#endif
+#ifdef RENDERTYPESDL
+    if (nogl && bpp == 8 && !offscreenrendering)
+        color = videoGetSoftwareScreenshotColor(color);
 #endif
     if (inverse)
     {
@@ -143,7 +132,58 @@ static char* getScreenshotPath(const char* filename)
     return ret;
 }
 
-int videoCaptureScreen(const char *filename, char inverseit)
+#ifdef USE_OPENGL
+static void readScreenshotRGB(uint8_t *image, bool readClassicViewport)
+{
+    GLint viewport[] = { 0, 0, xdim, ydim };
+    if (readClassicViewport)
+    {
+        glGetIntegerv(GL_VIEWPORT, viewport);
+        if (viewport[2] <= 0 || viewport[3] <= 0)
+        {
+            viewport[0] = viewport[1] = 0;
+            viewport[2] = xdim;
+            viewport[3] = ydim;
+        }
+    }
+
+    GLint oldAlignment;
+    glGetIntegerv(GL_PACK_ALIGNMENT, &oldAlignment);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+#ifndef EDUKE32_GLES
+    GLint oldRowLength;
+    glGetIntegerv(GL_PACK_ROW_LENGTH, &oldRowLength);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+#endif
+
+    int const width = viewport[2], height = viewport[3];
+    bool const scaled = width != xdim || height != ydim;
+    auto *const pixels = scaled ? (uint8_t *) Xmalloc(size_t(width) * height * 3) : image;
+    glReadPixels(viewport[0], viewport[1], width, height, GL_RGB, GL_UNSIGNED_BYTE, pixels);
+    glPixelStorei(GL_PACK_ALIGNMENT, oldAlignment);
+#ifndef EDUKE32_GLES
+    glPixelStorei(GL_PACK_ROW_LENGTH, oldRowLength);
+#endif
+
+    if (scaled)
+    {
+        // Classic presents directly to the drawable. Keep the saved image at
+        // the render size, sampling inside the displayed game viewport.
+        for (int y = 0; y < ydim; ++y)
+        {
+            int const srcY = (2 * y + 1) * height / (2 * ydim);
+            for (int x = 0; x < xdim; ++x)
+            {
+                int const srcX = (2 * x + 1) * width / (2 * xdim);
+                Bmemcpy(image + (y * xdim + x) * 3, pixels + (srcY * width + srcX) * 3, 3);
+            }
+        }
+        Xfree(pixels);
+    }
+}
+#endif
+
+static int captureScreenshot(const char *filename, char inverseit, bool readClassicViewport)
 {
     char* fn = getScreenshotPath(filename);
     buildvfs_FILE fp = capturecounter.opennextfile_withext(fn, "png");
@@ -154,14 +194,15 @@ int videoCaptureScreen(const char *filename, char inverseit)
         return -1;
     }
 
-    uint8_t * const imgBuf = (uint8_t *) Xmalloc(xdim * ydim * (HICOLOR ? 3 : 1));
+    bool const trueColor = HICOLOR || readClassicViewport;
+    uint8_t * const imgBuf = (uint8_t *) Xmalloc(size_t(xdim) * ydim * (trueColor ? 3 : 1));
 
     videoBeginDrawing(); //{{{
 
 #ifdef USE_OPENGL
-    if (HICOLOR)
+    if (trueColor)
     {
-        glReadPixels(0, 0, xdim, ydim, GL_RGB, GL_UNSIGNED_BYTE, imgBuf);
+        readScreenshotRGB(imgBuf, readClassicViewport);
         int const bytesPerLine = xdim * 3;
 
         if (inverseit)
@@ -204,11 +245,34 @@ int videoCaptureScreen(const char *filename, char inverseit)
     videoEndDrawing(); //}}}
 
     png_set_text("Software", osd->version.buf);
-    png_write(fp, xdim, ydim, HICOLOR ? PNG_TRUECOLOR : PNG_INDEXED, imgBuf);
+    png_write(fp, xdim, ydim, trueColor ? PNG_TRUECOLOR : PNG_INDEXED, imgBuf);
     Xfree(imgBuf);
     screencapture_end(fn, &fp);
 
     return 0;
+}
+
+int videoCaptureScreen(const char *filename, char inverseit)
+{
+    return captureScreenshot(filename, inverseit, false);
+}
+
+void videoRequestScreenshot(const char* filename)
+{
+    if (in3dmode() && !offscreenrendering)
+        pendingScreenshot = filename;
+    else
+        videoCaptureScreen(filename, 0);
+}
+
+void videoCapturePendingScreenshot(bool readClassicViewport)
+{
+    if (pendingScreenshot.empty() || !in3dmode() || offscreenrendering)
+        return;
+
+    std::string filename;
+    filename.swap(pendingScreenshot);
+    captureScreenshot(filename.c_str(), 0, readClassicViewport);
 }
 
 int videoCaptureScreenTGA(const char *filename, char inverseit)
@@ -269,7 +333,7 @@ int videoCaptureScreenTGA(const char *filename, char inverseit)
         int const size = xdim * ydim * 3;
         uint8_t *inversebuf = (uint8_t *) Xmalloc(size);
 
-        glReadPixels(0, 0, xdim, ydim, GL_RGB, GL_UNSIGNED_BYTE, inversebuf);
+        readScreenshotRGB(inversebuf, false);
 
         for (i = 0; i < size; i += 3)
             swapchar(&inversebuf[i], &inversebuf[i + 2]);
