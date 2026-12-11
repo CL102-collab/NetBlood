@@ -100,6 +100,7 @@ int32_t gbAdultContent;
 char gzAdultPassword[9];
 int32_t gStereo;
 int32_t gShowPlayerNames;
+int32_t gShowKillMessages;
 int32_t gShowWeapon;
 int32_t gMouseSensitivity;
 int32_t gMouseAiming;
@@ -405,6 +406,7 @@ void CONFIG_SetDefaults(void)
     gzAdultPassword[0] = '\0';
     gStereo = 1;
     gShowPlayerNames = 1;
+    gShowKillMessages = 1;
     gShowWeapon = 0;
 
     gMouseAimingFlipped = 0;

@@ -2202,6 +2202,21 @@ void playerFrag(PLAYER *pKiller, PLAYER *pVictim)
     dassert(nKiller >= 0 && nKiller < kMaxPlayers);
     int nVictim = playerSlotFromSpriteType(pVictim->pSprite->type);
     dassert(nVictim >= 0 && nVictim < kMaxPlayers);
+    if (gGameOptions.nGameType != kGameTypeSinglePlayer)
+    {
+        if (nKiller == nVictim)
+        {
+            if (pVictim->handTime <= 0)
+                netKillMessageForPlayer(nVictim, KillMessageKind::Death, "You have killed yourself");
+        }
+        else
+        {
+            Bsnprintf(buffer, sizeof(buffer), "You killed %s", gProfile[nVictim].name);
+            netKillMessageForPlayer(nKiller, KillMessageKind::Kill, buffer);
+            Bsnprintf(buffer, sizeof(buffer), "You have been killed by %s", gProfile[nKiller].name);
+            netKillMessageForPlayer(nVictim, KillMessageKind::Death, buffer);
+        }
+    }
     if (nKiller == nVictim)
     {
         pVictim->fraggerId = -1;

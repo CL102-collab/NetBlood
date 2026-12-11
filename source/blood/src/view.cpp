@@ -23,6 +23,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
+#include <string>
 #include <vector>
 
 #include "compat.h"
@@ -4058,6 +4059,53 @@ void viewSetMessage(const char *pMessage, const int pal, const MESSAGE_PRIORITY 
     gGameMessageMgr.Add(pMessage, 15, pal, priority);
 }
 
+namespace
+{
+struct KillHudMessage
+{
+    std::string text;
+    uint32_t started = 0;
+};
+
+KillHudMessage killMessage, deathMessage;
+}
+
+void viewSetKillMessage(KillMessageKind kind, const char* text)
+{
+    if (gDedicated || !gShowKillMessages)
+        return;
+    auto& message = kind == KillMessageKind::Death ? deathMessage : killMessage;
+    message.text = text;
+    message.started = timerGetTicks();
+}
+
+void viewClearKillMessages()
+{
+    killMessage.text.clear();
+    deathMessage.text.clear();
+}
+
+static void viewDrawKillMessages()
+{
+    if (!gShowKillMessages || gGameMenuMgr.m_bActive)
+        return;
+
+    uint32_t const now = timerGetTicks();
+    constexpr uint32_t duration = 3000;
+    constexpr int font = 3;
+    int const halfHeight = gFont[font].ySize / 2;
+    if (!killMessage.text.empty() && now - killMessage.started < duration)
+    {
+        viewDrawText(font, killMessage.text.c_str(), 160, 50 - halfHeight, -128, 0, 1, true);
+        viewUpdatePages();
+    }
+    if (!deathMessage.text.empty() && now - deathMessage.started < duration)
+    {
+        viewDrawText(font, deathMessage.text.c_str(), 160, 150 - halfHeight, -128, 7, 1, true);
+        viewUpdatePages();
+    }
+}
+
 void viewDisplayMessage(void)
 {
     gGameMessageMgr.Display();
@@ -5029,6 +5077,8 @@ RORHACK:
     #endif
         viewDrawMapTitle();
         viewDrawAimedPlayerName();
+        if (!intermission)
+            viewDrawKillMessages();
         viewPrintFPS();
         if (gPaused)
         {

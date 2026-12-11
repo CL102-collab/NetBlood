@@ -19,6 +19,7 @@ void registerCommands();
 std::string normalizeName(int player, const std::string& requested);
 void profile();
 void sendChat(const char* text, bool team = false);
+void playerFragged(int victim, int killer);
 void chatInput();
 void input(); // F1/F2 ballots, before the legacy local-key handlers.
 void scoreboardInput(); // After sampling the local player's controls.

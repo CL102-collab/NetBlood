@@ -183,7 +183,11 @@ char playerSeqPlaying(PLAYER* player, int sequence)
 }
 bool netInServerTick() { return serverTick; }
 uint32_t netSnapshotSpriteGeneration(int) { return 0; }
-void netBroadcastEvent(const uint8_t* bytes, size_t size) { sent.emplace_back(bytes, bytes + size); }
+void netSendEvent(const uint8_t* bytes, size_t size, int target)
+{
+    CHECK(target == -1);
+    sent.emplace_back(bytes, bytes + size);
+}
 bool netPredictSuppressSound(int, int, uint32_t, int) { return false; }
 
 void sndStartSample(unsigned id, int volume, int channel, bool loop)
@@ -203,6 +207,8 @@ void sndStartSample(const char*, int, int) { CHECK(false); }
 void sndStartWavID(unsigned, int, int) { CHECK(false); }
 void sndKillAllSounds() { CHECK(false); }
 void viewSetMessage(const char*, int, MESSAGE_PRIORITY) { CHECK(false); }
+void viewSetKillMessage(KillMessageKind, const char*) { CHECK(false); }
+void viewClearKillMessages() {}
 
 int main()
 {

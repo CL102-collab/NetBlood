@@ -25,6 +25,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "world_lighting.h"
 #include "rnet.h"
 #include "rnet_rules.h"
+#include "rnet_social.h"
 #include "render_bounds.h"
 
 #ifdef __ANDROID__
@@ -5582,7 +5583,9 @@ void P_FragPlayer(int playerNum)
                 g_player[playerNum].frags[playerNum]++;  // deaths
             }
 
-            if (playerNum == screenpeek)
+            if (rnet::active())
+                rnet::social::playerFragged(playerNum, pPlayer->frag_ps);
+            else if (playerNum == screenpeek)
             {
                 Bsprintf(apStrings[QUOTE_RESERVED], "Killed by %s", &g_player[pPlayer->frag_ps].user_name[0]);
                 P_DoQuote(QUOTE_RESERVED, pPlayer);
@@ -5605,13 +5608,14 @@ void P_FragPlayer(int playerNum)
             if (actor[pPlayer->i].picnum != APLAYERTOP)
             {
                 pPlayer->fraggedself++;
-                if ((unsigned)pPlayer->wackedbyactor < MAXTILES && A_CheckEnemyTile(sprite[pPlayer->wackedbyactor].picnum))
+                if ((unsigned)pPlayer->wackedbyactor < MAXSPRITES && A_CheckEnemyTile(sprite[pPlayer->wackedbyactor].picnum))
                     Bsprintf(tempbuf, apStrings[OBITQUOTEINDEX + (krand2() % g_numObituaries)], "A monster",
                              &g_player[playerNum].user_name[0]);
                 else if (actor[pPlayer->i].picnum == NUKEBUTTON)
                     Bsprintf(tempbuf, "^02%s^02 tried to leave", &g_player[playerNum].user_name[0]);
                 else
                 {
+                    if (rnet::active()) rnet::social::playerFragged(playerNum, playerNum);
                     // random suicide death string
                     Bsprintf(tempbuf, apStrings[SUICIDEQUOTEINDEX + (krand2() % g_numSelfObituaries)],
                              &g_player[playerNum].user_name[0]);

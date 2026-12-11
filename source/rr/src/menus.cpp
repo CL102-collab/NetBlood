@@ -30,7 +30,6 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "input.h"
 #include "menus.h"
 #include "cheats.h"
-#include "../../blood/src/netlag.h"
 #include "rnet.h"
 #include "rnet_rules.h"
 #include "rnet_uri.h"
@@ -804,8 +803,8 @@ static MenuRangeInt32_t MEO_SCREENSETUP_TEXTSIZE = MAKE_MENURANGE( &ud.textscale
 static MenuEntry_t ME_SCREENSETUP_TEXTSIZE = MAKE_MENUENTRY( s_Scale, &MF_Redfont, &MEF_BigOptions_Apply, &MEO_SCREENSETUP_TEXTSIZE, RangeInt32 );
 static MenuOption_t MEO_SCREENSETUP_LEVELSTATS = MAKE_MENUOPTION(&MF_Redfont, &MEOS_OffOn, &ud.levelstats);
 static MenuEntry_t ME_SCREENSETUP_LEVELSTATS = MAKE_MENUENTRY( "Level stats:", &MF_Redfont, &MEF_BigOptionsRt, &MEO_SCREENSETUP_LEVELSTATS, Option );
-static MenuOption_t MEO_SCREENSETUP_LAGOMETER = MAKE_MENUOPTION(&MF_Redfont, &MEOS_OffOn, &gNetLagometer);
-static MenuEntry_t ME_SCREENSETUP_LAGOMETER = MAKE_MENUENTRY("Lagometer:", &MF_Redfont, &MEF_BigOptionsRt, &MEO_SCREENSETUP_LAGOMETER, Option);
+static MenuOption_t MEO_SCREENSETUP_KILLMESSAGES = MAKE_MENUOPTION(&MF_Redfont, &MEOS_OffOn, &hud_killmessages);
+static MenuEntry_t ME_SCREENSETUP_KILLMESSAGES = MAKE_MENUENTRY("Show kill messages:", &MF_Redfont, &MEF_BigOptionsRt, &MEO_SCREENSETUP_KILLMESSAGES, Option);
 
 
 static MenuOption_t MEO_SCREENSETUP_SHOWPICKUPMESSAGES = MAKE_MENUOPTION(&MF_Redfont, &MEOS_OffOn, &ud.fta_on);
@@ -1384,7 +1383,7 @@ static MenuEntry_t *MEL_SCREENSETUP[] = {
     &ME_SCREENSETUP_TEXTSIZE,
 
     &ME_SCREENSETUP_SHOWPICKUPMESSAGES,
-    &ME_SCREENSETUP_LAGOMETER,
+    &ME_SCREENSETUP_KILLMESSAGES,
 };
 
 // Save and load will be filled in before every viewing of the save/load screen.

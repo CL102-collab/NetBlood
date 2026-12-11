@@ -12,6 +12,8 @@ enum class NetSoundKind : uint8_t
     KillAll3D, Sample, NamedSample, Wave, KillAll2D, Message
 };
 
+enum class KillMessageKind : uint8_t { Kill = 1, Death = 2 };
+
 void netSoundPosition(int x, int y, int z, int sound, int sector);
 void netSoundSprite(NetSoundKind kind, int spriteIndex, int sound = -1,
                     int channel = -1, int flags = 0, int pitch = 0, int volume = 0);
@@ -23,6 +25,7 @@ void netSoundForPlayer(int player, int sound, int volume, int channel, bool loop
 // does not draw locally. The targeted wrapper handles local drawing itself.
 void netMessageBroadcast(const char *text, int palette = 0, int priority = 0);
 void netMessageForPlayer(int player, const char *text, int palette = 0, int priority = 0);
+void netKillMessageForPlayer(int player, KillMessageKind kind, const char* text);
 bool netPlayEvent(const uint8_t *data, size_t size);
 void netEventsReset();
 void netEventsOnSnapshot();

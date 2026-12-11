@@ -29,13 +29,19 @@ void *Resource::Load(DICTNODE *) { effect.loopStart = resourceId == 200 ? 0 : -1
 
 static bool serverTick = false, suppress = false;
 static uint32_t generations[MAXSPRITES];
-static unsigned positional, attached, samples, kills, texts, tests;
+static unsigned positional, attached, samples, kills, texts, killMessages, clearedKillMessages, tests;
 static std::string lastText;
+static KillMessageKind lastKillMessageKind;
 static std::vector<std::vector<uint8_t>> sent;
+static std::vector<int> recipients;
 bool netInServerTick() { return serverTick; }
 uint32_t netAppliedCommandSequence(int) { return 55; }
 uint32_t netSnapshotSpriteGeneration(int n) { return generations[n]; }
-void netBroadcastEvent(const uint8_t *p, size_t n) { sent.emplace_back(p, p + n); }
+void netSendEvent(const uint8_t *p, size_t n, int target)
+{
+    sent.emplace_back(p, p + n);
+    recipients.push_back(target);
+}
 bool netPredictSuppressSound(int, int, uint32_t, int) { return suppress; }
 void sfxPlay3DSound(int, int, int, int, int) { ++positional; }
 void sfxPlay3DSound(spritetype *, int, int, int) { ++attached; }
@@ -52,6 +58,13 @@ void viewSetMessage(const char *text, int palette, MESSAGE_PRIORITY priority)
     netMessageBroadcast(text, palette, int(priority));
     ++texts; lastText = text;
 }
+void viewSetKillMessage(KillMessageKind kind, const char *text)
+{
+    ++killMessages;
+    lastKillMessageKind = kind;
+    lastText = text;
+}
+void viewClearKillMessages() { ++clearedKillMessages; }
 
 static void check(bool condition, const char *message)
 {
@@ -65,7 +78,8 @@ static void put(std::vector<uint8_t> &v, size_t at, uint32_t value)
 static bool play(const std::vector<uint8_t> &v) { return netPlayEvent(v.data(), v.size()); }
 static void reset()
 {
-    netEventsReset(); sent.clear(); positional = attached = samples = kills = texts = 0;
+    netEventsReset(); sent.clear(); recipients.clear();
+    positional = attached = samples = kills = texts = killMessages = clearedKillMessages = 0;
     suppress = false; myconnectindex = 0; serverTick = false;
     for (auto &p : gPlayer) p.nSprite = -1;
     sprite[4].index = 4; sprite[4].type = 201; sprite[4].picnum = 100;
@@ -155,5 +169,32 @@ int main()
     check(!play(invalidPalette) && !play(invalidPriority), "HUD palette and priority bounded before drawing");
     serverTick = true; viewSetMessage("Blue captured the flag", 0, MESSAGE_PRIORITY_NORMAL);
     check(sent.size() == 2, "global server HUD event is broadcast once");
+
+    reset(); serverTick = true;
+    netKillMessageForPlayer(1, KillMessageKind::Kill, "You killed Caleb");
+    netKillMessageForPlayer(2, KillMessageKind::Death, "You have been killed by Ophelia");
+    check(killMessages == 0 && recipients == std::vector<int>{1, 2}, "remote kill notices are sent only to their recipients");
+    auto kill = sent.front();
+    auto death = sent.back();
+    check(play(kill) && play(death) && killMessages == 0, "kill notices skip unrelated viewers");
+    myconnectindex = 1;
+    check(play(kill) && killMessages == 1 && lastKillMessageKind == KillMessageKind::Kill && lastText == "You killed Caleb",
+          "killer receives exact text and upper HUD placement");
+    myconnectindex = 2;
+    check(play(death) && killMessages == 2 && lastKillMessageKind == KillMessageKind::Death && lastText == "You have been killed by Ophelia",
+          "victim receives exact text and lower HUD placement");
+    auto invalidPlacement = death; put(invalidPlacement, 12, 3);
+    check(!play(invalidPlacement) && killMessages == 2, "unknown kill notice placement is rejected");
+    auto publicDeath = death; put(publicDeath, 64, uint32_t(-1));
+    check(!play(publicDeath) && killMessages == 2, "a kill notice requires a private recipient");
+    netEventsBaseline(baseline);
+    check(baseline.empty(), "transient kill notices are omitted from later join baselines");
+    check(sent.size() == 2 && texts == 0, "received kill notices never echo or enter regular HUD messages");
+    netKillMessageForPlayer(2, KillMessageKind::Death, "You have killed yourself");
+    check(killMessages == 3 && lastKillMessageKind == KillMessageKind::Death && lastText == "You have killed yourself",
+          "a listen host displays its own death notice locally");
+    netEventsReset();
+    check(clearedKillMessages == 1, "presentation reset clears visible kill notices");
+
     std::printf("PASS: authoritative presentation validation, targeting, no echo, sprite reuse, prediction suppression, loop hot-join, HUD messages (%u checks)\n", tests);
 }

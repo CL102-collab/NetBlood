@@ -80,6 +80,7 @@ extern int32_t gbAdultContent;
 extern char gzAdultPassword[9];
 extern int32_t gStereo;
 extern int32_t gShowPlayerNames;
+extern int32_t gShowKillMessages;
 extern int32_t gShowWeapon;
 extern int32_t gMouseSensitivity;
 extern int32_t gMouseAiming;

@@ -61,6 +61,7 @@ void SetCDVol(CGameMenuItemSlider *);
 void SetMonoStereo(CGameMenuItemZBool *);
 void SetCrosshair(CGameMenuItemZBool *);
 void SetCenterHoriz(CGameMenuItemZBool *);
+void SetShowKillMessages(CGameMenuItemZBool *);
 void SetShowPlayerNames(CGameMenuItemZBool *);
 void SetShowWeapons(CGameMenuItemZCycle *);
 
@@ -433,9 +434,10 @@ CGameMenu menuOptionsControl;
 
 void SetupOptionsSound(CGameMenuItemChain *pItem);
 void SetupPollJoystick(CGameMenuItemChain *pItem);
+static void SetupOptionsGame(CGameMenuItemChain *pItem);
 
 CGameMenuItemTitle itemOptionsTitle("OPTIONS", 1, 160, 20, 2038);
-CGameMenuItemChain itemOptionsChainGame("GAME SETUP", 1, 0, 50, 320, 1, &menuOptionsGame, -1, NULL, 0);
+CGameMenuItemChain itemOptionsChainGame("GAME SETUP", 1, 0, 50, 320, 1, &menuOptionsGame, -1, SetupOptionsGame, 0);
 CGameMenuItemChain itemOptionsChainDisplay("DISPLAY SETUP", 1, 0, 70, 320, 1, &menuOptionsDisplay, -1, NULL, 0);
 CGameMenuItemChain itemOptionsChainSound("SOUND SETUP", 1, 0, 90, 320, 1, &menuOptionsSound, -1, SetupOptionsSound, 0);
 CGameMenuItemChain itemOptionsChainPlayer("PLAYER SETUP", 1, 0, 110, 320, 1, &menuOptionsPlayer, -1, NULL, 0);
@@ -472,6 +474,7 @@ void SetWeaponSwitch(CGameMenuItemZCycle *pItem);
 
 CGameMenuItemTitle itemOptionsGameTitle("GAME SETUP", 1, 160, 20, 2038);
 
+CGameMenuItemZBool itemOptionsGameBoolShowKillMessages("SHOW KILL MESSAGES:", 3, 66, 50, 180, gShowKillMessages, SetShowKillMessages, NULL, NULL);
 CGameMenuItemZBool itemOptionsGameBoolShowPlayerNames("SHOW PLAYER NAMES:", 3, 66, 60, 180, gShowPlayerNames, SetShowPlayerNames, NULL, NULL);
 CGameMenuItemZCycle itemOptionsGameShowWeapons("SHOW WEAPONS:", 3, 66, 70, 180, 0, SetShowWeapons, pzShowWeaponStrings, ARRAY_SSIZE(pzShowWeaponStrings), 0);
 CGameMenuItemZBool itemOptionsGameBoolSlopeTilting("SLOPE TILTING:", 3, 66, 80, 180, gSlopeTilting, SetSlopeTilting, NULL, NULL);
@@ -1406,6 +1409,7 @@ void SetupOptionsMenu(void)
     menuOptions.Add(&itemBloodQAV, false);
 
     menuOptionsGame.Add(&itemOptionsGameTitle, false);
+    menuOptionsGame.Add(&itemOptionsGameBoolShowKillMessages, false);
     menuOptionsGame.Add(&itemOptionsGameBoolShowPlayerNames, true);
     menuOptionsGame.Add(&itemOptionsGameShowWeapons, false);
     menuOptionsGame.Add(&itemOptionsGameBoolSlopeTilting, false);
@@ -1909,6 +1913,16 @@ void SetVanillaMode(CGameMenuItemZBool* pItem)
         viewSetMessage("Vanilla mode is disabled for multiplayer");
 }
 ////
+
+static void SetupOptionsGame(CGameMenuItemChain *)
+{
+    itemOptionsGameBoolShowKillMessages.at20 = gShowKillMessages;
+}
+
+void SetShowKillMessages(CGameMenuItemZBool *pItem)
+{
+    gShowKillMessages = pItem->at20;
+}
 
 void SetShowPlayerNames(CGameMenuItemZBool *pItem)
 {

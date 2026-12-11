@@ -186,7 +186,7 @@ void netStopPacketRecording();
 bool netStartPacketPlayback(const char *path);
 bool netDemoReplayPacket(const uint8_t *data, size_t size);
 
-void netBroadcastEvent(const uint8_t *data, size_t size);
+void netSendEvent(const uint8_t* data, size_t size, int target = -1);
 bool netInServerTick();
 uint32_t netAppliedCommandSequence(int player);
 struct NetLagCompensationTime;
