@@ -85,15 +85,16 @@ public:
     bool Create(const char *);
     void Write(GINPUT *);
     void Close(void);
-    bool SetupPlayback(const char *);
+    bool SetupPlayback(const char *, bool interactive = false);
     void ProcessKeys(void);
     void Playback(void);
+    void PlayPlayer(void);
     void StopPlayback(void);
     void LoadDemoInfo(void);
     bool VanillaDemo(void);
     void NextDemo(void);
     void FlushInput(int nCount);
-    void ReadInput(int nCount);
+    bool ReadInput(int nCount);
     bool at0; // record
     bool at1; // playback
     bool m_bLegacy;
@@ -109,10 +110,34 @@ public:
     DEMOCHAIN *pFirstDemo;
     DEMOCHAIN *pCurrentDemo;
     int nDemosFound;
+
+private:
+    void InitPlaybackLevel(bool interactive);
 };
 
 extern CDemo gDemo;
 extern bool gDemoRunValidation;
 extern bool gDemoValidationPassed;
+
+struct DemoPlayerStatus
+{
+    bool paused;
+    bool finished;
+    bool seeking;
+    int32_t currentTick;
+    int32_t totalTicks;
+    int32_t speedPercent;
+};
+
+bool Demo_OpenPlayer(const char *filename);
+void Demo_ClosePlayer();
+bool Demo_PlayerIsActive();
+bool Demo_PlayerOpenPending();
+DemoPlayerStatus Demo_GetPlayerStatus();
+const char *Demo_GetPlayerError();
+void Demo_SetPlayerPaused(bool paused);
+void Demo_SeekPlayer(int32_t tick);
+void Demo_StepPlayer(int32_t ticks);
+void Demo_SetPlayerSpeed(int32_t percent);
 
 EDUKE32_NORETURN void DemoValidationError(const char *message, const char *demoName = NULL);

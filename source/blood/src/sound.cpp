@@ -311,28 +311,13 @@ int sndPlaySong(const char *songName, bool bLoop)
 
 bool sndIsSongPlaying(void)
 {
-    //return MUSIC_SongPlaying();
-    return false;
+    return bWaveMusic ? nWaveMusicHandle >= 0 && FX_SoundActive(nWaveMusicHandle) : pSongPtr != nullptr;
 }
 
 void sndFadeSong(int nTime)
 {
     UNREFERENCED_PARAMETER(nTime);
-    // NUKE-TODO:
-    //if (MusicDevice == -1)
-    //    return;
-    //if (gEightyTwoFifty && sndMultiPlayer)
-    //    return;
-    //MUSIC_FadeVolume(0, nTime);
-    if (bWaveMusic && nWaveMusicHandle >= 0)
-    {
-        FX_StopSound(nWaveMusicHandle);
-        nWaveMusicHandle = -1;
-        bWaveMusic = false;
-    }
-    // MUSIC_SetVolume(0);
-    if (gMidiDeviceInitialized)
-        MUSIC_StopSong();
+    sndStopSong();
 }
 
 void sndSetMusicVolume(int nVolume)

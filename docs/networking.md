@@ -587,6 +587,23 @@ and regeneration instructions are in
 
 ## Demos
 
+Choose **Play Demo** below **Multiplayer** on Blood's title screen. **Open**
+browses for original or NBlood `.dem` files and packet demos (`.nbpk` or
+`.nbpd`). Click the timeline to seek. The player displays elapsed and
+remaining time and has rewind, Play/Pause, single-tick stepping, and speed
+presets from 0.25× to 3×.
+
+The camera starts in first person. Use **Demo Cam**, **3rd Person**, and
+**1st Person** to cycle through the demo's usual camera, chase view, and
+first person. Use **Hide UI** or Escape to hide the controls, and Escape
+to show them again. **Close** returns to the title menu. Title music is
+muted while the player is open.
+
+Use Tab or the arrow keys to navigate, and Enter to activate a control.
+Left and Right seek one second when the timeline is focused. Space toggles
+playback, Home and End go to the beginning and end, and comma and period
+step backward and forward one tick.
+
 Record the accepted server stream from a connected client or a host with:
 
 ```text

@@ -324,9 +324,9 @@ struct RenderedWorld
     bool hasObserverView;
 };
 
-static RenderedWorld renderWorld()
+static RenderedWorld renderWorld(bool useLatestSnapshot = false)
 {
-    netPredictBeginRender();
+    netPredictBeginRender(useLatestSnapshot);
     tspritetype render = {};
     render.x = sprite[1].x;
     render.ang = sprite[1].ang;
@@ -343,6 +343,24 @@ static RenderedWorld renderWorld()
 static bool sameViewTime(NetLagCompensationTime a, NetLagCompensationTime b)
 {
     return a.tick == b.tick && a.fraction == b.fraction;
+}
+
+static void checkPausedPacketDemoPresentation()
+{
+    reset();
+    client = false;
+    playback = true;
+    remoteSnapshot(3, 67);
+    remoteSnapshot(4, 100);
+    check(renderWorld().spriteX < 300, "playing demo can present a buffered snapshot");
+    for (uint32_t elapsed : { 0u, 1000u })
+    {
+        clockMs = 100 + elapsed;
+        auto const frame = renderWorld(true);
+        check(sameViewTime(frame.time, { 4, 0 }) && frame.spriteX == 300 && frame.wallX == 300
+              && frame.floorZ == 3000 && frame.hasObserverView && frame.observerView.position.x == 300,
+              "paused demo presents the selected snapshot independently of render time");
+    }
 }
 
 static void checkBufferedRemotePresentation()
@@ -522,6 +540,7 @@ int main()
     checkPredictedCosmetics();
     checkLocalCameraReconciliation();
     checkBufferedRemotePresentation();
+    checkPausedPacketDemoPresentation();
     checkRemoteDiscontinuities();
     checkObservedCameraCrossesSectors();
     checkArrivalJitterDoesNotShiftCamera();

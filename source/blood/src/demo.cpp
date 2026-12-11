@@ -33,9 +33,12 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "controls.h"
 #include "demo.h"
 #include "demo_validate.h"
+#include "demoplayer.h"
 #include "fire.h"
+#include "fx_man.h"
 #include "gamemenu.h"
 #include "globals.h"
+#include "inifile.h"
 #include "levels.h"
 #include "menu.h"
 #include "messages.h"
@@ -44,11 +47,127 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "network.h"
 #include "player.h"
 #include "screen.h"
+#include "sfx.h"
 #include "sound.h"
 #include "view.h"
 
 bool gDemoRunValidation = false;
 bool gDemoValidationPassed = false;
+
+static constexpr int nInputSize = 17;
+static constexpr int nInputSizeLegacy = 22;
+
+static struct
+{
+    char pendingFile[BMAX_PATH];
+    const char *error = "";
+    bool active = false;
+    bool closing = false;
+    bool paused = false;
+    int32_t currentTick = 0;
+    int32_t totalTicks = 0;
+    int32_t goalTick = -1;
+    int32_t speedPercent = 100;
+    double pendingTicks = 0;
+    double lastUpdate = 0;
+} gDemoPlayer;
+
+bool Demo_OpenPlayer(const char *filename)
+{
+    if (gDedicated || gDemoRunValidation || gDemo.at0 || netIsLive())
+    {
+        gDemoPlayer.error = "Input demo playback is unavailable here.";
+        return false;
+    }
+
+    size_t const length = filename ? Bstrlen(filename) : 0;
+    if (length < 5 || length >= sizeof(gDemoPlayer.pendingFile) || Bstrcasecmp(filename + length - 4, ".dem"))
+    {
+        gDemoPlayer.error = "Choose a DEM input demo file.";
+        return false;
+    }
+
+    Bstrcpy(gDemoPlayer.pendingFile, filename);
+    gDemoPlayer.error = "";
+    gDemoPlayer.closing = false;
+    return true;
+}
+
+void Demo_ClosePlayer()
+{
+    gDemoPlayer.pendingFile[0] = '\0';
+    gDemoPlayer.closing = gDemoPlayer.active;
+}
+
+bool Demo_PlayerIsActive() { return gDemoPlayer.active; }
+bool Demo_PlayerOpenPending() { return gDemoPlayer.pendingFile[0] != '\0'; }
+const char *Demo_GetPlayerError() { return gDemoPlayer.error; }
+
+DemoPlayerStatus Demo_GetPlayerStatus()
+{
+    if (!gDemoPlayer.active)
+        return { true, false, false, 0, 0, 100 };
+
+    bool const seeking = gDemoPlayer.goalTick >= 0;
+    bool const finished = gDemoPlayer.currentTick == gDemoPlayer.totalTicks && !seeking;
+    return { gDemoPlayer.paused || finished, finished, seeking, gDemoPlayer.currentTick,
+             gDemoPlayer.totalTicks, gDemoPlayer.speedPercent };
+}
+
+static void Demo_ResetPlayerClock()
+{
+    gDemoPlayer.pendingTicks = 0;
+    gDemoPlayer.lastUpdate = timerGetFractionalTicks();
+}
+
+static void Demo_SilenceEffects()
+{
+    sndKillAllSounds();
+    sfxKillAllSounds();
+    FX_StopAllSounds();
+}
+
+void Demo_SeekPlayer(int32_t tick)
+{
+    if (!gDemoPlayer.active)
+        return;
+
+    tick = clamp(tick, 0, gDemoPlayer.totalTicks);
+    if (tick != gDemoPlayer.currentTick && gDemoPlayer.goalTick < 0)
+        Demo_SilenceEffects();
+    gDemoPlayer.goalTick = tick == gDemoPlayer.currentTick ? -1 : tick;
+    Demo_ResetPlayerClock();
+}
+
+void Demo_SetPlayerPaused(bool paused)
+{
+    if (!gDemoPlayer.active)
+        return;
+
+    if (!paused && Demo_GetPlayerStatus().finished)
+        Demo_SeekPlayer(0);
+    else if (paused && !gDemoPlayer.paused)
+        Demo_SilenceEffects();
+    if (gDemoPlayer.paused != paused)
+        Demo_ResetPlayerClock();
+    gDemoPlayer.paused = paused;
+}
+
+void Demo_StepPlayer(int32_t ticks)
+{
+    if (!gDemoPlayer.active)
+        return;
+
+    Demo_SetPlayerPaused(true);
+    int64_t const cursor = gDemoPlayer.goalTick >= 0 ? gDemoPlayer.goalTick : gDemoPlayer.currentTick;
+    Demo_SeekPlayer(clamp<int64_t>(cursor + ticks, 0, gDemoPlayer.totalTicks));
+}
+
+void Demo_SetPlayerSpeed(int32_t percent)
+{
+    if (gDemoPlayer.active)
+        gDemoPlayer.speedPercent = clamp(percent, 25, 400);
+}
 
 static int nValidationPassed = 0;
 static int nValidationSkipped = 0;
@@ -324,7 +443,7 @@ void CDemo::Close(void)
     m_bLegacy = false;
 }
 
-bool CDemo::SetupPlayback(const char *pzFile)
+bool CDemo::SetupPlayback(const char *pzFile, bool interactive)
 {
     at0 = 0;
     at1 = 0;
@@ -333,7 +452,15 @@ bool CDemo::SetupPlayback(const char *pzFile)
         DemoValidationError("No validation demo selected");
     if (pzFile)
     {
-        hPFile = kopen4loadfrommod(pzFile, 0);
+        if (interactive)
+        {
+            int const oldPathSearchMode = pathsearchmode;
+            pathsearchmode = 1;
+            hPFile = kopen4load(pzFile, 0);
+            pathsearchmode = oldPathSearchMode;
+        }
+        else
+            hPFile = kopen4loadfrommod(pzFile, 0);
         if (hPFile == -1)
         {
             if (gDemoRunValidation)
@@ -380,11 +507,22 @@ bool CDemo::SetupPlayback(const char *pzFile)
         return false;
     }
     m_bLegacy = atf.signature == 0x1a4d4544;
+    int const inputSize = m_bLegacy ? nInputSizeLegacy : nInputSize;
+    int const inputOffset = sizeof(DEMOHEADER) + (m_bLegacy ? sizeof(GAMEOPTIONSLEGACY) : sizeof(GAMEOPTIONS));
+    if (interactive && (atf.nInputCount <= 0 || atf.nInputCount % atf.nNetPlayers ||
+                        int64_t(inputOffset) + int64_t(atf.nInputCount) * inputSize > kfilelength(hPFile)))
+    {
+        Close();
+        return false;
+    }
     if (m_bLegacy)
     {
         GAMEOPTIONSLEGACY gameOptions;
         if (BloodVersion != atf.nVersion)
-            return 0;
+        {
+            Close();
+            return false;
+        }
         int const optionsBytes = kread(hPFile, &gameOptions, sizeof(GAMEOPTIONSLEGACY));
         if (gDemoRunValidation)
         {
@@ -400,13 +538,35 @@ bool CDemo::SetupPlayback(const char *pzFile)
             gameOptions.szSaveGameName[0] = gameOptions.szUserGameName[0] = 0;
             m_gameOptions = gSingleGameOptions;
         }
+        else if (interactive)
+        {
+            if (optionsBytes != sizeof(GAMEOPTIONSLEGACY) ||
+                !memchr(gameOptions.zLevelName, 0, sizeof(gameOptions.zLevelName)) ||
+                !memchr(gameOptions.zLevelSong, 0, sizeof(gameOptions.zLevelSong)))
+            {
+                Close();
+                return false;
+            }
+            gameOptions.szSaveGameName[0] = gameOptions.szUserGameName[0] = 0;
+            m_gameOptions = gSingleGameOptions;
+        }
         ReadGameOptionsLegacy(m_gameOptions, gameOptions);
     }
     else
     {
         if (BYTEVERSION != atf.nVersion)
-            return 0;
-        kread(hPFile, &m_gameOptions, sizeof(GAMEOPTIONS));
+        {
+            Close();
+            return false;
+        }
+        int const optionsBytes = kread(hPFile, &m_gameOptions, sizeof(GAMEOPTIONS));
+        if (interactive && (optionsBytes != sizeof(GAMEOPTIONS) ||
+                            !memchr(m_gameOptions.zLevelName, 0, sizeof(m_gameOptions.zLevelName)) ||
+                            !memchr(m_gameOptions.szUserMap, 0, sizeof(m_gameOptions.szUserMap))))
+        {
+            Close();
+            return false;
+        }
     }
 #if B_BIG_ENDIAN == 1
     m_gameOptions.nEpisode = B_LITTLE32(m_gameOptions.nEpisode);
@@ -422,6 +582,13 @@ bool CDemo::SetupPlayback(const char *pzFile)
     m_gameOptions.nItemRespawnTime = B_LITTLE32(m_gameOptions.nItemRespawnTime);
     m_gameOptions.nSpecialRespawnTime = B_LITTLE32(m_gameOptions.nSpecialRespawnTime);
 #endif
+    if (interactive && (!m_gameOptions.zLevelName[0] || Bstrlen(m_gameOptions.zLevelName) > BMAX_PATH - 5 ||
+                        unsigned(m_gameOptions.nGameType) > kGameTypeTeams || unsigned(m_gameOptions.nDifficulty) > 4 ||
+                        unsigned(m_gameOptions.nEpisode) >= kMaxEpisodes || unsigned(m_gameOptions.nLevel) >= kMaxLevels))
+    {
+        Close();
+        return false;
+    }
     at0 = 0;
     at1 = 1;
     if (gDemoRunValidation)
@@ -489,6 +656,53 @@ void CDemo::ProcessKeys(void)
     }
 }
 
+void CDemo::InitPlaybackLevel(bool interactive)
+{
+    viewResizeView(gViewSize);
+    viewSetMessage("");
+    gNetPlayers = atf.nNetPlayers;
+    atb = atf.nInputCount;
+    myconnectindex = atf.nMyConnectIndex;
+    connecthead = atf.nConnectHead;
+    for (int i = 0; i < kInputDemoPlayerSlots; i++)
+        connectpoint2[i] = atf.connectPoints[i];
+    for (int i = kInputDemoPlayerSlots; i < kMaxPlayers; i++)
+        connectpoint2[i] = -1;
+
+    if (interactive)
+    {
+        numplayers = gNetPlayers;
+        gViewIndex = myconnectindex;
+        gMe = gView = &gPlayer[myconnectindex];
+    }
+
+    memset(gNetFifoHead, 0, sizeof(gNetFifoHead));
+    gNetFifoTail = 0;
+    gGameOptions = m_gameOptions;
+    if (gDemoRunValidation || interactive)
+        gGameOptions.uGameFlags &= ~kGameFlagContinuing;
+    gGameOptions.nDifficultyQuantity = gGameOptions.nDifficulty;
+    gGameOptions.nDifficultyHealth = gGameOptions.nDifficulty;
+    gSkill = gGameOptions.nDifficulty;
+    for (int i = 0; i < kInputDemoPlayerSlots; i++)
+        playerInit(i, 0);
+
+    // When replaying from the beginning, do not inherit collisions from another run.
+    if (gDemoRunValidation || interactive)
+        memset(gSpriteHit, 0, sizeof(gSpriteHit));
+    if (interactive && gGameOptions.nGameType != kGameTypeSinglePlayer)
+    {
+        netPrepareCurrentMapSettings();
+        gPacketStartGame.userMap = 0;
+    }
+    StartLevel(&gGameOptions);
+    for (int i = 0; i < kInputDemoPlayerSlots; i++)
+    {
+        gProfile[i].nAutoAim = 1;
+        gProfile[i].nWeaponSwitch = 1;
+    }
+}
+
 void CDemo::Playback(void)
 {
     const DEMOVALIDATE *pValidateInfo = NULL;
@@ -511,7 +725,7 @@ _DEMOPLAYBACK:
         if (!gDemoRunValidation)
         {
             discordPresencePump();
-            if (discordPresenceHasPendingJoin())
+            if (discordPresenceHasPendingJoin() || BloodDemoPlayer::isOpen() || netIsDemoPlayback())
             {
                 StopPlayback();
                 break;
@@ -521,36 +735,7 @@ _DEMOPLAYBACK:
         {
             if (!v4)
             {
-                viewResizeView(gViewSize);
-                viewSetMessage("");
-                gNetPlayers = atf.nNetPlayers;
-                atb = atf.nInputCount;
-                myconnectindex = atf.nMyConnectIndex;
-                connecthead = atf.nConnectHead;
-                for (int i = 0; i < kInputDemoPlayerSlots; i++)
-                    connectpoint2[i] = atf.connectPoints[i];
-                for (int i = kInputDemoPlayerSlots; i < kMaxPlayers; i++)
-                    connectpoint2[i] = -1;
-                memset(gNetFifoHead, 0, sizeof(gNetFifoHead));
-                gNetFifoTail = 0;
-                memcpy(&gGameOptions, &m_gameOptions, sizeof(GAMEOPTIONS));
-                if (gDemoRunValidation)
-                    gGameOptions.uGameFlags &= ~kGameFlagContinuing;
-                gGameOptions.nDifficultyQuantity = gGameOptions.nDifficulty;
-                gGameOptions.nDifficultyHealth = gGameOptions.nDifficulty;
-                gSkill = gGameOptions.nDifficulty;
-                for (int i = 0; i < kInputDemoPlayerSlots; i++)
-                    playerInit(i, 0);
-                // Legacy playback retains collision state across levels. Isolate
-                // validation cases without changing sprite allocation in gameplay.
-                if (gDemoRunValidation)
-                    memset(gSpriteHit, 0, sizeof(gSpriteHit));
-                StartLevel(&gGameOptions);
-                for (int i = 0; i < kInputDemoPlayerSlots; i++)
-                {
-                    gProfile[i].nAutoAim = 1;
-                    gProfile[i].nWeaponSwitch = 1;
-                }
+                InitPlaybackLevel(false);
                 if (gDemoRunValidation)
                 {
                     pValidateInfo = pCurrentDemo ? DemoValidationInfo(pCurrentDemo->zName) : NULL;
@@ -566,7 +751,14 @@ _DEMOPLAYBACK:
             if (!gDemo.at1)
                 break;
             if (!gDemoRunValidation)
+            {
                 ProcessKeys();
+                if (!at1 || BloodDemoPlayer::isOpen() || Demo_PlayerOpenPending() || netIsDemoPlayback())
+                {
+                    StopPlayback();
+                    break;
+                }
+            }
             for (int p = connecthead; p >= 0; p = connectpoint2[p])
             {
                 if ((v4&1023) == 0)
@@ -576,7 +768,11 @@ _DEMOPLAYBACK:
                         nSize = kInputBufferSize;
                     if (gDemoRunValidation && handleevents() && quitevent)
                         DemoValidationError("Validation interrupted", pCurrentDemo->zName);
-                    ReadInput(nSize);
+                    if (!ReadInput(nSize))
+                    {
+                        StopPlayback();
+                        break;
+                    }
                 }
                 memcpy(&gFifoInput[gNetFifoHead[p]&255], &at1aa[v4&1023], sizeof(GINPUT));
                 gNetFifoHead[p]++;
@@ -643,7 +839,7 @@ _DEMOPLAYBACK:
                 }
             }
             gNetFifoClock += kTicsPerFrame;
-            if (!gQuitGame)
+            if (at1 && !gQuitGame)
                 ProcessFrame();
             ready2send = 0;
         }
@@ -672,6 +868,231 @@ _DEMOPLAYBACK:
     Close();
     if (gDemoRunValidation && !gDemoValidationPassed)
         DemoValidationError("Validation stopped before the suite completed");
+}
+
+namespace
+{
+// Custom map recordings retain their episode/level indices, even when the map
+// was only registered for the recorder's session. Preserve those indices without
+// permanently changing the viewer's episode list or appending a map on rewind.
+class DemoLevelOverride
+{
+public:
+    void set(const GAMEOPTIONS &options)
+    {
+        restore();
+
+        EPISODEINFO &episode = gEpisodeInfo[options.nEpisode];
+        LEVELINFO &level = episode.levelsInfo[options.nLevel];
+        if (!Bstrcasecmp(level.Filename, options.zLevelName) && options.nLevel < episode.nLevels && options.nEpisode < gEpisodeCount)
+            return;
+
+        m_episode = &episode;
+        m_level = &level;
+        m_savedLevel = level;
+        m_levelCount = episode.nLevels;
+        m_episodeCount = gEpisodeCount;
+
+        if (Bstrcasecmp(level.Filename, options.zLevelName))
+        {
+            char definition[BMAX_PATH];
+            Bstrncpyz(definition, options.zLevelName, sizeof(definition));
+            ChangeExtension(definition, ".DEF");
+            IniFile metadata(definition);
+            level = {};
+            Bstrncpyz(level.Filename, options.zLevelName, sizeof(level.Filename));
+            levelLoadMapInfo(&metadata, &level, nullptr);
+            level.SongId = metadata.GetKeyInt(nullptr, "Track", options.nTrackNumber);
+            if (!metadata.KeyExists(nullptr, "Song") && memchr(options.zLevelSong, 0, sizeof(options.zLevelSong)))
+                Bstrncpyz(level.Song, options.zLevelSong, sizeof(level.Song));
+        }
+
+        episode.nLevels = max(episode.nLevels, options.nLevel + 1);
+        gEpisodeCount = max(gEpisodeCount, options.nEpisode + 1);
+    }
+
+    void restore()
+    {
+        if (!m_level)
+            return;
+        *m_level = m_savedLevel;
+        m_episode->nLevels = m_levelCount;
+        gEpisodeCount = m_episodeCount;
+        m_level = nullptr;
+    }
+
+private:
+    EPISODEINFO *m_episode = nullptr;
+    LEVELINFO *m_level = nullptr;
+    LEVELINFO m_savedLevel;
+    int m_levelCount, m_episodeCount;
+};
+}
+
+void CDemo::PlayPlayer(void)
+{
+    PROFILE savedProfiles[kInputDemoPlayerSlots];
+    Bmemcpy(savedProfiles, gProfile, sizeof(savedProfiles));
+    PKT_STARTGAME const savedNetworkOptions = gPacketStartGame;
+    DemoLevelOverride levelOverride;
+    CONTROL_BindsEnabled = false;
+    ready2send = 0;
+
+    auto restartLevel = [this]() {
+        gDemoPlayer.currentTick = 0;
+        gViewMode = 3;
+        InitPlaybackLevel(true);
+        ready2send = 0;
+        if (gQuitGame)
+        {
+            gQuitGame = false;
+            gDemoPlayer.error = "The demo's level could not be loaded.";
+            StopPlayback();
+        }
+        Demo_ResetPlayerClock();
+    };
+
+    while (!gQuitGame && !gStartNewGame && !netIsLive() && !gDemoPlayer.closing)
+    {
+        if (Demo_PlayerOpenPending())
+        {
+            Close();
+            bool const opened = SetupPlayback(gDemoPlayer.pendingFile, true);
+            gDemoPlayer.pendingFile[0] = '\0';
+            gDemoPlayer.active = opened;
+            if (!opened)
+            {
+                gDemoPlayer.error = "Could not open demo. Check the game data and file format.";
+                break;
+            }
+            levelOverride.set(m_gameOptions);
+            gDemoPlayer.totalTicks = atf.nInputCount / atf.nNetPlayers;
+            gDemoPlayer.goalTick = -1;
+            gDemoPlayer.speedPercent = 100;
+            gDemoPlayer.paused = false;
+            restartLevel();
+        }
+        if (!at1)
+            break;
+
+        discordPresencePump();
+        if (discordPresenceHasPendingJoin())
+            break;
+
+        if (gDemoPlayer.goalTick >= 0 && gDemoPlayer.goalTick < gDemoPlayer.currentTick)
+        {
+            int const inputOffset = sizeof(DEMOHEADER) + (m_bLegacy ? sizeof(GAMEOPTIONSLEGACY) : sizeof(GAMEOPTIONS));
+            if (klseek(hPFile, inputOffset, SEEK_SET) != inputOffset)
+            {
+                gDemoPlayer.error = "Could not rewind demo.";
+                break;
+            }
+            restartLevel();
+            if (!at1)
+                break;
+        }
+
+        if (gDemoPlayer.goalTick == gDemoPlayer.currentTick)
+            gDemoPlayer.goalTick = -1;
+
+        bool const seeking = gDemoPlayer.goalTick >= 0;
+        double const now = timerGetFractionalTicks();
+        if (!gDemoPlayer.paused && !seeking && gDemoPlayer.currentTick < gDemoPlayer.totalTicks)
+            gDemoPlayer.pendingTicks += clamp(now - gDemoPlayer.lastUpdate, 0., 250.) * kTicsPerSec * gDemoPlayer.speedPercent / 100000.;
+        gDemoPlayer.lastUpdate = now;
+
+        // Give the menu and event pump a turn during long seeks.
+        for (int ticks = 0; ticks < 128 && !gQuitGame && !gStartNewGame && at1 && gDemoPlayer.currentTick < gDemoPlayer.totalTicks; ++ticks)
+        {
+            if (seeking ? gDemoPlayer.currentTick >= gDemoPlayer.goalTick : gDemoPlayer.paused || gDemoPlayer.pendingTicks < 1)
+                break;
+
+            int input = gDemoPlayer.currentTick * atf.nNetPlayers;
+            for (int player = connecthead; player >= 0; player = connectpoint2[player], ++input)
+            {
+                int const index = input & (kInputBufferSize - 1);
+                if (!index && !ReadInput(min(atf.nInputCount - input, kInputBufferSize)))
+                {
+                    gDemoPlayer.error = "The demo inputs could not be read.";
+                    StopPlayback();
+                    break;
+                }
+
+                auto &frameInput = gFifoInput[gNetFifoHead[player] & 255][player];
+                frameInput = at1aa[index];
+                frameInput.keyFlags.quit = 0;
+                gNetFifoHead[player]++;
+            }
+            if (!at1)
+                break;
+
+            if (!seeking)
+                gDemoPlayer.pendingTicks -= 1;
+            totalclock = gFrameClock;
+            gNetFifoClock = gFrameClock + kTicsPerFrame;
+            int32_t const soundToggle = SoundToggle;
+            if (seeking)
+                SoundToggle = 0;
+            ProcessFrame();
+            SoundToggle = soundToggle;
+            ready2send = 0;
+            gDemoPlayer.currentTick++;
+        }
+        if (!at1 || gQuitGame || gStartNewGame || netIsLive() || gDemoPlayer.closing)
+            break;
+
+        if (gDemoPlayer.goalTick == gDemoPlayer.currentTick)
+        {
+            gDemoPlayer.goalTick = -1;
+            Demo_ResetPlayerClock();
+        }
+        if (gDemoPlayer.currentTick == gDemoPlayer.totalTicks && !gDemoPlayer.paused)
+        {
+            gDemoPlayer.paused = true;
+            Demo_SilenceEffects();
+        }
+
+        if (engineFPSLimit())
+        {
+            if (handleevents() && quitevent)
+            {
+                KB_KeyDown[sc_Escape] = 1;
+                quitevent = 0;
+            }
+            gNetFifoClock = gFrameClock;
+            bool const still = gDemoPlayer.paused || gDemoPlayer.goalTick >= 0 || !gDemoPlayer.currentTick;
+            gInterpolate = still ? 65536 : int(clamp(gDemoPlayer.pendingTicks, 0., 1.) * 65536);
+            totalclock = gNetFifoClock - kTicsPerFrame + ClockTicks::fromScale16(int64_t(gInterpolate) * kTicsPerFrame);
+
+            OSD_DispatchQueued();
+            if (!gQuitGame && at1 && !netIsLive())
+                ProcessKeys();
+            if (at1 && !gQuitGame && !netIsLive() && !gDemoPlayer.closing)
+            {
+                MUSIC_Update();
+                viewDrawScreen();
+                if (CGameMenuMgr::m_bActive)
+                    gGameMenuMgr.Draw();
+                videoNextPage();
+            }
+        }
+        if (TestBitString(gotpic, 2342))
+        {
+            FireProcess();
+            ClearBitString(gotpic, 2342);
+        }
+    }
+
+    Close();
+    levelOverride.restore();
+    gDemoPlayer.active = gDemoPlayer.closing = false;
+    if (!netIsLive())
+    {
+        Bmemcpy(gProfile, savedProfiles, sizeof(savedProfiles));
+        gPacketStartGame = savedNetworkOptions;
+        if (!gQuitGame && !gStartNewGame)
+            DemoPlayerResetTitleWorld();
+    }
 }
 
 void CDemo::StopPlayback(void)
@@ -794,9 +1215,6 @@ void CDemo::NextDemo(void)
     SetupPlayback(NULL);
 }
 
-const int nInputSize = 17;
-const int nInputSizeLegacy = 22;
-
 void CDemo::FlushInput(int nCount)
 {
     char pBuffer[nInputSize*kInputBufferSize];
@@ -846,14 +1264,18 @@ void CDemo::FlushInput(int nCount)
     fwrite(pBuffer, 1, nInputSize*nCount, hRFile);
 }
 
-void CDemo::ReadInput(int nCount)
+bool CDemo::ReadInput(int nCount)
 {
     if (m_bLegacy)
     {
         char pBuffer[nInputSizeLegacy*kInputBufferSize];
         int const inputBytes = kread(hPFile, pBuffer, nInputSizeLegacy*nCount);
-        if (gDemoRunValidation && inputBytes != nInputSizeLegacy*nCount)
-            DemoValidationError("Truncated demo inputs", pCurrentDemo ? pCurrentDemo->zName : NULL);
+        if (inputBytes != nInputSizeLegacy*nCount)
+        {
+            if (gDemoRunValidation)
+                DemoValidationError("Truncated demo inputs", pCurrentDemo ? pCurrentDemo->zName : NULL);
+            return false;
+        }
         BitReader bitReader(pBuffer, sizeof(pBuffer));
         memset(at1aa, 0, nCount * sizeof(GINPUT));
         for (int i = 0; i < nCount; i++)
@@ -906,7 +1328,8 @@ void CDemo::ReadInput(int nCount)
     else
     {
         char pBuffer[nInputSize*kInputBufferSize];
-        kread(hPFile, pBuffer, nInputSize*nCount);
+        if (kread(hPFile, pBuffer, nInputSize*nCount) != nInputSize*nCount)
+            return false;
         BitReader bitReader(pBuffer, sizeof(pBuffer));
         memset(at1aa, 0, nCount * sizeof(GINPUT));
         for (int i = 0; i < nCount; i++)
@@ -951,4 +1374,5 @@ void CDemo::ReadInput(int nCount)
             pInput->keyFlags.lastWeapon = bitReader.readBit();
         }
     }
+    return true;
 }

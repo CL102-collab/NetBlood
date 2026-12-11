@@ -42,6 +42,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "controls.h"
 #include "credits.h"
 #include "demo.h"
+#include "demoplayer.h"
 #include "dude.h"
 #include "endgame.h"
 #include "eventq.h"
@@ -141,6 +142,9 @@ int gQuitRequest;
 bool gPaused;
 bool gSaveGameActive;
 int gCacheMiss;
+
+static bool demoPlayerMenuMusicSuppressed;
+static bool demoPlayerResumeTitleMusic;
 
 int gMenuPicnum = 2518; // default menu picnum
 char gMenuColor = 0;
@@ -563,6 +567,47 @@ void EndLevel(void)
     seqKillAll();
 }
 
+void DemoPlayerResetTitleWorld()
+{
+    EndLevel();
+    sndStopSong();
+    netResetToSinglePlayer(false);
+    netResetState();
+    gGameStarted = gPaused = false;
+    ready2send = 0;
+    gInput = gNetInput = {};
+    gGameOptions.uGameFlags = kGameFlagNone;
+    VanillaModeUpdate();
+    videoSetViewableArea(0, 0, xdim - 1, ydim - 1);
+    UpdateDacs(0, true);
+}
+
+static void SetDemoPlayerMenuMusicSuppressed(bool suppressed)
+{
+    demoPlayerMenuMusicSuppressed = suppressed;
+    if (suppressed)
+    {
+        char const *const titleSong = gEpisodeInfo[MUS_INTRO / kMaxLevels].levelsInfo[MUS_INTRO % kMaxLevels].Song;
+        demoPlayerResumeTitleMusic = sndIsSongPlaying() && !Bstrcasecmp(titleSong, gGameOptions.zLevelSong);
+        sndStopSong();
+        return;
+    }
+
+    if (demoPlayerResumeTitleMusic && !gGameStarted && !netIsLive())
+        sndPlaySpecialMusicOrNothing(MUS_INTRO);
+    demoPlayerResumeTitleMusic = false;
+}
+
+static void PlayAttractDemo()
+{
+    gDemo.Playback();
+    if (BloodDemoPlayer::isOpen() && !gQuitGame && !gStartNewGame && !netIsLive())
+    {
+        SetDemoPlayerMenuMusicSuppressed(true);
+        DemoPlayerResetTitleWorld();
+    }
+}
+
 int G_TryMapHack(const char* mhkfile)
 {
     int const failure = engineLoadMHK(mhkfile);
@@ -829,7 +874,7 @@ void StartLevel(GAMEOPTIONS *pOpt)
     gFrame = 0;
     if (!gDedicated)
     {
-        if (!gDemo.at1)
+        if (!gDemo.at1 && !BloodDemoPlayer::isOpen())
             gGameMenuMgr.Deactivate();
         levelTryPlayMusicOrNothing(pOpt->nEpisode, pOpt->nLevel);
         viewSetMessage("");
@@ -1227,7 +1272,7 @@ void ProcessFrame(void)
     gFrameClock += kTicsPerFrame;
     netServerCheckLimits();
     if (netIntermissionActive()) return;
-    if ((gGameOptions.uGameFlags&kGameFlagContinuing) && !gStartNewGame)
+    if ((gGameOptions.uGameFlags&kGameFlagContinuing) && !gStartNewGame && !Demo_PlayerIsActive())
     {
         ready2send = 0;
         if (netIsServer())
@@ -2405,12 +2450,12 @@ RESTART:
         keyFlushScans();
     }
     else if (gDemo.at1 && !bAddUserMap && !bNoDemo)
-        gDemo.Playback();
-    if (gDemo.nDemosFound > 0)
+        PlayAttractDemo();
+    if (gDemo.nDemosFound > 0 && !BloodDemoPlayer::isOpen())
         gGameMenuMgr.Deactivate();
     if (netIsServer() && !gGameStarted)
         StartLevel(&gGameOptions);
-    if (!bAddUserMap && !gGameStarted && !netIsLive())
+    if (!bAddUserMap && !gGameStarted && !netIsLive() && !BloodDemoPlayer::isOpen())
     {
         gGameMenuMgr.Push(&menuMain, -1);
         if (gGameOptions.nGameType != kGameTypeSinglePlayer)
@@ -2426,6 +2471,22 @@ RESTART:
             gRestartGame = false;
             gQuitGame = true;
             break;
+        }
+        bool const demoPlayerOpen = BloodDemoPlayer::isOpen();
+        if (demoPlayerOpen != demoPlayerMenuMusicSuppressed)
+        {
+            SetDemoPlayerMenuMusicSuppressed(demoPlayerOpen);
+            if (!demoPlayerOpen && !gGameStarted && !netIsLive() && !gDemo.at0
+                && !bAddUserMap && !bNoDemo && gDemo.nDemosFound > 0 && gDemo.SetupPlayback(nullptr))
+            {
+                PlayAttractDemo();
+                continue;
+            }
+        }
+        if (Demo_PlayerOpenPending())
+        {
+            gDemo.PlayPlayer();
+            continue;
         }
         discordPresencePump();
         discordPresenceApplyPendingJoin();
@@ -3438,6 +3499,12 @@ bool fileExistsRFF(int id, const char *ext) {
 
 int sndTryPlaySpecialMusic(int nMusic)
 {
+    if (nMusic == MUS_INTRO && demoPlayerMenuMusicSuppressed)
+    {
+        if (MusicToggle)
+            demoPlayerResumeTitleMusic = true;
+        return 0;
+    }
     int nEpisode = nMusic/kMaxLevels;
     int nLevel = nMusic%kMaxLevels;
     if (!sndPlaySong(gEpisodeInfo[nEpisode].levelsInfo[nLevel].Song, true))

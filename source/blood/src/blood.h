@@ -86,6 +86,7 @@ void ShutDown(void);
 void PreloadCache(void);
 void StartLevel(GAMEOPTIONS *gameOptions);
 void ProcessFrame(void);
+void DemoPlayerResetTitleWorld();
 void ScanINIFiles(void);
 bool LoadArtFile(const char *pzFile);
 void LoadExtraArts(void);

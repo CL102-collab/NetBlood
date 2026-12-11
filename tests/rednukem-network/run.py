@@ -38,49 +38,11 @@ KEY_ENTER = 40  # SDL_SCANCODE_RETURN
 
 
 def build_driver(output):
-    """Add ordinary SDL text and mouse events to the shared input driver."""
+    """Add ordinary SDL text events to the shared input driver."""
     source = (ROOT / 'tests/network/input-driver.c').read_text()
     marker = '        if (!valid || scan < 0 || scan >= SDL_NUM_SCANCODES'
     require(marker in source, 'shared input driver changed; update text event adapter')
-    insertion = '''        if (valid && (scan == -5 || scan == -6)) {
-            int x, y, pressed;
-            if (scan == -5 && sscanf(line, "%d %d %d", &scan, &x, &y) == 3) {
-                memset(event, 0, sizeof(*event));
-                event->type = SDL_MOUSEMOTION;
-                event->motion.windowID = 1;
-                event->motion.x = x;
-                event->motion.y = y;
-                ++injected_events;
-                return 1;
-            }
-            if (scan == -6 && sscanf(line, "%d %d %d %d", &scan, &x, &y, &pressed) == 4) {
-                memset(event, 0, sizeof(*event));
-                event->type = pressed ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
-                event->button.windowID = 1;
-                event->button.button = SDL_BUTTON_LEFT;
-                event->button.state = pressed ? SDL_PRESSED : SDL_RELEASED;
-                event->button.clicks = 1;
-                event->button.x = x;
-                event->button.y = y;
-                ++injected_events;
-                return 1;
-            }
-        }
-        if (valid && scan == -4 && down > 0) {
-            char text_path[64], value[32];
-            snprintf(text_path, sizeof(text_path), "text-%d.txt", down);
-            FILE *input = fopen(text_path, "rb");
-            if (!input) continue;
-            size_t bytes = fread(value, 1, sizeof(value), input);
-            fclose(input);
-            if (!bytes || bytes >= sizeof(value)) continue;
-            memset(event, 0, sizeof(*event));
-            event->type = SDL_TEXTINPUT;
-            memcpy(event->text.text, value, bytes);
-            ++injected_events;
-            return 1;
-        }
-        if (valid && scan == -3 && down > 0 && down < 128) {
+    insertion = '''        if (valid && scan == -3 && down > 0 && down < 128) {
             memset(event, 0, sizeof(*event));
             event->type = SDL_TEXTINPUT;
             event->text.text[0] = (char)down;
