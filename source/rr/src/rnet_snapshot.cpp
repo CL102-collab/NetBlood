@@ -769,21 +769,32 @@ bool apply(const std::vector<uint8_t>& bytes, int localSlot, std::string& error)
     {
         G_MaybeAllocPlayer(i);
         const auto& p = w.players[i];
-        DukePlayer_t previous = *g_player[i].ps;
-        *g_player[i].ps = p.state;
+        auto& player = *g_player[i].ps;
+        DukePlayer_t const previous = player;
+        player = p.state;
         // The sender may never render this player's view. Use our previous
         // snapshot's roll as the interpolation endpoint instead.
-        g_player[i].ps->orotscrnang = p.state.rotscrnang;
-        // Preserve a full frame of previous authoritative camera position for
-        // the engine's existing interpolation without running client gameplay.
-        if (p.playing && previous.i == p.state.i && previous.cursectnum >= 0)
+        player.orotscrnang = player.rotscrnang;
+        bool const snapshotView = i != localSlot || playback();
+        bool const sameBody = previous.i == player.i && previous.cursectnum >= 0;
+        bool const wasPlaying = havePreviousSnapshot && g_player[i].connected;
+        // Avoid blending across joins, respawns, and large teleports.
+        bool const continuous = sameBody && (!snapshotView || (wasPlaying && previous.newowner == player.newowner
+            && (previous.dead_flag == 0) == (player.dead_flag == 0)
+            && klabs(int64_t(previous.pos.x) - player.pos.x) < 8192
+            && klabs(int64_t(previous.pos.y) - player.pos.y) < 8192
+            && klabs(int64_t(previous.pos.z) - player.pos.z) < 32768));
+        if (p.playing && (snapshotView || continuous))
         {
-            g_player[i].ps->opos = previous.pos;
-            g_player[i].ps->oq16ang = previous.q16ang;
-            g_player[i].ps->oq16horiz = previous.q16horiz;
-            g_player[i].ps->oq16horizoff = previous.q16horizoff;
-            if (havePreviousSnapshot && g_player[i].connected)
-                g_player[i].ps->orotscrnang = previous.rotscrnang;
+            auto const& prior = continuous ? previous : p.state;
+            player.opos = prior.pos;
+            player.oq16ang = prior.q16ang;
+            player.oq16horiz = prior.q16horiz;
+            player.oq16horizoff = prior.q16horizoff;
+            if (snapshotView)
+                player.opyoff = prior.pyoff;
+            if (wasPlaying)
+                player.orotscrnang = prior.rotscrnang;
         }
         *g_player[i].inputBits = p.input;
         g_player[i].pcolor = p.color; g_player[i].pteam = p.team;

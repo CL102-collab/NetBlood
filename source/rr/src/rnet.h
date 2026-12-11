@@ -28,6 +28,7 @@ bool client();
 bool dedicated();
 bool playback();
 bool inGame();
+int snapshotInterpolationFraction();
 uint32_t tick();
 uint32_t mapSerial();
 int localPlayer();

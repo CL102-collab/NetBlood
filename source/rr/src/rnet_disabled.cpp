@@ -17,6 +17,7 @@ bool client() { return false; }
 bool dedicated() { return false; }
 bool playback() { return false; }
 bool inGame() { return false; }
+int snapshotInterpolationFraction() { return 65536; }
 uint32_t tick() { return 0; }
 uint32_t mapSerial() { return 0; }
 int localPlayer() { return myconnectindex; }

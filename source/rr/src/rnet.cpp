@@ -59,9 +59,11 @@ bool pumping = false, loading = false, isPlayback = false;
 int capacity = MAXPLAYERS, local = 0, recordView = -1;
 int32_t packetCopies = 1, snapshotRate = 20;
 uint32_t generation = 0, serverTick = 0, snapshotSequence = 0, inputSequence = 0;
-uint32_t lastSnapshot = 0, connectStart = 0, playbackStart = 0, lastApplied = 0;
+uint32_t connectStart = 0, playbackStart = 0, lastApplied = 0;
 uint32_t playbackProtocol = Protocol;
 double nextTick = 0, nextSnapshot = 0;
+uint32_t presentationTick = 0;
+double presentationTime = 0, presentationInterval = 0;
 std::string remote, pendingConnect, currentMap, pendingMap, lastError, pendingError, loadedMapPath;
 char serverPassword[sizeof(g_netPassword)] = {};
 std::string passwordRetryAddress;
@@ -177,6 +179,7 @@ void spawn(int p) {
 void clearHistory() {
     for (auto& state : history) state = State{};
     snapshotSequence = lastApplied = inputSequence = 0;
+    presentationTime = presentationInterval = 0;
     localCommands.clear();
     for (auto& slot : slots) {
         slot.acknowledged = slot.applied = 0;
@@ -483,8 +486,16 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
         // cannot stall until the next map.
         bool const cinematic = rules::cinematicPlaying();
         if (!(cinematic ? validate(canonical, error) : apply(canonical, local, error))) { fail("Invalid server snapshot: " + error); return; }
+        if (cinematic) {
+            presentationTime = presentationInterval = 0;
+        } else {
+            uint32_t const tickSpan = time - presentationTick;
+            presentationInterval = presentationTime > 0 && tickSpan <= TickRate ? tickSpan * 1000.0 / TickRate : 0;
+            presentationTime = timerGetFractionalTicks();
+            presentationTick = time;
+        }
         history[seq % HistorySize] = State{seq, canonical};
-        lastApplied = seq; serverTick = time; lastSnapshot = timerGetTicks();
+        lastApplied = seq; serverTick = time;
         while (!localCommands.empty() && !netwire::newer(localCommands.front().sequence, applied)) localCommands.pop_front();
         if (!cinematic) for (auto const& cmd : localCommands) predict(cmd.input);
         netwire::Writer ack; ack.u32(seq); send(-1, SnapshotAck, ack.data);
@@ -624,6 +635,11 @@ bool client() { return running && g_netClient != nullptr; }
 bool dedicated() { return isDedicated; }
 bool playback() { return isPlayback; }
 bool inGame() { return loaded && !loading && (server() || lastApplied); }
+int snapshotInterpolationFraction() {
+    if (presentationInterval <= 0) return 65536;
+    auto const elapsed = timerGetFractionalTicks() - presentationTime;
+    return int(65536 * clamp(elapsed / presentationInterval, 0.0, 1.0));
+}
 uint32_t tick() { return serverTick; }
 uint32_t mapSerial() { return generation; }
 int localPlayer() { return dedicated() ? -1 : local; }

@@ -1240,6 +1240,11 @@ static struct
     int16_t visibility = kNoExplosionFlash;
 } g_networkExplosionFlash;
 
+static fix16_t G_InterpolatedPlayerAngle(DukePlayer_t const& player, int ratio)
+{
+    return player.oq16ang + mulscale16(((player.q16ang + F16(1024) - player.oq16ang) & 0x7ffffff) - F16(1024), ratio);
+}
+
 void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
 {
     DukePlayer_t *const pPlayer = g_player[playerNum].ps;
@@ -1300,6 +1305,10 @@ void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
         smoothRatio = 65536;
     else
         smoothRatio = calc_smoothratio(totalclock, ototalclock);
+
+    bool const snapshotView = rnet::playback() || (rnet::client() && playerNum != myconnectindex);
+    int const cameraRatio = snapshotView && !ud.pause_on && pPlayer->on_crane < 0
+        ? rnet::snapshotInterpolationFraction() : smoothRatio;
 
     bool const fogVisibility = RRRA && g_fogType;
     int playerVis = pPlayer->visibility;
@@ -1543,7 +1552,7 @@ void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
             )
             {
 #ifdef USE_OPENGL
-                renderSetRollAngle(pPlayer->orotscrnang + mulscale16(((pPlayer->rotscrnang - pPlayer->orotscrnang + 1024)&2047)-1024, smoothRatio));
+                renderSetRollAngle(pPlayer->orotscrnang + mulscale16(((pPlayer->rotscrnang - pPlayer->orotscrnang + 1024)&2047)-1024, cameraRatio));
 #endif
                 // Snapshot playback advances the previous roll when a snapshot arrives.
                 if (!network || rnet::server())
@@ -1575,21 +1584,19 @@ void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
             }
             else
             {
-                vec3_t const camVect = { pPlayer->opos.x + mulscale16(pPlayer->pos.x - pPlayer->opos.x, smoothRatio),
-                                         pPlayer->opos.y + mulscale16(pPlayer->pos.y - pPlayer->opos.y, smoothRatio),
-                                         pPlayer->opos.z + mulscale16(pPlayer->pos.z - pPlayer->opos.z, smoothRatio) };
+                vec3_t const camVect = { pPlayer->opos.x + mulscale16(pPlayer->pos.x - pPlayer->opos.x, cameraRatio),
+                                         pPlayer->opos.y + mulscale16(pPlayer->pos.y - pPlayer->opos.y, cameraRatio),
+                                         pPlayer->opos.z + mulscale16(pPlayer->pos.z - pPlayer->opos.z, cameraRatio) };
 
                 CAMERA(pos)      = camVect;
-                CAMERA(q16ang)   = pPlayer->oq16ang
-                                 + mulscale16(((pPlayer->q16ang + F16(1024) - pPlayer->oq16ang) & 0x7FFFFFF) - F16(1024), smoothRatio)
-                                 + fix16_from_int(pPlayer->look_ang);
+                CAMERA(q16ang)   = G_InterpolatedPlayerAngle(*pPlayer, cameraRatio) + fix16_from_int(pPlayer->look_ang);
                 CAMERA(q16horiz) = pPlayer->oq16horiz + pPlayer->oq16horizoff
-                                 + mulscale16((pPlayer->q16horiz + pPlayer->q16horizoff - pPlayer->oq16horiz - pPlayer->oq16horizoff), smoothRatio);
+                                 + mulscale16((pPlayer->q16horiz + pPlayer->q16horizoff - pPlayer->oq16horiz - pPlayer->oq16horizoff), cameraRatio);
             }
 
             if (ud.viewbob)
             {
-                int zAdd = (pPlayer->opyoff + mulscale16(pPlayer->pyoff-pPlayer->opyoff, smoothRatio));
+                int zAdd = (pPlayer->opyoff + mulscale16(pPlayer->pyoff-pPlayer->opyoff, cameraRatio));
 
                 if (pPlayer->over_shoulder_on)
                     zAdd >>= 3;
@@ -5300,6 +5307,11 @@ void G_DoSpriteAnimations(int32_t ourx, int32_t oury, int32_t ourz, int32_t oura
 #ifdef LEGACY_ROR
     ror_sprite = -1;
 #endif
+    bool const snapshotClient = rnet::client();
+    bool const snapshotPlayback = rnet::playback();
+    int const snapshotRatio = (snapshotClient || snapshotPlayback) && !ud.pause_on
+        ? rnet::snapshotInterpolationFraction() : smoothratio;
+
     for (j=spritesortcnt-1; j>=0; j--)
     {
         auto const t = &tsprite[j];
@@ -5488,14 +5500,19 @@ default_case1:
             ? P_GetP(pSprite) : -1;
         const DukePlayer_t *const ps = bodyPlayer >= 0 ? g_player[bodyPlayer].ps : nullptr;
         bool const downedBody = ps && ps->i == i && rnet::rules::downed(bodyPlayer);
+        bool const snapshotBody = ps && ps->i == i && !downedBody && ps->newowner == -1
+            && (snapshotPlayback || (snapshotClient && bodyPlayer != myconnectindex));
 
         // Downed players skip normal movement updates. Interpolating from the
         // last standing position would replay that movement every frame cycle.
         if (!downedBody && ps && ps->newowner == -1)
         {
-            t->x -= mulscale16(65536-smoothratio,ps->pos.x-ps->opos.x);
-            t->y -= mulscale16(65536-smoothratio,ps->pos.y-ps->opos.y);
-            t->z = ps->opos.z + mulscale16(smoothratio,ps->pos.z-ps->opos.z) + (40<<8);
+            int const ratio = snapshotBody ? snapshotRatio : smoothratio;
+            t->x -= mulscale16(65536-ratio,ps->pos.x-ps->opos.x);
+            t->y -= mulscale16(65536-ratio,ps->pos.y-ps->opos.y);
+            t->z = ps->opos.z + mulscale16(ratio,ps->pos.z-ps->opos.z) + (40<<8);
+            if (snapshotBody)
+                t->ang = (t->ang + fix16_to_int(G_InterpolatedPlayerAngle(*ps, ratio)) - fix16_to_int(ps->q16ang)) & 2047;
 
             if (RR)
             {
@@ -5796,9 +5813,9 @@ default_case1:
 
             if (!downedBody && g_player[playerNum].ps->over_shoulder_on > 0 && g_player[playerNum].ps->newowner < 0)
             {
-                t->ang = fix16_to_int(
-                g_player[playerNum].ps->q16ang
-                + mulscale16((((g_player[playerNum].ps->q16ang + 1024 - g_player[playerNum].ps->oq16ang) & 2047) - 1024), smoothratio));
+                if (!snapshotBody)
+                    t->ang = fix16_to_int(g_player[playerNum].ps->q16ang
+                        + mulscale16((((g_player[playerNum].ps->q16ang + 1024 - g_player[playerNum].ps->oq16ang) & 2047) - 1024), smoothratio));
 #ifdef USE_OPENGL
                 if (bpp > 8 && usemodels && md_tilehasmodel(t->picnum, t->pal) >= 0)
                 {
@@ -5825,7 +5842,8 @@ default_case1:
                 else
 #endif
                     t->cstat |= 2;
-                if (screenpeek == myconnectindex && (rnet::client() || (!rnet::active() && numplayers >= 2)))
+                if (screenpeek == myconnectindex && ((snapshotClient && playerNum == myconnectindex)
+                    || (!rnet::active() && numplayers >= 2)))
                 {
                     t->x = omypos.x+mulscale16(mypos.x-omypos.x,smoothratio);
                     t->y = omypos.y+mulscale16(mypos.y-omypos.y,smoothratio);
@@ -6237,8 +6255,11 @@ default_case2:
             else
 #endif
             {
-                int const viewAng = ((l > 4 && l != 8) || action_flags & AF_VIEWPOINT) ? getangle(pSprite->x-ourx, pSprite->y-oury) : oura;
-                int const angDiff = invertp ? viewAng - pSprite->ang : pSprite->ang - viewAng;
+                int const viewX = snapshotBody ? t->x : pSprite->x;
+                int const viewY = snapshotBody ? t->y : pSprite->y;
+                int const spriteAng = snapshotBody ? t->ang : pSprite->ang;
+                int const viewAng = ((l > 4 && l != 8) || action_flags & AF_VIEWPOINT) ? getangle(viewX-ourx, viewY-oury) : oura;
+                int const angDiff = invertp ? viewAng - spriteAng : spriteAng - viewAng;
 
                 switch (l)
                 {
