@@ -20,6 +20,9 @@ namespace
 {
 NetLagHistory gHistory;
 constexpr unsigned kMask = kNetLagSamples - 1;
+constexpr unsigned kDefaultSnapshotIntervalMs = 50;
+uint32_t gLastSnapshotTick = 0;
+unsigned gSnapshotIntervalMs = kDefaultSnapshotIntervalMs;
 
 void AddSnapshot(int ping, bool delayed)
 {
@@ -53,25 +56,51 @@ void Line(int x, int y1, int y2, palette_t color)
 #endif
 } // namespace
 
-void netLagReset() { gHistory = NetLagHistory{}; }
+void netLagReset()
+{
+    gHistory = NetLagHistory{};
+    gLastSnapshotTick = 0;
+    gSnapshotIntervalMs = kDefaultSnapshotIntervalMs;
+}
 
 void netLagFrame(int timingOffsetMs)
 {
     gHistory.frameMs[gHistory.frameCount++ & kMask] = std::max(-60000, std::min(60000, timingOffsetMs));
 }
 
-void netLagometerSnapshot(int pingMs, int dropped, bool rateDelayed)
+void netLagometerSnapshot(int pingMs, int dropped, bool rateDelayed, uint32_t serverTick, unsigned serverTickRate)
 {
+    uint32_t const tickDelta = serverTick - gLastSnapshotTick;
+    if (serverTickRate && gHistory.active && tickDelta && tickDelta < 0x80000000u)
+    {
+        uint64_t const snapshots = uint64_t(std::max(0, dropped)) + 1;
+        uint64_t const intervalMs = uint64_t(tickDelta) * 1000 / (serverTickRate * snapshots);
+        gSnapshotIntervalMs = unsigned(std::max<uint64_t>(1, std::min<uint64_t>(1000, intervalMs)));
+    }
+    gLastSnapshotTick = serverTick;
     // A hostile or stale sequence gap cannot turn a diagnostics update into an
     // unbounded loop. Only the last history window can be drawn in any case.
     int const visibleDrops = std::max(0, std::min(int(kNetLagSamples), dropped));
     for (int i = 0; i < visibleDrops; ++i) AddSnapshot(-1, false);
     AddSnapshot(std::max(0, std::min(60000, pingMs)), rateDelayed);
+    netLagometerDisconnect(false);
     gHistory.active = true;
 }
 
+void netLagometerSnapshotAge(uint32_t ageMs)
+{
+    gHistory.interrupted = gHistory.active && ageMs > std::max(1000u, 2 * gSnapshotIntervalMs);
+    // Show missed updates during a stall. When a snapshot arrives, its
+    // sequence gap replaces these estimates with the actual loss count.
+    gHistory.missingSnapshots = gHistory.interrupted ? std::min(kNetLagSamples, ageMs / gSnapshotIntervalMs) : 0;
+}
+
 void netLagometerCommandAck(unsigned pending) { gHistory.pendingCommands = pending; }
-void netLagometerDisconnect(bool interrupted) { gHistory.interrupted = interrupted; }
+void netLagometerDisconnect(bool interrupted)
+{
+    gHistory.interrupted = interrupted;
+    if (!interrupted) gHistory.missingSnapshots = 0;
+}
 const NetLagHistory &netLagHistory() { return gHistory; }
 
 void netLagDraw(int playerHudHeight)
@@ -101,7 +130,9 @@ void netLagDraw(int playerHudHeight)
         palette_t const green = Color(32, 224, 64);
         palette_t const red = Color(255, 32, 32);
         uint64_t const frameCount = std::min<uint64_t>(gHistory.frameCount, kNetLagSamples);
-        uint64_t const snapshotCount = std::min<uint64_t>(gHistory.snapshotCount, kNetLagSamples);
+        unsigned const missingSnapshots = gHistory.missingSnapshots;
+        uint64_t const recordedCount = std::min<uint64_t>(gHistory.snapshotCount, kNetLagSamples - missingSnapshots);
+        uint64_t const snapshotCount = recordedCount + missingSnapshots;
         // This is a full-screen HUD element, like the flags. Give the line
         // primitives full-screen clipping, including software column bounds.
         int32_t const oldWx1 = wx1, oldWy1 = wy1, oldWx2 = wx2, oldWy2 = wy2;
@@ -132,7 +163,8 @@ void netLagDraw(int playerHudHeight)
             }
             if (age < snapshotCount)
             {
-                auto const &sample = gHistory.snapshots[(gHistory.snapshotCount - 1 - age) & kMask];
+                auto const sample = age < missingSnapshots ? NetLagSample{-1, false}
+                    : gHistory.snapshots[(gHistory.snapshotCount - 1 - (age - missingSnapshots)) & kMask];
                 int const pixels = sample.pingMs < 0 ? pingRange
                     : std::max(1, std::min(pingRange, sample.pingMs * pingRange / 900));
                 Line(at, y + height - pixels, y + height,
@@ -141,13 +173,13 @@ void netLagDraw(int playerHudHeight)
         }
         wx1 = oldWx1; wy1 = oldWy1; wx2 = oldWx2; wy2 = oldWy2;
         startumost = oldUpper; startdmost = oldLower;
-        int lost = 0, received = 0, ping = 0;
-        for (uint64_t age = 0; age < snapshotCount; ++age)
+        int lost = int(missingSnapshots);
+        for (uint64_t age = 0; age < recordedCount; ++age)
         {
             auto const &sample = gHistory.snapshots[(gHistory.snapshotCount - 1 - age) & kMask];
             if (sample.pingMs < 0) ++lost;
-            else if (!received++) ping = sample.pingMs;
         }
+        int const ping = gHistory.snapshotCount ? gHistory.snapshots[(gHistory.snapshotCount - 1) & kMask].pingMs : 0;
         char label[64];
         std::snprintf(label, sizeof(label), "%d ms %d%%", ping,
             snapshotCount ? lost * 100 / int(snapshotCount) : 0);

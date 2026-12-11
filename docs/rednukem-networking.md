@@ -359,9 +359,17 @@ standard-input pipe. Set packet copies and snapshot rate with the
 | Command or setting | Purpose |
 | --- | --- |
 | `net_status` | Session role, map generation, server tick, players, rules, life states, and snapshot diagnostics. |
+| `net_fakelag 100` | Add a fixed 100 ms delay per incoming or outgoing UDP datagram. Range 0–999 ms. |
+| `net_fakejitter 50` | Add an independently chosen delay of 0–50 ms per datagram on top of `net_fakelag`. Range 0–999 ms. |
+| `net_fakeloss 5` | Independently drop 5% of incoming and outgoing datagrams on average. Range 0–100%. |
 | `net_disconnect` | Leave the session or packet-demo playback. |
 | `net_audiostatus` | Logical sound instances, loops, and received/playback counts. |
 | `quit` | Exit the game or dedicated server. |
+
+Use the three `net_fake*` commands on either end of a localhost session to
+exercise the client lagometer with simulated network conditions. Each setting
+applies to the game process where you enter it and defaults to `0`. The graph
+shows measured round-trip latency and snapshot loss.
 
 The wire format encodes numeric fields explicitly in little-endian order.
 Full/delta snapshots use the shared LZ4 codec, with acknowledged baselines and

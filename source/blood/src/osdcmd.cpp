@@ -26,6 +26,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "keyboard.h"
 #include "control.h"
 #include "osd.h"
+#include "osd_netemulation.h"
 #include "compat.h"
 #include "mmulti.h"
 #include "fx_man.h"
@@ -1384,6 +1385,9 @@ int32_t registerosdcommands(void)
                 OSD_RegisterCvar(&cv, osdcmd_cvar_set); break;
         }
     }
+#ifndef NETCODE_DISABLE
+    OSD_RegisterNetEmulationCommands();
+#endif
     OSD_RegisterFunction("net_status", "net_status: show session and prediction statistics", osdcmd_net_status);
     OSD_RegisterFunction("net_stun_status", "net_stun_status: show public UDP endpoint discovery; STUN does not prove incoming reachability", osdcmd_net_stun_status);
     OSD_RegisterFunction("discord_status", "discord_status: show Discord connection and configuration status", osdcmd_discord_status);

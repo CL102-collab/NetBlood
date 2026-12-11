@@ -45,3 +45,7 @@ EOF
     "$repo/tests/network/transport.cpp" "$build_dir/enet.o" \
     ${LDFLAGS:-} -pthread -o "$build_dir/transport-test"
 "$build_dir/transport-test"
+"${CXX:-c++}" -std=c++11 -O1 -g $sanitize -Wall -Wextra -Werror \
+    ${CPPFLAGS:-} ${CXXFLAGS:-} -I"$repo/source/build/include" \
+    "$repo/tests/network/net-emulation.cpp" ${LDFLAGS:-} -o "$build_dir/net-emulation-test"
+"$build_dir/net-emulation-test"

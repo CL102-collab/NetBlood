@@ -719,6 +719,12 @@ extern "C" {
     /** Callback for intercepting received raw UDP packets. Should return 1 to intercept, 0 to ignore, or -1 to propagate an error. */
     typedef int (ENET_CALLBACK * ENetInterceptCallback)(struct _ENetHost *host, void *event);
 
+    typedef struct _ENetDelayedDatagramQueue {
+        ENetList datagrams;
+        size_t count;
+        size_t dataLength;
+    } ENetDelayedDatagramQueue;
+
     /** An ENet host for communicating with peers.
      *
      * No fields should be modified unless otherwise stated.
@@ -772,6 +778,9 @@ extern "C" {
         size_t                duplicatePeers;     /**< optional number of allowed peers from duplicate IPs, defaults to ENET_PROTOCOL_MAXIMUM_PEER_ID */
         size_t                maximumPacketSize;  /**< the maximum allowable packet size that may be sent or received on a peer */
         size_t                maximumWaitingData; /**< the maximum aggregate amount of buffer space a peer may use waiting for packets to be delivered */
+        ENetDelayedDatagramQueue delayedIncoming;
+        ENetDelayedDatagramQueue delayedOutgoing;
+        enet_uint32           emulationRandomSeed;
     } ENetHost;
 
     /**
@@ -949,6 +958,10 @@ extern "C" {
     ENET_API ENetPeer * enet_host_connect(ENetHost *, ENetAddress *, size_t, enet_uint32);
     ENET_API int        enet_host_check_events(ENetHost *, ENetEvent *);
     ENET_API int        enet_host_service(ENetHost *, ENetEvent *, enet_uint32);
+    /** Process-wide emulation settings applied to new datagrams at each ENet host. */
+    ENET_API void       enet_netEmulationSetLag(int milliseconds);
+    ENET_API void       enet_netEmulationSetJitter(int milliseconds);
+    ENET_API void       enet_netEmulationSetLoss(int percent);
     ENET_API int        enet_host_send_raw(ENetHost *, ENetAddress *, enet_uint8 *, size_t);
     ENET_API int        enet_host_send_raw_ex(ENetHost *host, ENetAddress* address, enet_uint8* data, size_t skipBytes, size_t bytesToSend);
     ENET_API void       enet_host_set_intercept(ENetHost *, const ENetInterceptCallback);
@@ -1305,6 +1318,184 @@ extern "C" {
         }
 
         return size;
+    }
+
+// =======================================================================//
+//
+// Datagram emulation
+//
+// =======================================================================//
+
+    typedef struct _ENetDelayedDatagram {
+        ENetListNode node;
+        ENetAddress address;
+        size_t dataLength;
+        enet_uint32 deliveryTime;
+        int hasAddress;
+    } ENetDelayedDatagram;
+
+    static int enet_emulationLag;
+    static int enet_emulationJitter;
+    static int enet_emulationLoss;
+
+    void enet_netEmulationSetLag(int milliseconds) {
+        if (milliseconds >= 0 && milliseconds <= 999) {
+            ENET_ATOMIC_WRITE(&enet_emulationLag, milliseconds);
+        }
+    }
+
+    void enet_netEmulationSetJitter(int milliseconds) {
+        if (milliseconds >= 0 && milliseconds <= 999) {
+            ENET_ATOMIC_WRITE(&enet_emulationJitter, milliseconds);
+        }
+    }
+
+    void enet_netEmulationSetLoss(int percent) {
+        if (percent >= 0 && percent <= 100) {
+            ENET_ATOMIC_WRITE(&enet_emulationLoss, percent);
+        }
+    }
+
+    static enet_uint32 enet_emulation_random(ENetHost *host, enet_uint32 limit) {
+        // Use a transport-only xorshift32 stream.
+        enet_uint32 state = host->emulationRandomSeed;
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        host->emulationRandomSeed = state;
+        return (enet_uint32) (((enet_uint64) state * limit) >> 32);
+    }
+
+    // A negative delay means the datagram was lost.
+    static int enet_emulation_delay(ENetHost *host) {
+        int loss = ENET_ATOMIC_READ(&enet_emulationLoss);
+        if (loss == 100 || (loss > 0 && enet_emulation_random(host, 100) < (enet_uint32) loss)) {
+            return -1;
+        }
+
+        int lag = ENET_ATOMIC_READ(&enet_emulationLag);
+        int jitter = ENET_ATOMIC_READ(&enet_emulationJitter);
+        return lag + (jitter > 0 ? (int) enet_emulation_random(host, jitter + 1) : 0);
+    }
+
+    static void enet_delayed_queue_insert(ENetDelayedDatagramQueue *queue, ENetAddress *address,
+                                          enet_uint32 deliveryTime, ENetBuffer *buffers,
+                                          size_t bufferCount, size_t dataLength) {
+        // Bound memory use for both peer traffic and any other datagrams received on the socket.
+        if (queue->count >= 4096 || queue->dataLength + dataLength > ENET_HOST_DEFAULT_MAXIMUM_WAITING_DATA) {
+            return;
+        }
+
+        ENetDelayedDatagram *datagram = (ENetDelayedDatagram *) enet_malloc(sizeof(*datagram) + dataLength);
+        if (datagram == NULL) {
+            return;
+        }
+
+        datagram->hasAddress = address != NULL;
+        if (datagram->hasAddress) {
+            datagram->address = *address;
+        }
+        datagram->dataLength = dataLength;
+        datagram->deliveryTime = deliveryTime;
+
+        enet_uint8 *data = (enet_uint8 *) (datagram + 1);
+        for (size_t i = 0; i < bufferCount; ++i) {
+            if (buffers[i].dataLength != 0) {
+                memcpy(data, buffers[i].data, buffers[i].dataLength);
+                data += buffers[i].dataLength;
+            }
+        }
+
+        // Scan from the back so fixed delay appends in arrival order.
+        ENetListIterator position = enet_list_end(&queue->datagrams);
+        ENetListIterator previous = enet_list_previous(position);
+        while (previous != enet_list_end(&queue->datagrams) &&
+               ENET_TIME_LESS(deliveryTime, ((ENetDelayedDatagram *) previous)->deliveryTime)) {
+            position = previous;
+            previous = enet_list_previous(previous);
+        }
+        enet_list_insert(position, datagram);
+        ++queue->count;
+        queue->dataLength += dataLength;
+    }
+
+    static ENetDelayedDatagram *enet_delayed_queue_take(ENetDelayedDatagramQueue *queue, enet_uint32 now) {
+        if (enet_list_empty(&queue->datagrams)) {
+            return NULL;
+        }
+
+        ENetDelayedDatagram *datagram = (ENetDelayedDatagram *) enet_list_begin(&queue->datagrams);
+        if (ENET_TIME_LESS(now, datagram->deliveryTime)) {
+            return NULL;
+        }
+
+        enet_list_remove(&datagram->node);
+        --queue->count;
+        queue->dataLength -= datagram->dataLength;
+        return datagram;
+    }
+
+    static void enet_delayed_queue_clear(ENetDelayedDatagramQueue *queue) {
+        while (!enet_list_empty(&queue->datagrams)) {
+            enet_free(enet_list_remove(enet_list_begin(&queue->datagrams)));
+        }
+    }
+
+    static enet_uint32 enet_delayed_queue_wait(ENetDelayedDatagramQueue *queue, enet_uint32 now, enet_uint32 wait) {
+        if (enet_list_empty(&queue->datagrams)) {
+            return wait;
+        }
+
+        ENetDelayedDatagram *datagram = (ENetDelayedDatagram *) enet_list_begin(&queue->datagrams);
+        if (ENET_TIME_GREATER_EQUAL(now, datagram->deliveryTime)) {
+            return 0;
+        }
+
+        enet_uint32 untilDelivery = datagram->deliveryTime - now;
+        return untilDelivery < wait ? untilDelivery : wait;
+    }
+
+    static enet_uint32 enet_emulation_wait(ENetHost *host, enet_uint32 wait) {
+        wait = enet_delayed_queue_wait(&host->delayedIncoming, host->serviceTime, wait);
+        return enet_delayed_queue_wait(&host->delayedOutgoing, host->serviceTime, wait);
+    }
+
+    static int enet_emulation_send(ENetHost *host, ENetAddress *address, ENetBuffer *buffers, size_t bufferCount) {
+        int delay = enet_emulation_delay(host);
+        if (delay == 0) {
+            return enet_socket_send(host->socket, address, buffers, bufferCount);
+        }
+
+        size_t dataLength = 0;
+        for (size_t i = 0; i < bufferCount; ++i) {
+            if (buffers[i].dataLength > UINT16_MAX - dataLength) {
+                return -1;
+            }
+            dataLength += buffers[i].dataLength;
+        }
+
+        if (delay > 0) {
+            enet_delayed_queue_insert(&host->delayedOutgoing, address, enet_time_get() + (enet_uint32) delay,
+                                      buffers, bufferCount, dataLength);
+        }
+
+        // Keep ENet's send timestamp and retry behavior for a datagram sent over a lossy link.
+        return (int) dataLength;
+    }
+
+    static int enet_emulation_flush(ENetHost *host) {
+        ENetDelayedDatagram *datagram;
+        while ((datagram = enet_delayed_queue_take(&host->delayedOutgoing, host->serviceTime)) != NULL) {
+            ENetBuffer buffer;
+            buffer.data = datagram + 1;
+            buffer.dataLength = datagram->dataLength;
+            int sent = enet_socket_send(host->socket, datagram->hasAddress ? &datagram->address : NULL, &buffer, 1);
+            enet_free(datagram);
+            if (sent < 0) {
+                return -1;
+            }
+        }
+        return 0;
     }
 
 // =======================================================================//
@@ -2641,16 +2832,37 @@ extern "C" {
 
     static int enet_protocol_receive_incoming_commands(ENetHost *host, ENetEvent *event) {
         int packets;
+        int emulating = !enet_list_empty(&host->delayedIncoming.datagrams);
 
         for (packets = 0; packets < 256; ++packets) {
             int receivedLength;
-            ENetBuffer buffer;
+            ENetAddress address;
+            ENetDelayedDatagram *datagram = enet_delayed_queue_take(&host->delayedIncoming, host->serviceTime);
 
-            buffer.data       = host->packetData[0];
-            // buffer.dataLength = sizeof (host->packetData[0]);
-            buffer.dataLength = host->mtu;
+            if (datagram != NULL) {
+                address = datagram->address;
+                receivedLength = (int) datagram->dataLength;
+                memcpy(host->packetData[0], datagram + 1, datagram->dataLength);
+                enet_free(datagram);
+            } else {
+                ENetBuffer buffer;
+                buffer.data = host->packetData[0];
+                buffer.dataLength = host->mtu;
+                receivedLength = enet_socket_receive(host->socket, &address, &buffer, 1);
 
-            receivedLength    = enet_socket_receive(host->socket, &host->receivedAddress, &buffer, 1);
+                if (receivedLength > 0) {
+                    int delay = enet_emulation_delay(host);
+                    if (delay != 0) {
+                        emulating = 1;
+                        if (delay > 0) {
+                            buffer.dataLength = receivedLength;
+                            enet_delayed_queue_insert(&host->delayedIncoming, &address,
+                                                      enet_time_get() + (enet_uint32) delay, &buffer, 1, receivedLength);
+                        }
+                        continue;
+                    }
+                }
+            }
 
             if (receivedLength == -2)
                 continue;
@@ -2663,6 +2875,7 @@ extern "C" {
                 return 0;
             }
 
+            host->receivedAddress    = address;
             host->receivedData       = host->packetData[0];
             host->receivedDataLength = receivedLength;
 
@@ -2698,7 +2911,7 @@ extern "C" {
             }
         }
 
-        return -1;
+        return emulating ? 0 : -1;
     } /* enet_protocol_receive_incoming_commands */
 
     static void enet_protocol_send_acknowledgements(ENetHost *host, ENetPeer *peer) {
@@ -3014,6 +3227,10 @@ extern "C" {
         ENetPeer *currentPeer;
         int sentLength;
         size_t shouldCompress = 0;
+        if (enet_emulation_flush(host) < 0) {
+            return -1;
+        }
+
         host->continueSending = 1;
 
         while (host->continueSending)
@@ -3138,7 +3355,7 @@ extern "C" {
                 }
 
                 currentPeer->lastSendTime = host->serviceTime;
-                sentLength = enet_socket_send(host->socket, &currentPeer->address, host->buffers, host->bufferCount);
+                sentLength = enet_emulation_send(host, &currentPeer->address, host->buffers, host->bufferCount);
                 if (sentLength < 0) {
                     enet_protocol_remove_sent_unreliable_commands(currentPeer);
                     return -1;
@@ -3156,8 +3373,8 @@ extern "C" {
                     enet_uint32 copy;
                     enet_uint32 copies = host->packetCopies > 8 ? 8 : host->packetCopies;
                     for (copy = 1; copy < copies; ++copy) {
-                        int duplicateLength = enet_socket_send(host->socket, &currentPeer->address,
-                                                              host->buffers, host->bufferCount);
+                        int duplicateLength = enet_emulation_send(host, &currentPeer->address,
+                                                                 host->buffers, host->bufferCount);
                         /* A redundant copy is best effort if the socket is full;
                          * the first copy has already been accepted for delivery. */
                         if (duplicateLength <= 0) break;
@@ -3218,6 +3435,7 @@ extern "C" {
      */
     int enet_host_service(ENetHost *host, ENetEvent *event, enet_uint32 timeout) {
         enet_uint32 waitCondition;
+        int waitingForDatagram;
 
         if (event != NULL) {
             event->type   = ENET_EVENT_TYPE_NONE;
@@ -3315,20 +3533,30 @@ extern "C" {
             }
 
             do {
+                enet_uint32 remaining;
+                enet_uint32 waitTime;
                 host->serviceTime = enet_time_get();
 
                 if (ENET_TIME_GREATER_EQUAL(host->serviceTime, timeout)) {
                     return 0;
                 }
 
+                remaining = ENET_TIME_DIFFERENCE(timeout, host->serviceTime);
+                waitTime = enet_emulation_wait(host, remaining);
+                waitingForDatagram = waitTime < remaining;
+                waitCondition = ENET_SOCKET_WAIT_NONE;
+                if (waitTime == 0) {
+                    break;
+                }
+
                 waitCondition = ENET_SOCKET_WAIT_RECEIVE | ENET_SOCKET_WAIT_INTERRUPT;
-                if (enet_socket_wait(host->socket, &waitCondition, ENET_TIME_DIFFERENCE(timeout, host->serviceTime)) != 0) {
+                if (enet_socket_wait(host->socket, &waitCondition, waitTime) != 0) {
                     return -1;
                 }
             } while (waitCondition & ENET_SOCKET_WAIT_INTERRUPT);
 
             host->serviceTime = enet_time_get();
-        } while (waitCondition & ENET_SOCKET_WAIT_RECEIVE);
+        } while ((waitCondition & ENET_SOCKET_WAIT_RECEIVE) || waitingForDatagram);
 
         return 0;
     } /* enet_host_service */
@@ -4435,6 +4663,7 @@ extern "C" {
         host->randomSeed                    = (enet_uint32) (size_t) host;
         host->randomSeed                    += enet_host_random_seed();
         host->randomSeed                    = (host->randomSeed << 16) | (host->randomSeed >> 16);
+        host->emulationRandomSeed           = host->randomSeed | 1;
         host->channelLimit                  = channelLimit;
         host->incomingBandwidth             = incomingBandwidth;
         host->outgoingBandwidth             = outgoingBandwidth;
@@ -4466,6 +4695,8 @@ extern "C" {
         host->intercept                     = NULL;
 
         enet_list_clear(&host->dispatchQueue);
+        enet_list_clear(&host->delayedIncoming.datagrams);
+        enet_list_clear(&host->delayedOutgoing.datagrams);
 
         for (currentPeer = host->peers; currentPeer < &host->peers[host->peerCount]; ++currentPeer) {
             currentPeer->host = host;
@@ -4497,6 +4728,8 @@ extern "C" {
         }
 
         enet_socket_destroy(host->socket);
+        enet_delayed_queue_clear(&host->delayedIncoming);
+        enet_delayed_queue_clear(&host->delayedOutgoing);
 
         for (currentPeer = host->peers; currentPeer < &host->peers[host->peerCount]; ++currentPeer) {
             enet_peer_reset(currentPeer);
@@ -4630,7 +4863,7 @@ extern "C" {
         ENetBuffer buffer;
         buffer.data = data;
         buffer.dataLength = dataLength;
-        return enet_socket_send(host->socket, address, &buffer, 1);
+        return enet_emulation_send(host, address, &buffer, 1);
     }
 
     /** Sends raw data to specified address with extended arguments. Allows to send only part of data, handy for other programming languages.
@@ -4648,7 +4881,7 @@ extern "C" {
         ENetBuffer buffer;
         buffer.data = data + skipBytes;
         buffer.dataLength = bytesToSend;
-        return enet_socket_send(host->socket, address, &buffer, 1);
+        return enet_emulation_send(host, address, &buffer, 1);
     }
 
     /** Sets intercept callback for the host.

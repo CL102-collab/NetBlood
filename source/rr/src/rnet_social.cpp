@@ -738,10 +738,9 @@ void snapshot(uint32_t sequence, unsigned pending, bool rateDelayed)
     }
     uint32_t gap = haveSnapshot ? sequence - snapshotSequence : 1;
     if (haveSnapshot && (gap == 0 || gap > 0x7fffffffu)) return;
-    netLagometerSnapshot(ping(localPlayer()), int(std::min(128u,gap-1)), rateDelayed);
+    netLagometerSnapshot(ping(localPlayer()), int(gap - 1), rateDelayed, rnet::tick(), TickRate);
     netLagometerCommandAck(pending);
     snapshotSequence = sequence; snapshotTime = timerGetTicks(); haveSnapshot = true;
-    netLagometerDisconnect(false);
 }
 
 void frame(int timingOffsetMs) { netLagFrame(timingOffsetMs); }
@@ -780,7 +779,8 @@ void draw()
     {
         uint32_t age = timerGetTicks() - snapshotTime;
         netLagFrame(int(std::min(age,60000u)) - int(1000/TickRate));
-        netLagometerDisconnect(age > 1000 && inGame());
+        bool const expectingSnapshots = inGame() && !rules::intermission() && !rules::cinematicPlaying();
+        netLagometerSnapshotAge(expectingSnapshots ? age : 0);
         netLagDraw(scale(ydim, fragbarheight(), 200));
     }
     drawMatchOverlay(drawScores);

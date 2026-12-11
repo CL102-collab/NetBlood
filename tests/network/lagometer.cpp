@@ -27,5 +27,22 @@ int main()
     CHECK(history.pendingCommands == 17 && history.interrupted);
     netLagometerDisconnect(false); CHECK(!history.interrupted);
     netLagReset(); CHECK(!history.active && !history.pendingCommands && !history.frameCount && !history.snapshotCount);
-    std::puts("PASS: lagometer frame/RTT/loss samples, flags, bounded gaps, ring wrap and reset");
+    netLagometerSnapshotAge(5000);
+    CHECK(!history.interrupted && !history.missingSnapshots);
+    netLagometerSnapshot(28, 0, false, 30, 30);
+    netLagometerSnapshot(32, 0, false, 60, 30);
+    netLagometerSnapshotAge(1500);
+    CHECK(!history.interrupted && !history.missingSnapshots);
+    netLagometerSnapshotAge(3100);
+    CHECK(history.interrupted && history.missingSnapshots == 3 && history.snapshotCount == 2);
+    netLagometerSnapshotAge(0);
+    CHECK(!history.interrupted && !history.missingSnapshots && history.snapshotCount == 2);
+    netLagometerSnapshotAge(200000);
+    CHECK(history.interrupted && history.missingSnapshots == kNetLagSamples);
+    netLagometerSnapshot(44, 2, false, 150, 30);
+    CHECK(!history.interrupted && !history.missingSnapshots && history.snapshotCount == 5);
+    CHECK(history.snapshots[2].pingMs == -1 && history.snapshots[3].pingMs == -1 && history.snapshots[4].pingMs == 44);
+    netLagometerSnapshotAge(3100);
+    CHECK(history.interrupted && history.missingSnapshots == 3 && history.snapshotCount == 5);
+    std::puts("PASS: lagometer frame/RTT/loss samples, bounded gaps, snapshot stalls, ring wrap and reset");
 }

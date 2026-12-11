@@ -2393,8 +2393,7 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
 #else
         int ping = 0;
 #endif
-        netLagometerSnapshot(ping, previous ? int(id - previous - 1) : 0);
-        netLagometerDisconnect(false);
+        netLagometerSnapshot(ping, previous ? int(id - previous - 1) : 0, false, tick, kTicsPerSec);
         // Packet demos store independent full snapshots, including ones received as deltas.
         Bytes fullPacked;
         bool  delta = false;
@@ -3694,6 +3693,11 @@ void netClientPump()
         }
         if (clientContentPrompt && !clientTransportConnected)
             failContentCheck({}, "The server disconnected during the mod check. Reconnect to try again.");
+        if (clientTransportConnected)
+        {
+            bool const expectingSnapshots = clientSnapshotReady && !gStartNewGame && !netIntermissionActive() && !netCinematicActive();
+            netLagometerSnapshotAge(expectingSnapshots ? timerGetTicks() - lastSnapshotTime : 0);
+        }
     }
     if (wasRecording && !netDemoIsRecording() && !netDemoLastError().empty())
         LOG_F(ERROR, "NET demo recording failed: %s", netDemoLastError().c_str());

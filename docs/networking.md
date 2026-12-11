@@ -505,6 +505,9 @@ game uses its usual in-game console. Settings can also be placed in
 | `net_packetcopies 1` | Total UDP datagrams per transmission, including the original. Range 1–8. |
 | `net_snapshotrate 20` | Server snapshots per second; range 1–30, default 20. Simulation stays at 30 Hz. |
 | `net_lagometer 1` | Enable the network graph; `0` hides it. |
+| `net_fakelag 100` | Add a fixed 100 ms delay per incoming or outgoing UDP datagram. Range 0–999 ms. |
+| `net_fakejitter 50` | Add an independently chosen delay of 0–50 ms per datagram on top of `net_fakelag`. Range 0–999 ms. |
+| `net_fakeloss 5` | Independently drop 5% of incoming and outgoing datagrams on average. Range 0–100%. |
 | `net_disconnect` | Leave the current network session or packet playback. |
 | `changelevel 1 2` | Server changes to episode 1, level 2. |
 | `map E1M2` | Server loads the named map. |
@@ -536,6 +539,11 @@ The graph follows the presentation used by Quake III Arena:
   acknowledgements stop arriving.
 
 It uses the shared HUD drawing path for software, Polymost, Polymer and Vulkan.
+Use the three `net_fake*` commands on either end of a localhost session to
+exercise the client graph with simulated network conditions. Each setting
+applies to the game process where you enter it and defaults to `0`. The graph
+shows measured round-trip latency and snapshot loss.
+
 Reference: id Software's
 [`CG_DrawLagometer`](https://github.com/id-Software/Quake-III-Arena/blob/master/code/cgame/cg_draw.c).
 

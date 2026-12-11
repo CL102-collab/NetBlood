@@ -101,12 +101,9 @@ struct Client::Impl
 
     void send()
     {
-        const auto bytes = bindingRequest(transaction);
+        auto bytes = bindingRequest(transaction);
         ENetAddress destination = endpoints[endpointIndex];
-        ENetBuffer buffer{};
-        buffer.data = const_cast<uint8_t*>(bytes.data());
-        buffer.dataLength = bytes.size();
-        enet_socket_send(host->socket, &destination, &buffer, 1);
+        enet_host_send_raw(host, &destination, bytes.data(), bytes.size());
         sent = true;
         lastSend = now;
     }
