@@ -146,6 +146,8 @@ enum MenuIndex_t {
     MENU_NETLISTENMAP   = 20025,
     MENU_NETLISTENPASSWORD = 20026,
     MENU_NETLISTENERROR = 20027,
+    MENU_DEMOPLAYER     = 20028,
+    MENU_PLAYDEMO       = 20029,
     MENU_DHHUNTING      = 30000,
     MENU_DHTARGET       = 30001,
     MENU_DHWEAPON       = 30002,
@@ -398,6 +400,7 @@ typedef enum MenuType_t
     TextForm,
     FileSelect,
     CdPlayer,
+    DemoPlayer,
 } MenuType_t;
 
 typedef struct MenuMenu_t
@@ -512,6 +515,10 @@ int G_CheckPlayerColor(int color);
 void Menu_Init(void);
 void Menu_Open(uint8_t playerID);
 void Menu_NetworkPasswordPrompt(bool incorrect);
+void Menu_OpenDemoBrowser(void);
+void Menu_CloseDemoPlayer(void);
+bool Menu_DemoPlayerMouse(vec2_t &pos, vec2_t &pressPos);
+bool Menu_DemoPlayerHover(vec2_t &pos);
 void Menu_Close(uint8_t playerID);
 void M_DisplayMenus(void);
 

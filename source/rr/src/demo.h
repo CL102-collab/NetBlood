@@ -57,6 +57,27 @@ void G_OpenDemoWrite(void);
 void Demo_PlayFirst(int32_t prof, int32_t exitafter);
 void Demo_SetFirst(const char *demostr);
 
+struct DemoPlayerStatus
+{
+    bool paused;
+    bool finished;
+    bool seeking;
+    int32_t currentTick;
+    int32_t totalTicks;
+    int32_t speedPercent;
+};
+
+bool Demo_OpenPlayer(const char *filename);
+void Demo_ClosePlayer();
+bool Demo_PlayerIsActive();
+DemoPlayerStatus Demo_GetPlayerStatus();
+const char *Demo_GetPlayerError();
+void Demo_SetPlayerMenuOpen(bool open);
+void Demo_SetPlayerPaused(bool paused);
+void Demo_SeekPlayer(int32_t tick);
+void Demo_StepPlayer(int32_t ticks);
+void Demo_SetPlayerSpeed(int32_t percent);
+
 int32_t Demo_IsProfiling(void);
 bool Demo_IsPlayingLegacyDuke(void);
 

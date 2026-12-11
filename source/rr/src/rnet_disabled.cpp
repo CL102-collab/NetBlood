@@ -82,5 +82,16 @@ bool argument(int, const char* const* argv, int& index)
 bool record(const char*) { unavailable(); return false; }
 void stopRecord() {}
 bool play(const char*) { unavailable(); return false; }
+bool canPlayDemos() { return false; }
+bool playDemo(const char*, std::string& error)
+{
+    error = "Packet demos require a build compiled with NETCODE=1.";
+    return false;
+}
+void stopDemo() {}
+DemoPlayback demoPlayback() { return {}; }
+void setDemoPaused(bool) {}
+void setDemoSpeed(double) {}
+void seekDemo(uint64_t) {}
 } // namespace rnet
 #endif

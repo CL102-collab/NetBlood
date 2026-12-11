@@ -74,4 +74,21 @@ bool argument(int argc, const char* const* argv, int& index);
 bool record(const char* path);
 void stopRecord();
 bool play(const char* path);
+
+// Interactive packet playback uses elapsed recording ticks across map changes.
+struct DemoPlayback
+{
+    bool active = false, paused = false, seeking = false;
+    uint64_t position = 0, duration = 0;
+    uint32_t tickRate = TickRate;
+    double speed = 1.0;
+    std::string error;
+};
+bool canPlayDemos();
+bool playDemo(const char* path, std::string& error);
+void stopDemo();
+DemoPlayback demoPlayback();
+void setDemoPaused(bool paused);
+void setDemoSpeed(double speed);
+void seekDemo(uint64_t position);
 }

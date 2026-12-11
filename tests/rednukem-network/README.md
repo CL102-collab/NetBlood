@@ -62,9 +62,14 @@ python3 tests/rednukem-network/revive-score.py --assets /path/to/duke3d
 python3 tests/rednukem-network/listen.py --assets /path/to/duke3d
 python3 tests/rednukem-network/input-gap.py --assets /path/to/duke3d
 python3 tests/rednukem-network/offline.py --assets /path/to/duke3d
+python3 tests/rednukem-network/demo-menu.py --assets /path/to/duke3d
 python3 tests/rednukem-network/legacy.py --assets /path/to/duke3d \
     --baseline-binary /path/to/pre-port/rednukem
 ```
+
+The demo menu suite uses SDL keyboard and mouse events to open files and
+exercise the toolbar. It uses Pillow to compare input-demo frames and
+checks packet-demo seeks against the final recorded world state.
 
 The presence suite uses local STUN and Discord test services to exercise the
 game's actual discovery socket and invitation callbacks, including cold launches,
