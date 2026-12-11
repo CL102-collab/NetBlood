@@ -33,6 +33,14 @@ int netPredictLocalFraction();
 void netPredictBeginRender();
 void netPredictEndRender();
 void netPredictInterpolateSprite(int spriteIndex, tspritetype *renderSprite);
+struct NetPlayerView
+{
+    vec3_t position;
+    int32_t spriteZ, weaponOffset;
+    fix16_t angle, horizon, slopeHorizon;
+    vec2_t bob, sway;
+};
+bool netPredictPlayerView(int player, NetPlayerView &view);
 
 // Weapon presentation marks a sound before playing it. Authoritative sound
 // events tagged with the generating command consume exactly one local match.
