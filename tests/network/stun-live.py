@@ -25,7 +25,7 @@ import threading
 import time
 
 from cinematics import focus_window, free_port
-from run import Failure, build_driver, inspect_demo, play_demo, records, require
+from run import Failure, build_driver, inspect_demo, play_demo, read_demo_records, records, require
 from scoreboard import Game
 
 
@@ -211,7 +211,11 @@ def main():
         lan.command_text("net_stoprecord")
         demo_path = lan.path / "stun.nbpd"
         demo = inspect_demo(demo_path)
-        require(public_uri.encode() not in demo_path.read_bytes(), "live public invitation leaked into packet recording")
+        data = demo_path.read_bytes()
+        offset = 20 + struct.unpack_from("<I", data, 12)[0]
+        decoded = read_demo_records(data, offset)
+        require(public_uri.encode() not in data[:offset] and public_uri.encode() not in decoded,
+                "live public invitation leaked into packet recording")
         replay = play_demo("stun-playback", demo, args, root, library, games, existing=lan)
         result["phases"]["public-advertisement-map-and-demo"] = dict(activity=advertised, host_activity=hosted,
             changed_activity=changed, requests=list(mapped.requests), demo=demo, replay=replay)

@@ -63,6 +63,7 @@ int capacity = MAXPLAYERS, local = 0, recordView = -1;
 int32_t packetCopies = 1, snapshotRate = 20;
 uint32_t generation = 0, serverTick = 0, snapshotSequence = 0, inputSequence = 0;
 uint32_t connectStart = 0, playbackStart = 0, lastApplied = 0;
+uint32_t recordedSnapshot = 0;
 uint32_t loadedMapCrc = 0, playbackMapCrc = 0;
 double nextTick = 0, nextSnapshot = 0;
 uint32_t presentationTick = 0;
@@ -123,22 +124,36 @@ bool transmit(ENetPeer* p, uint8_t type, const std::vector<uint8_t>& body, bool 
     }
     ++sent; return true;
 }
-void remember(uint8_t type, const std::vector<uint8_t>& body, bool rebase = false) {
-    if ((recordMapPending || (client() && recordWelcomePending)) && type != Welcome) return;
-    if (netDemoIsRecording() && type < PresenceFirst && !(type >= ContentFirst && type < SocialFirst)) {
-        if (type == Welcome) {
-            netwire::Reader in(body.data(), body.size()); netwire::Writer out;
-            out.u8(in.u8()); out.u8(in.u8()); out.u32(in.u32()); out.u32(in.u32());
-            out.u16(in.u16()); out.u16(in.u16()); out.u16(in.u16());
-            std::string name = in.text(BMAX_PATH - 1);
-            if (in.end()) {
-                // Preserve the verified local cache path for offline playback.
-                out.text(client() ? content::resolveMap(name.c_str()) : name.c_str(), BMAX_PATH - 1);
-                out.u32(loadedMapCrc);
-                netDemoRecordPacket(serverTick, envelope(type, out.data), rebase);
-            }
-        } else netDemoRecordPacket(serverTick, envelope(type, body), rebase);
-    }
+bool remember(uint8_t type, const std::vector<uint8_t>& body, bool rebase = false) {
+    if (!netDemoIsRecording() || type >= PresenceFirst || (type >= ContentFirst && type < SocialFirst)
+        || ((recordMapPending || (client() && recordWelcomePending)) && type != Welcome))
+        return false;
+    if (type != Welcome) return netDemoRecordPacket(serverTick, envelope(type, body), rebase);
+
+    netwire::Reader in(body.data(), body.size()); netwire::Writer out;
+    out.u8(in.u8()); out.u8(in.u8()); out.u32(in.u32()); out.u32(in.u32());
+    out.u16(in.u16()); out.u16(in.u16()); out.u16(in.u16());
+    std::string name = in.text(BMAX_PATH - 1);
+    if (!in.end()) return false;
+
+    // Preserve the verified local cache path for offline playback.
+    out.text(client() ? content::resolveMap(name.c_str()) : name.c_str(), BMAX_PATH - 1);
+    out.u32(loadedMapCrc);
+    recordedSnapshot = 0;  // Playback clears its snapshot history on every Welcome.
+    return netDemoRecordPacket(serverTick, envelope(type, out.data), rebase);
+}
+void rememberSnapshot(const State& state, uint32_t applied) {
+    if (!state.sequence) return;
+    auto const& base = history[recordedSnapshot % HistorySize];
+    auto const* previous = recordedSnapshot && base.sequence == recordedSnapshot ? &base.bytes : nullptr;
+    bool delta = false;
+    std::vector<uint8_t> packed;
+    std::string error;
+    if (!netSnapshotPack(state.bytes, previous, packed, delta, error)) return;
+    netwire::Writer out;
+    out.u32(state.sequence); out.u32(delta ? recordedSnapshot : 0); out.u32(applied);
+    out.bytes(packed.data(), packed.size());
+    if (remember(Snapshot, out.data)) recordedSnapshot = state.sequence;
 }
 void rememberState() {
     remember(RulesFirst, rules::demoState());
@@ -205,7 +220,7 @@ void spawn(int p) {
 }
 void clearHistory() {
     for (auto& state : history) state = State{};
-    snapshotSequence = lastApplied = inputSequence = 0;
+    snapshotSequence = lastApplied = inputSequence = recordedSnapshot = 0;
     presentationTime = presentationInterval = 0;
     localCommands.clear();
     for (auto& slot : slots) {
@@ -361,13 +376,7 @@ void snapshots() {
             for (int p = 0; p < MAXPLAYERS; ++p) if (playing(p)) { recordView = p; break; }
             if (recordView >= 0) { remember(Welcome, welcome(recordView)); rememberState(); }
         }
-        if (recordView >= 0) {
-            bool delta = false; std::vector<uint8_t> packed;
-            if (netSnapshotPack(now, nullptr, packed, delta, error)) {
-                netwire::Writer out; out.u32(seq); out.u32(0); out.u32(slots[recordView].applied);
-                out.bytes(packed.data(), packed.size()); remember(Snapshot, out.data);
-            }
-        }
+        if (recordView >= 0) rememberSnapshot(history[seq % HistorySize], slots[recordView].applied);
     }
 }
 void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = nullptr) {
@@ -539,13 +548,7 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
         netwire::Writer ack; ack.u32(seq); send(-1, SnapshotAck, ack.data);
         social::snapshot(seq, unsigned(localCommands.size()));
         if (!cinematic) audio::snapshot();
-        if (netDemoIsRecording()) {
-            bool delta = false; std::vector<uint8_t> full;
-            if (netSnapshotPack(canonical, nullptr, full, delta, error)) {
-                netwire::Writer out; out.u32(seq); out.u32(0); out.u32(applied); out.bytes(full.data(), full.size());
-                remember(Snapshot, out.data);
-            }
-        }
+        if (netDemoIsRecording()) rememberSnapshot(history[seq % HistorySize], applied);
         if (seq == 1 || !(seq % 300))
             VLOG_F(LOG_DEBUG, "NET snapshot tick=%u sequence=%u hash=%08x local=%d", time, seq, netSnapshotHash(canonical), local);
         return;
@@ -1113,16 +1116,17 @@ bool record(const char* path) {
     remember(Welcome, server() ? welcome(recordView) : welcomeBytes);
     rememberState();
     if (server()) snapshots();
-    else {
-        auto const& state = history[lastApplied % HistorySize];
-        bool delta = false; std::vector<uint8_t> full;
-        if (state.sequence && netSnapshotPack(state.bytes, nullptr, full, delta, error)) {
-            netwire::Writer out; out.u32(state.sequence); out.u32(0); out.u32(inputSequence); out.bytes(full.data(), full.size()); remember(Snapshot, out.data);
-        }
-    }
+    else rememberSnapshot(history[lastApplied % HistorySize], inputSequence);
     OSD_Printf("NET recording %s\n", filename.c_str()); return true;
 }
-void stopRecord() { netDemoStopRecording(); OSD_Printf("NET recording stopped\n"); }
+void stopRecord() {
+    bool const wasRecording = netDemoIsRecording();
+    netDemoStopRecording();
+    if (wasRecording && !netDemoLastError().empty())
+        OSD_Printf("NET recording error: %s\n", netDemoLastError().c_str());
+    else
+        OSD_Printf("NET recording stopped\n");
+}
 bool play(const char* path) {
     NetDemoInfo info; std::string error;
     if (!beginPlayback(path, error, nullptr, info)) { OSD_Printf("%s\n", error.c_str()); return false; }

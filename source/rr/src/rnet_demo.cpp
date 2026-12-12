@@ -1,8 +1,8 @@
 // Rednukem packet demos. Copyright (C) 2026 NBlood contributors.
 // SPDX-License-Identifier: GPL-2.0-only
 #include "rnet_demo.h"
+#include "packetdemo_stream.h"
 
-#include <array>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -17,10 +17,12 @@ constexpr uint32_t kEnd = 0x31444e45;    // END1, little endian
 constexpr size_t kRecordHeaderBytes = 24;
 constexpr size_t kMetadataFixedBytes = 28;
 constexpr size_t kMaxMapNameBytes = 1024;
+using packetdemo::checksum;
 
 struct DemoState
 {
     FILE *file = nullptr;
+    packetdemo::Stream stream;
     uint32_t tickRate = 30;
     uint32_t lastTick = 0;
     uint64_t elapsedTicks = 0;
@@ -56,26 +58,6 @@ uint64_t Get64(const uint8_t *p)
     return uint64_t(Get32(p)) | (uint64_t(Get32(p + 4)) << 32);
 }
 
-// CRC32, including the record's time and length. File lengths
-// are independently bounded before allocation; a CRC is not authentication.
-uint32_t Checksum(const uint8_t *data, size_t size, uint32_t crc = 0xffffffffu)
-{
-    static const auto table = [] {
-        std::array<uint32_t, 256> result{};
-        for (uint32_t index = 0; index < result.size(); ++index)
-        {
-            uint32_t value = index;
-            for (int bit = 0; bit < 8; ++bit)
-                value = (value >> 1) ^ (0xedb88320u & (0u - (value & 1u)));
-            result[index] = value;
-        }
-        return result;
-    }();
-    for (size_t i = 0; i < size; ++i)
-        crc = table[(crc ^ data[i]) & 255] ^ (crc >> 8);
-    return crc;
-}
-
 void Close(DemoState &state)
 {
     if (state.file) std::fclose(state.file);
@@ -102,24 +84,32 @@ bool WriteRecord(uint32_t marker, uint32_t tick, const std::vector<uint8_t> &pac
     Put32(header, uint32_t(packet.size()));
     Put64(header, gRecorder.elapsedTicks);
     Put32(header, tick);
-    uint32_t const crc = ~Checksum(packet.data(), packet.size(), Checksum(header.data(), header.size()));
+    uint32_t const crc = ~checksum(packet.data(), packet.size(), checksum(header.data(), header.size()));
     Put32(header, crc);
-    return Write(gRecorder, header.data(), header.size())
-        && (packet.empty() || Write(gRecorder, packet.data(), packet.size()));
+    FILE *const file = gRecorder.file;
+    auto &stream = gRecorder.stream;
+    if (marker == kEnd)
+    {
+        if (stream.flush(file)) return Write(gRecorder, header.data(), header.size());
+    }
+    else if (stream.write(file, header.data(), header.size()) && stream.write(file, packet.data(), packet.size()))
+        return true;
+    return Fail(gRecorder, "Could not write packet demo (disk full or I/O failure)");
 }
 
 bool ReadPending()
 {
     uint8_t header[kRecordHeaderBytes];
-    if (std::fread(header, 1, sizeof(header), gPlayback.file) != sizeof(header))
-        return Fail(gPlayback, "Truncated packet demo record or missing end marker");
+    auto &stream = gPlayback.stream;
+    if (const char *error = stream.read(gPlayback.file, header, sizeof(header), true))
+        return Fail(gPlayback, error);
     uint32_t const marker = Get32(header);
     uint32_t const size = Get32(header + 4);
     uint64_t const elapsed = Get64(header + 8);
     uint32_t const tick = Get32(header + 16);
     if ((marker != kPacket && marker != kRebase && marker != kEnd)
         || (marker != kEnd && (!size || size > kNetDemoMaxPacketBytes))
-        || (marker == kEnd && size != 0))
+        || (marker == kEnd && size != 0) || (marker == kEnd) != stream.atFooter())
         return Fail(gPlayback, "Invalid packet demo record type or length");
     if (gPlayback.first ? elapsed != 0 : elapsed < gPlayback.elapsedTicks)
         return Fail(gPlayback, "Invalid packet demo timeline");
@@ -132,9 +122,12 @@ bool ReadPending()
             return Fail(gPlayback, "Packet demo tick and timeline disagree");
     }
     std::vector<uint8_t> bytes(size);
-    if (size && std::fread(bytes.data(), 1, size, gPlayback.file) != size)
-        return Fail(gPlayback, "Truncated packet demo payload");
-    uint32_t const crc = ~Checksum(bytes.data(), bytes.size(), Checksum(header, 20));
+    if (size)
+    {
+        if (const char *error = stream.read(gPlayback.file, bytes.data(), bytes.size()))
+            return Fail(gPlayback, error);
+    }
+    uint32_t const crc = ~checksum(bytes.data(), bytes.size(), checksum(header, 20));
     if (crc != Get32(header + 20))
         return Fail(gPlayback, "Packet demo record checksum mismatch");
     if (marker == kEnd)
@@ -161,7 +154,7 @@ bool ReadDuration()
     uint8_t end[kRecordHeaderBytes];
     if (std::fgetpos(file, &firstRecord) || std::fseek(file, -long(sizeof(end)), SEEK_END)
         || std::fread(end, 1, sizeof(end), file) != sizeof(end) || std::fsetpos(file, &firstRecord)
-        || Get32(end) != kEnd || Get32(end + 4) != 0 || ~Checksum(end, 20) != Get32(end + 20))
+        || Get32(end) != kEnd || Get32(end + 4) != 0 || ~checksum(end, 20) != Get32(end + 20))
         return Fail(gPlayback, "Packet demo is missing a valid end record");
 
     gPlayback.duration = Get64(end + 8);
@@ -211,7 +204,7 @@ bool netDemoStartRecording(const char *path, const NetDemoInfo &info, std::strin
     std::vector<uint8_t> header(kMagic, kMagic + sizeof(kMagic));
     Put32(header, kNetDemoFormatVersion);
     Put32(header, uint32_t(metadata.size()));
-    Put32(header, ~Checksum(metadata.data(), metadata.size()));
+    Put32(header, ~checksum(metadata.data(), metadata.size()));
     if (!Write(gRecorder, header.data(), header.size()) || !Write(gRecorder, metadata.data(), metadata.size()))
     {
         error = gError;
@@ -278,7 +271,7 @@ bool netDemoStartPlayback(const char *path, NetDemoInfo &info, std::string &erro
             std::vector<uint8_t> metadata(size);
             if (std::fread(metadata.data(), 1, size, gPlayback.file) != size)
                 Fail(gPlayback, "Truncated packet demo metadata");
-            else if (~Checksum(metadata.data(), size) != Get32(header + 16))
+            else if (~checksum(metadata.data(), size) != Get32(header + 16))
                 Fail(gPlayback, "Packet demo metadata checksum mismatch");
             else
             {

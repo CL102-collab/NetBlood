@@ -265,11 +265,19 @@ void failPacketDemo(std::string error)
 }
 int                          recordSlot          = -1;
 bool                         recordNeedsWelcome = false, recordResetClock = false;
+CachedSnapshot               recordingBaseline;
 uint64_t                     sentMessages = 0, receivedMessages = 0, malformedMessages = 0, duplicateMessages = 0;
 std::deque<CachedSnapshot>   snapshotCache;
 std::deque<netwire::Command> commandHistory;
 std::deque<Bytes>            pendingClientPackets;
-Bytes                        lastWelcome, lastRecordedSnapshot;
+Bytes                        lastWelcome;
+struct ClientSnapshotInfo
+{
+    netwire::Header header;
+    uint32_t ack[kMaxPlayers] = {};
+    uint16_t mask = 0;
+};
+ClientSnapshotInfo           lastClientSnapshot;
 Bytes                        serverMapBytes, clientMapBytes;
 GAMEOPTIONS                  clientMapOptions = {};
 netwire::ServerRules          clientServerRules;
@@ -1712,7 +1720,8 @@ void pumpMapDownloads()
     }
 }
 #endif
-Bytes snapshotBody(const Bytes &canonical, uint32_t id, uint32_t baseline, const Bytes *base)
+Bytes snapshotBody(const Bytes &canonical, uint32_t id, uint32_t baseline, const Bytes *base,
+                   const uint32_t (&ack)[kMaxPlayers], uint16_t mask)
 {
     Bytes       packed;
     std::string error;
@@ -1726,11 +1735,28 @@ Bytes snapshotBody(const Bytes &canonical, uint32_t id, uint32_t baseline, const
     w.u32(serverTick);
     w.u32(id);
     w.u32(delta ? baseline : 0);
-    for (int p = 0; p < kMaxPlayers; p++) w.u32(slots[p].commands.acknowledged);
-    w.u16(playerMask());
+    for (uint32_t sequence : ack) w.u32(sequence);
+    w.u16(mask);
     w.u32(uint32_t(packed.size()));
     w.bytes(packed.data(), packed.size());
     return w.data;
+}
+Bytes serverSnapshotBody(const Bytes &canonical, uint32_t id, uint32_t baseline, const Bytes *base)
+{
+    uint32_t ack[kMaxPlayers];
+    for (int p = 0; p < kMaxPlayers; p++) ack[p] = slots[p].commands.acknowledged;
+    return snapshotBody(canonical, id, baseline, base, ack, playerMask());
+}
+bool recordClientSnapshot(const Bytes &canonical)
+{
+    auto const &snapshot = lastClientSnapshot;
+    const Bytes *base = recordingBaseline.id ? &recordingBaseline.state : nullptr;
+    Bytes body = snapshotBody(canonical, clientSnapshot, recordingBaseline.id, base, snapshot.ack, snapshot.mask);
+    if (body.empty() || !netDemoRecordPacket(serverTick, netwire::encode(snapshot.header, body)))
+        return false;
+    recordingBaseline.id = clientSnapshot;
+    recordingBaseline.state = canonical;
+    return true;
 }
 bool recordLoopBaseline()
 {
@@ -1780,10 +1806,15 @@ bool recordServerSnapshot(const Bytes &state, uint32_t id)
         if (!netDemoRecordPacket(serverTick, envelope(netwire::Welcome, w.data), recordResetClock))
             return false;
         recordResetClock = false;
+        recordingBaseline.id = 0;
     }
-    Bytes body = snapshotBody(state, id, 0, nullptr);
+    // The replay has the previous recorded state even if live peers acknowledged a different one.
+    const Bytes *base = recordingBaseline.id ? &recordingBaseline.state : nullptr;
+    Bytes body = serverSnapshotBody(state, id, recordingBaseline.id, base);
     if (body.empty() || !netDemoRecordPacket(serverTick, envelope(netwire::Snapshot, body)))
         return false;
+    recordingBaseline.id = id;
+    recordingBaseline.state = state;
     if (recordNeedsWelcome)
     {
         recordNeedsWelcome = false;
@@ -2249,6 +2280,7 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
         commandSequence     = 0;
         commandHistory.clear();
         snapshotCache.clear();
+        recordingBaseline.id = 0;
         netPredictReset();
         netEventsReset();
         netMapClear();
@@ -2426,22 +2458,13 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
         int ping = 0;
 #endif
         netLagometerSnapshot(ping, previous ? int(id - previous - 1) : 0, false, tick, kTicsPerSec);
-        // Packet demos store independent full snapshots, including ones received as deltas.
-        Bytes fullPacked;
-        bool  delta = false;
-        if (!replay && netSnapshotPack(canonical, nullptr, fullPacked, delta, error))
+        if (!replay)
         {
-            netwire::Writer w;
-            w.u32(tick);
-            w.u32(id);
-            w.u32(0);
-            for (auto a : ack) w.u32(a);
-            w.u16(mask);
-            w.u32(fullPacked.size());
-            w.bytes(fullPacked.data(), fullPacked.size());
-            lastRecordedSnapshot = netwire::encode(h, w.data);
+            lastClientSnapshot.header = h;
+            lastClientSnapshot.mask = mask;
+            std::copy(std::begin(ack), std::end(ack), std::begin(lastClientSnapshot.ack));
             if (netDemoIsRecording())
-                netDemoRecordPacket(tick, lastRecordedSnapshot);
+                recordClientSnapshot(canonical);
         }
         if (initial || id % 30 == 0)
             VLOG_F(LOG_DEBUG, "NET client slot=%d snapshot=%u tick=%u ack=%u baseline=%u hash=%08x", myconnectindex, id, tick,
@@ -4284,7 +4307,7 @@ void netServerEndTick()
                 continue;
             if (!base)
                 c.fullSnapshotTime = timerGetTicks();
-            Bytes body = snapshotBody(state, id, c.snapshotAck, base);
+            Bytes body = serverSnapshotBody(state, id, c.snapshotAck, base);
             if (!body.empty())
             {
                 sendTo(c.peer, netwire::Snapshot, body, !base);
@@ -4755,6 +4778,7 @@ bool netStartPacketRecording(const char *path)
         LOG_F(ERROR, "NET demo: %s", error.c_str());
         return false;
     }
+    recordingBaseline = {};
     if (netIsServer())
     {
         Bytes state;
@@ -4769,7 +4793,8 @@ bool netStartPacketRecording(const char *path)
         recordResetClock   = false;
         return recordServerSnapshot(state, snapshotId);
     }
-    if (!netDemoRecordPacket(serverTick, lastWelcome) || !netDemoRecordPacket(serverTick, lastRecordedSnapshot))
+    const Bytes *state = findSnapshot(clientSnapshot);
+    if (!state || !netDemoRecordPacket(serverTick, lastWelcome) || !recordClientSnapshot(*state))
         return false;
     return recordLoopBaseline() && recordVoteBaseline() && recordScoreboardBaseline() && recordIntermissionBaseline();
 }
@@ -4778,6 +4803,7 @@ void netStopPacketRecording()
 {
     bool wasRecording = netDemoIsRecording();
     netDemoStopRecording();
+    recordingBaseline = {};
     if (wasRecording && !netDemoLastError().empty())
         LOG_F(ERROR, "NET demo recording failed: %s", netDemoLastError().c_str());
 }

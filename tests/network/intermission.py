@@ -21,7 +21,7 @@ import zlib
 
 from cinematics import focus_window, free_port
 from relay import Relay
-from run import Failure, Game as BaseGame, build_driver, inspect_demo, records, require
+from run import Failure, Game as BaseGame, build_driver, inspect_demo, read_demo_records, records, require
 from scoreboard import wire_rows
 
 
@@ -124,11 +124,13 @@ def frozen_players(state, slots):
 
 def demo_intermissions(path):
     data = path.read_bytes()
-    offset, found = 20 + struct.unpack_from("<I", data, 12)[0], []
-    while offset < len(data):
-        marker, length, elapsed, tick, _ = struct.unpack_from("<IIQII", data, offset)
+    size = struct.unpack_from("<I", data, 12)[0]
+    stored = read_demo_records(data, 20 + size)
+    offset, found = 0, []
+    while offset < len(stored):
+        marker, length, elapsed, tick, _ = struct.unpack_from("<IIQII", stored, offset)
         offset += 24
-        body = data[offset:offset + length]
+        body = stored[offset:offset + length]
         offset += length
         if marker == 0x31444e45:
             break

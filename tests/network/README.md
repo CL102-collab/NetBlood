@@ -324,8 +324,8 @@ or host another server. Disconnecting explicitly returns to local play.
 
 The mandatory rule metadata, map-vote, cinematic, scoreboard and command
 view-time messages use wire protocol 11. Rebuild the server and all connected
-clients together. The game also plays versions 9 and 10 packet demos. Legacy
-DOS input-demo recording and playback retain their original formats.
+clients together. Legacy DOS input-demo recording and playback retain their
+original formats.
 
 Exercise CLI validation and live enforcement under the same X11/asset setup:
 

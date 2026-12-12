@@ -214,29 +214,73 @@ class Game:
                 "players": records(self.text(), "NET player ")}
 
 
+DEMO_BLOCK_BYTES = 256 * 1024
+DEMO_BLOCK_MARKER = b"BLK1"
+DEMO_FOOTER_MARKER = b"END1"
+
+
+def read_demo_records(data, offset):
+    records = bytearray()
+    while data[offset:offset+4] != DEMO_FOOTER_MARKER:
+        require(offset+16 <= len(data) and data[offset:offset+4] == DEMO_BLOCK_MARKER,
+                "packet demo block missing or truncated")
+        plain, stored, crc = struct.unpack_from("<III", data, offset+4)
+        end = offset+16+stored
+        require(0 < stored <= plain <= DEMO_BLOCK_BYTES and end <= len(data), "packet demo block size is invalid")
+        payload = data[offset+16:end]
+        require(zlib.crc32(payload, zlib.crc32(data[offset:offset+12])) == crc, "packet demo block checksum mismatch")
+        if stored < plain:
+            decoder = zlib.decompressobj()
+            payload = decoder.decompress(payload, plain+1)
+            require(len(payload) == plain and decoder.eof and not decoder.unused_data,
+                    "packet demo block did not decompress to the expected size")
+        records.extend(payload)
+        offset = end
+    require(len(data)-offset == 24, "packet demo footer size is invalid")
+    records.extend(data[offset:])
+    return records
+
+
+def pack_demo_records(records):
+    require(records[-24:-20] == DEMO_FOOTER_MARKER, "packet demo footer missing")
+    blocks = bytearray()
+    for offset in range(0, len(records)-24, DEMO_BLOCK_BYTES):
+        plain = records[offset:min(offset+DEMO_BLOCK_BYTES, len(records)-24)]
+        packed = zlib.compress(plain, 1)
+        stored = packed if len(packed) < len(plain) else plain
+        header = struct.pack("<4sII", DEMO_BLOCK_MARKER, len(plain), len(stored))
+        blocks.extend(header)
+        blocks.extend(struct.pack("<I", zlib.crc32(stored, zlib.crc32(header))))
+        blocks.extend(stored)
+    blocks.extend(records[-24:])
+    return blocks
+
+
 def inspect_demo(path):
     data = path.read_bytes()
     require(len(data) >= 20 and data[:8] == b"NBPKDEM\x1a", "packet demo missing header")
     version, size, checksum = struct.unpack_from("<III", data, 8)
-    require(version == 1 and 29 <= size <= 1052, "packet demo header is invalid")
+    require(version == 2 and 29 <= size <= 1052, "packet demo header is invalid")
     metadata = data[20:20+size]
     require(zlib.crc32(metadata) == checksum, "packet demo metadata checksum mismatch")
     protocol_version, = struct.unpack_from("<I", metadata)
     require(protocol_version in (9, 10, 11), "unsupported packet demo protocol")
     players = 8 if protocol_version == 9 else 16
-    offset = 20+size
+    stream = read_demo_records(data, 20+size)
+    offset = 0
     packets = []
-    while offset < len(data):
-        require(offset+24 <= len(data), "packet demo record truncated")
-        marker, length, elapsed, tick, crc = struct.unpack_from("<IIQII", data, offset)
-        header = data[offset:offset+20]
+    snapshot_base = None
+    while offset < len(stream):
+        require(offset+24 <= len(stream), "packet demo record truncated")
+        marker, length, elapsed, tick, crc = struct.unpack_from("<IIQII", stream, offset)
+        header = stream[offset:offset+20]
         offset += 24
-        require(length <= 16*1024*1024+4096 and offset+length <= len(data), "packet demo payload bounds")
-        body = data[offset:offset+length]
+        require(length <= 16*1024*1024+4096 and offset+length <= len(stream), "packet demo payload bounds")
+        body = stream[offset:offset+length]
         offset += length
         require(zlib.crc32(body, zlib.crc32(header)) == crc, "packet demo record checksum mismatch")
         if marker == 0x31444e45:
-            require(length == 0 and offset == len(data), "packet demo trailing data")
+            require(length == 0 and offset == len(stream), "packet demo trailing data")
             break
         require(marker in (0x31544b50, 0x31545352) and length >= 28, "unexpected packet demo record")
         magic, protocol, kind, session, generation, sequence, payload_length = struct.unpack_from("<7I", body)
@@ -244,17 +288,23 @@ def inspect_demo(path):
         record = {"type": kind, "session": session, "generation": generation,
                   "sequence": sequence, "elapsed_ticks": elapsed, "tick": tick,
                   "sha256": hashlib.sha256(body).hexdigest()}
-        if kind == 5:
-            state_tick, snapshot, baseline = struct.unpack_from("<III", body, 28)
-            require(baseline == 0, "recorded snapshot depends on live network baseline")
+        if kind == 2:
+            snapshot_base = None
+        elif kind == 5:
             # Envelope + tick/id/base + command ACKs + roster mask + packed length.
             compression = 28 + 12 + 4*players + players//8 + 4
             require(len(body) >= compression+28, "recorded snapshot header is truncated")
-            require(body[compression:compression+4] == b"NSZ1", "recorded snapshot has wrong codec")
-            flags = struct.unpack_from("<I", body, compression+8)[0]
-            state_hash = struct.unpack_from("<I", body, compression+20)[0]
-            require(not flags & 1, "recorded snapshot is a delta")
-            record.update(snapshot=snapshot, state_tick=state_tick, hash=f"{state_hash:08x}")
+            state_tick, snapshot, baseline = struct.unpack_from("<III", body, 28)
+            magic, codec_version, flags, raw_size, base_size, state_hash, base_hash = struct.unpack_from(
+                "<7I", body, compression)
+            require(magic == 0x315A534E and codec_version == 1, "recorded snapshot has wrong codec")
+            if flags & 1:
+                require(snapshot_base == (baseline, base_size, base_hash),
+                        "recorded snapshot delta does not reference the last stored snapshot")
+            else:
+                require(not baseline and not base_size and not base_hash, "full recorded snapshot references a baseline")
+            snapshot_base = snapshot, raw_size, state_hash
+            record.update(snapshot=snapshot, state_tick=state_tick, baseline=baseline, hash=f"{state_hash:08x}")
         elif kind == 17:
             require(len(body) >= 28+56, "recorded vote status is truncated")
             values = struct.unpack_from("<13I", body, 28)
@@ -446,6 +496,7 @@ def main():
             result["snapshot_comparisons"][game.name] = [dict(generation=key[0], snapshot=key[1], tick=key[2],
                                                             hash=client_hashes[key]) for key in shared]
         demo = inspect_demo(first.path / "session.nbpd")
+        require(any(row.get("baseline") for row in demo["packets"]), "client packet demo contains no snapshot deltas")
         result["packet_demo"] = demo
         first.stop()
         server.wait(lambda text: records(text, "NET server_tick=")[-1].get("players") == "1", "recording viewpoint leaves with another player active")
@@ -466,6 +517,7 @@ def main():
         server_demo = inspect_demo(server.path / "server-session.nbpd")
         require(sum(row["type"] == 2 for row in server_demo["packets"]) >= 3,
                 "server packet demo did not bootstrap changed recording viewpoints")
+        require(any(row.get("baseline") for row in server_demo["packets"]), "server packet demo contains no snapshot deltas")
         result["server_packet_demo"] = server_demo
         third.stop()
         server.stop()

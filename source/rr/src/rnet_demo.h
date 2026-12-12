@@ -7,7 +7,8 @@
 #include <vector>
 
 // A packet demo is a stream of accepted server messages, not UDP datagrams.
-// The transport supplies Welcome followed by self-contained full snapshots.
+// The transport supplies Welcome followed by a full snapshot and may then use
+// deltas against earlier recorded snapshots until the next Welcome.
 // Recording duplicates, fragments, unvalidated packets, or client commands here
 // would make playback depend on the network conditions of the original session.
 struct NetDemoInfo
@@ -20,7 +21,7 @@ struct NetDemoInfo
     std::string mapName;
 };
 
-constexpr uint32_t kNetDemoFormatVersion = 2;  // Recorded Welcome messages include the loaded map CRC.
+constexpr uint32_t kNetDemoFormatVersion = 3;  // Packet records use compressed blocks.
 constexpr uint32_t kNetDemoMaxPacketBytes = 16u * 1024u * 1024u + 4096u;
 
 bool netDemoStartRecording(const char *path, const NetDemoInfo &info, std::string &error);

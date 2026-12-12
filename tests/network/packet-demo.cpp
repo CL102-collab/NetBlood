@@ -11,6 +11,13 @@
 #include <iterator>
 #include <limits>
 
+// Miniz uses the engine's allocation hooks in production.
+extern "C" {
+void *_xmalloc(size_t size) { return std::malloc(size); }
+void *_xrealloc(void *ptr, size_t size) { return std::realloc(ptr, size); }
+void _xfree(void *ptr) { std::free(ptr); }
+}
+
 namespace {
 #ifdef REDNUKEM_PACKET_DEMO_TEST
 constexpr int kPacketDemoPlayerLimit = 16;
@@ -77,7 +84,10 @@ int main(int argc, char** argv)
     CHECK(consume(path));
     std::ifstream file(path, std::ios::binary);
     const std::vector<uint8_t> original((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    CHECK(original.size() > 200 && std::memcmp(original.data(), kPacketDemoMagic, sizeof(kPacketDemoMagic) - 1) == 0);
+    size_t const firstBlock = 20 + 28 + source.mapName.size();
+    CHECK(original.size() > firstBlock + 16 + 24);
+    CHECK(std::memcmp(original.data(), kPacketDemoMagic, sizeof(kPacketDemoMagic) - 1) == 0);
+    CHECK(std::memcmp(original.data() + firstBlock, "BLK1", 4) == 0);
     for (size_t size = 0; size < original.size(); ++size) {
         write(mutated, std::vector<uint8_t>(original.begin(), original.begin()+size));
         CHECK(!consume(mutated) && !netDemoLastError().empty());
@@ -112,5 +122,36 @@ int main(int argc, char** argv)
     info = source; info.mapName = ""; CHECK(!netDemoStartRecording(mutated.c_str(), info, error));
     info = source; info.mapName = std::string("bad\0map", 7); CHECK(!netDemoStartRecording(mutated.c_str(), info, error));
     info = source; info.tickRate = 1001; CHECK(!netDemoStartRecording(mutated.c_str(), info, error));
-    std::printf("PASS: packet demo exact roundtrip/pacing/tick-wrap, exclusive state, every-byte truncation/corruption, bounds (%u assertions)\n", checks);
+
+    // Split the second record's header and the third record's payload across blocks.
+    // The final packet produces raw blocks because its bytes resist compression.
+    size_t const blockBytes = 256 * 1024;
+    std::vector<std::vector<uint8_t>> packets;
+    packets.emplace_back(blockBytes - 24 - 7, 'A');
+    packets.emplace_back(1, 'B');
+    packets.emplace_back(3 * blockBytes, 'C');
+    packets.emplace_back(2 * blockBytes);
+    uint32_t random = 0xc13e0c3f;
+    for (auto &byte : packets.back())
+    {
+        random ^= random << 13;
+        random ^= random >> 17;
+        random ^= random << 5;
+        byte = uint8_t(random);
+    }
+    CHECK(netDemoStartRecording(mutated.c_str(), source, error));
+    for (uint32_t i = 0; i < packets.size(); ++i)
+        CHECK(netDemoRecordPacket(17 + i, packets[i]));
+    netDemoStopRecording();
+    CHECK(netDemoLastError().empty());
+    std::ifstream compressed(mutated, std::ios::binary | std::ios::ate);
+    CHECK(bool(compressed));
+    std::streamoff const compressedBytes = compressed.tellg();
+    CHECK(compressedBytes > std::streamoff(2 * blockBytes) && compressedBytes < std::streamoff(3 * blockBytes));
+    uint64_t duration = 0, elapsed = 0;
+    CHECK(netDemoStartPlayback(mutated.c_str(), info, error, &duration) && duration == packets.size() - 1);
+    for (uint64_t i = 0; i < packets.size(); ++i)
+        CHECK(netDemoNextPacketAtTick(duration, packet, elapsed) && elapsed == i && packet == packets[i]);
+    CHECK(!netDemoNextPacketAtTick(duration, packet, elapsed) && !netDemoIsPlaying() && netDemoLastError().empty());
+    std::printf("PASS: packet demo exact roundtrip/pacing/tick-wrap, block boundaries, every-byte truncation/corruption, bounds (%u assertions)\n", checks);
 }

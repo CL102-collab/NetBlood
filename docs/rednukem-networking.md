@@ -356,11 +356,14 @@ when recording. `net_playback` takes the full filename including the extension.
 
 A dedicated server needs an active player's viewpoint when recording begins.
 Packet demos store accepted authoritative snapshots and presentation messages,
-including changing rosters and map transitions. Recording can start during a
-match. Playback uses the snapshot path without rerunning gameplay or requiring
-a live server. It verifies the recorded CRC of each map before applying its
-snapshots. Keep the matching game, addon, and maps available locally. Packet
-demos recorded before map CRC verification require a new recording.
+including changing rosters and map transitions. Recording starts with a full
+snapshot and uses changes against the previous recorded snapshot when they save
+space. Each map or viewpoint bootstrap starts a fresh baseline. Deflate
+compression groups the records into blocks. Recording can start during a match.
+Playback uses the snapshot path without rerunning gameplay or requiring a live
+server. It verifies the recorded CRC of each map before applying its snapshots.
+Keep the matching game, addon, and maps available locally. Earlier packet demos
+require a build that supports their format.
 
 Legacy `.dmo` playback and the existing `.edm` input-demo recorder/player retain
 their offline paths.

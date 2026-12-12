@@ -268,8 +268,7 @@ screen; no map or gameplay state is loaded after an incompatible advertisement.
 The version announcement uses a stable connection format separate from gameplay
 packets. A diagnostic rejection also uses the connecting client's advertised
 protocol so earlier clients can read the explanation through their existing
-error handling. Live gameplay requires an exact protocol match. Packet demos
-recorded with versions 9 and 10 remain playable, as do legacy input demos.
+error handling. Live gameplay requires an exact protocol match.
 
 ### Automatic map downloads
 
@@ -625,12 +624,13 @@ keeps the file open across periods with no players. A listen server records its
 local player’s view.
 
 Packet demos begin with the current map/session information and a complete
-snapshot, so recording can start midway through a match. Later snapshots are
-stored independently of network delta baselines, together with accepted
-presentation events and timing. Retransmissions and duplicate datagrams are not
-recorded multiple times. Playback uses the authoritative snapshot path and does
-not simulate the world again. Hot joins, disconnects and map transitions are
-represented by the recorded authoritative state.
+snapshot, so recording can start midway through a match. When it saves space,
+the recorder stores changes against the previous recorded snapshot. Each map
+or viewpoint bootstrap starts a fresh baseline. The recorder applies Deflate to
+blocks of snapshot records, presentation events and timing. Earlier packet demos
+require a build that supports their format. Retransmissions and duplicate
+datagrams are not recorded multiple times. Playback presents the recorded
+authoritative state, including hot joins, disconnects and map transitions.
 
 Scoreboard updates are also recorded, so playback shows the original names,
 scores, pings, connection times and country flags.

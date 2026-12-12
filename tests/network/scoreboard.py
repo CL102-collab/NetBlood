@@ -20,7 +20,8 @@ import zlib
 
 from cinematics import capture_window, focus_window, free_port
 from relay import Relay
-from run import Failure, Game as BaseGame, build_driver, inspect_demo, play_demo, records, require
+from run import (Failure, Game as BaseGame, build_driver, inspect_demo, pack_demo_records,
+                 play_demo, read_demo_records, records, require)
 
 
 class Game(BaseGame):
@@ -89,11 +90,12 @@ def wire_rows(payload):
 def demo_scoreboards(path):
     data = path.read_bytes()
     size = struct.unpack_from("<I", data, 12)[0]
-    offset, found = 20 + size, []
-    while offset < len(data):
-        marker, length, elapsed, tick, _ = struct.unpack_from("<IIQII", data, offset)
+    stored = read_demo_records(data, 20 + size)
+    offset, found = 0, []
+    while offset < len(stored):
+        marker, length, elapsed, tick, _ = struct.unpack_from("<IIQII", stored, offset)
         offset += 24
-        body = data[offset:offset + length]
+        body = stored[offset:offset + length]
         offset += length
         if marker == 0x31444e45:
             break
@@ -107,11 +109,12 @@ def synthetic_flags(source, target):
     """Make a clearly synthetic display fixture; never infer countries on loopback."""
     data = source.read_bytes()
     size = struct.unpack_from("<I", data, 12)[0]
-    output, offset = bytearray(data[:20 + size]), 20 + size
-    while offset < len(data):
-        marker, length, elapsed, tick, _ = struct.unpack_from("<IIQII", data, offset)
+    stored = read_demo_records(data, 20 + size)
+    output, offset = bytearray(), 0
+    while offset < len(stored):
+        marker, length, elapsed, tick, _ = struct.unpack_from("<IIQII", stored, offset)
         offset += 24
-        body = bytearray(data[offset:offset + length])
+        body = bytearray(stored[offset:offset + length])
         offset += length
         if marker != 0x31444e45 and struct.unpack_from("<I", body, 8)[0] == 21:
             rows = wire_rows(body[28:])
@@ -126,7 +129,7 @@ def synthetic_flags(source, target):
             struct.pack_into("<I", body, 24, len(payload))
         header = struct.pack("<IIQI", marker, len(body), elapsed, tick)
         output += header + struct.pack("<I", zlib.crc32(body, zlib.crc32(header))) + body
-    target.write_bytes(output)
+    target.write_bytes(data[:20 + size] + pack_demo_records(bytes(output)))
 
 
 def main():

@@ -13,7 +13,7 @@ audio device. Two graphical clients join after simulation has started. Ordinary
 SDL key events move a player, and console commands change the map and record a
 packet demo. The runner then disconnects everyone, checks continued empty-server
 simulation, joins again, and replays the recording through the map transition.
-It verifies record CRCs, timeline consistency and independent snapshots, then
+It verifies record CRCs, timeline consistency and snapshot delta baselines, then
 compares the final replay tick, snapshot sequence and state hash to the recording.
 
 The server is password protected. A real ENet probe checks rejection of malformed

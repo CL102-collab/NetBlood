@@ -269,23 +269,25 @@ def inspect_demo(path):
     data = path.read_bytes()
     require(len(data) >= 20 and data[:8] == b'RNPKDEM\x1a', 'packet demo header missing')
     version, size, checksum = struct.unpack_from('<III', data, 8)
-    require(version == 2 and 29 <= size <= 1052, 'invalid packet demo metadata bounds')
+    require(version == 3 and 29 <= size <= 1052, 'invalid packet demo metadata bounds')
     metadata = data[20:20 + size]
     require(zlib.crc32(metadata) == checksum, 'packet demo metadata checksum mismatch')
     protocol, rate, map_crc, content_crc, slot, name_size, reserved = struct.unpack_from('<7I', metadata)
     require(protocol == 2 and rate == 30 and slot < 16 and not reserved and name_size + 28 == size,
             'invalid packet demo metadata')
     map_name = os.fsdecode(metadata[28:])
-    offset, elapsed_before, tick_before = 20 + size, None, None
+    stream = shared.read_demo_records(data, 20 + size)
+    offset, elapsed_before, tick_before = 0, None, None
     packets = []
     maps = {}
-    while offset < len(data):
-        require(offset + 24 <= len(data), 'truncated packet demo record')
-        marker, length, elapsed, tick, crc = struct.unpack_from('<IIQII', data, offset)
-        header = data[offset:offset + 20]
+    previous_snapshot = None
+    while offset < len(stream):
+        require(offset + 24 <= len(stream), 'truncated packet demo record')
+        marker, length, elapsed, tick, crc = struct.unpack_from('<IIQII', stream, offset)
+        header = stream[offset:offset + 20]
         offset += 24
-        require(length <= 16 * 1024 * 1024 + 4096 and offset + length <= len(data), 'invalid demo payload bounds')
-        body = data[offset:offset + length]
+        require(length <= 16 * 1024 * 1024 + 4096 and offset + length <= len(stream), 'invalid demo payload bounds')
+        body = bytes(stream[offset:offset + length])
         offset += length
         require(zlib.crc32(body, zlib.crc32(header)) == crc, 'packet demo record checksum mismatch')
         if elapsed_before is None:
@@ -295,7 +297,7 @@ def inspect_demo(path):
             require(delta <= 0x7fffffff and elapsed == elapsed_before + delta, 'invalid demo timeline')
         elapsed_before, tick_before = elapsed, tick
         if marker == 0x31444e45:
-            require(length == 0 and offset == len(data), 'invalid demo end marker or trailing data')
+            require(length == 0 and offset == len(stream), 'invalid demo end marker or trailing data')
             break
         require(marker in (0x31544b50, 0x31545352) and length >= 17, 'invalid demo record type')
         magic, wire_protocol, generation, wire_tick, kind = struct.unpack_from('<4IB', body)
@@ -304,6 +306,7 @@ def inspect_demo(path):
         record = {'type': kind, 'generation': generation, 'tick': tick, 'elapsed_ticks': elapsed,
                   'sha256': hashlib.sha256(body).hexdigest()}
         if kind == 4:
+            previous_snapshot = None
             name_offset = 35  # Envelope, fixed Welcome fields, then the u16 name length.
             require(length >= name_offset + 4, 'truncated recorded Welcome')
             name_length, = struct.unpack_from('<H', body, name_offset - 2)
@@ -319,11 +322,17 @@ def inspect_demo(path):
             require(length >= 57, 'truncated recorded snapshot')
             sequence, baseline, ack = struct.unpack_from('<3I', body, 17)
             codec_magic, codec_version, flags, raw_size, base_size, state_hash, base_hash = struct.unpack_from('<7I', body, 29)
-            require(codec_magic == 0x315a534e and codec_version == 1 and not flags & 1 and
-                    not baseline and not base_size and not base_hash,
-                    'recorded snapshot depends on live network state')
-            require(0 < raw_size <= 16 * 1024 * 1024, 'invalid recorded snapshot size')
-            record.update(sequence=sequence, ack=ack, hash=f'{state_hash:08x}')
+            require(codec_magic == 0x315a534e and codec_version == 1 and not flags & ~3,
+                    'invalid recorded snapshot codec header')
+            require(sequence and 0 < raw_size <= 16 * 1024 * 1024, 'invalid recorded snapshot sequence or size')
+            if flags & 1:
+                require(previous_snapshot == (generation, baseline, base_size, base_hash),
+                        'recorded delta does not reference the previous recorded snapshot')
+            else:
+                require(not baseline and not base_size and not base_hash,
+                        'full recorded snapshot unexpectedly references a baseline')
+            previous_snapshot = (generation, sequence, raw_size, state_hash)
+            record.update(sequence=sequence, ack=ack, hash=f'{state_hash:08x}', baseline=baseline)
         packets.append(record)
     else:
         raise Failure('packet demo has no end marker')
@@ -445,6 +454,8 @@ def main():
         demo = first.path / 'session.rnpd'
         require(demo.is_file() and demo.stat().st_size > 1024, 'packet demo was not written')
         result['demo'] = inspect_demo(demo)
+        require(any(row.get('baseline') for row in result['demo']['packets']),
+                'packet demo contains no delta-compressed snapshots')
         first.stop()
         second.stop()
         empty = poll_status(server, lambda row: int(row['players']) == 0, 'all clients disconnect', args.timeout)
