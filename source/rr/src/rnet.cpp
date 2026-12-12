@@ -83,7 +83,8 @@ struct PlaybackControl
     std::string path;
     double position = 0, lastClock = 0;
     uint64_t seekTarget = 0;
-    bool restart = false, checkpointWelcome = false;
+    bool restart = false, checkpointWelcome = false, userSeek = false;
+    bool loadedFirstMap = false;
 };
 PlaybackControl demoControl;
 int pendingVolume = 0, pendingLevel = 0, pendingSkill = 1;
@@ -298,7 +299,7 @@ bool load(const std::string& requested, bool reset, int volume = -1, int level =
     // local bootstrap player; remaining slots are allocated after load.
     numplayers = ud.multimode = g_mostConcurrentPlayers = 1;
     connecthead = 0; connectpoint2[0] = -1;
-    int const result = G_EnterLevel(reset ? MODE_GAME : MODE_EOL);
+    int const result = G_EnterLevel(reset ? MODE_GAME : MODE_EOL, !demoControl.userSeek);
     if (result) {
         loading = false;
         if (pendingError.empty()) fail("Could not load multiplayer map " + requested);
@@ -808,6 +809,10 @@ void contentReady(int p) {
     std::string name = currentMap;
     bool const demoMenu = demoControl.state.active && demoToolMenu();
     if (load(name, true, pendingVolume, pendingLevel, pendingSkill)) {
+        if (demoControl.state.active) {
+            if (demoControl.userSeek || demoControl.loadedFirstMap) g_levelTextTime = 0;
+            demoControl.loadedFirstMap = true;
+        }
         myconnectindex = screenpeek = local;
         g_player[local].ps->gm = MODE_GAME | (demoMenu ? MODE_MENU : 0);
         resetPrediction();
@@ -891,6 +896,7 @@ static void pumpDemoTool()
         demoControl.state.paused = controls.state.paused;
         demoControl.state.speed = controls.state.speed;
         demoControl.state.seeking = true;
+        demoControl.userSeek = controls.userSeek;
         demoControl.seekTarget = std::min(controls.seekTarget, demoControl.state.duration);
         if (uint64_t const checkpoint = netDemoCheckpointPosition(demoControl.seekTarget)) {
             if (!netDemoSeekToCheckpoint(demoControl.seekTarget)) { resetDemoTool(netDemoLastError()); return; }
@@ -918,6 +924,7 @@ static void pumpDemoTool()
                 demoControl.position = double(target);
                 demoControl.lastClock = timerGetFractionalTicks();
                 state.seeking = false;
+                demoControl.userSeek = false;
             }
             break;
         }
@@ -1169,6 +1176,8 @@ void seekDemo(uint64_t position)
     auto& state = demoControl.state;
     if (!state.active) return;
     state.seeking = true;
+    demoControl.userSeek = true;
+    g_levelTextTime = 0;
     demoControl.seekTarget = std::min(position, state.duration);
     demoControl.restart = demoControl.seekTarget < state.position || (playbackFinished && demoControl.seekTarget == 0)
         || netDemoCheckpointPosition(demoControl.seekTarget) > state.position;

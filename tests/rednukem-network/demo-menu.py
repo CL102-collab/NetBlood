@@ -47,12 +47,14 @@ CLOSE = (274, 45)
 TURN_POSITION = (130, 143)
 GAME_VIEW = (0.25, 1 / 3, 0.75, 0.5)
 PLAYER_TITLE = (0.34, 0.02, 0.66, 0.125)
+MAP_TITLE = (0.19, 0.49, 0.81, 0.62)
 MAIN_LOGO = (0.34, 0.06, 0.66, 0.18)
 ELAPSED_TIME = (0.07, 0.69, 0.20, 0.742)
 SCOREBOARD_PANEL = (0.05, 0.40, 0.95, 0.60)
-STABLE_VIEW = 'hud_showmapname 0\ncl_viewbob 0\ncl_weaponsway 0\n'
+STABLE_VIEW = 'cl_viewbob 0\ncl_weaponsway 0\n'
 TITLE_HZ = 1000
 LEVEL_HZ = 700
+LOAD_SCREEN_MARKER = '964267139'
 
 
 def tap(game, *keys):
@@ -104,6 +106,13 @@ def image_region(image_path, region):
 
 def same_region(before, after, region=GAME_VIEW):
     return ImageChops.difference(image_region(before, region), image_region(after, region)).getbbox() is None
+
+
+def map_title_visible(frame):
+    # The Duke HUD draws the map name in red over the fixture's gray walls.
+    region = image_region(frame, MAP_TITLE)
+    colors = region.getcolors(region.width * region.height)
+    return sum(count for count, (r, g, b) in colors if r >= 100 and r > 2 * g and r > 2 * b) > 200
 
 
 def write_fixture_tone(path, frequency, frame_count):
@@ -243,9 +252,10 @@ def choose_demo(viewer, capture=False):
 
 
 def open_in_player(args, root, library, games, demo, name, check_idle_close=False, capture_audio=False,
-                   demo_cams=True):
+                   demo_cams=True, show_map_title=False):
+    view_settings = STABLE_VIEW + f'cl_democams {int(demo_cams)}\nhud_showmapname {int(show_map_title)}\n'
     viewer = Game(name, args, root, library, network_options=False, launch_arguments=[],
-                  capture_audio=capture_audio, autoexec_extra=STABLE_VIEW + f'cl_democams {int(demo_cams)}\n')
+                  capture_audio=capture_audio, autoexec_extra=view_settings)
     games.append(viewer)
     shutil.copyfile(demo, viewer.path / ('Menu sample' + demo.suffix))
     viewer.status()
@@ -498,8 +508,11 @@ def check_hidden_packet_scoreboard(viewer, position, timeout):
 
 
 def check_packet_demo(args, root, library, games, demo, packet_info, attract):
-    viewer = open_in_player(args, root, library, games, demo, 'packet-viewer')
+    viewer = open_in_player(args, root, library, games, demo, 'packet-viewer', show_map_title=True)
     viewer.wait(lambda text: 'NET content ready' in text, 'packet demo opened from browser', args.timeout)
+    require(map_title_visible(viewer.path / 'demo-selection.png'), 'opening a packet demo did not show the map title')
+    opening_load_screens = viewer.text().count(LOAD_SCREEN_MARKER)
+    require(opening_load_screens > 0, 'opening a packet demo did not show the map loading screen')
 
     def wait_for_second_map():
         marker = 'NET content ready map=/RNET2.MAP'
@@ -507,19 +520,26 @@ def check_packet_demo(args, root, library, games, demo, packet_info, attract):
         viewer.wait(lambda text: marker in text, 'second map while Pause is held', args.timeout)
 
     click(viewer, *PLAY_PAUSE, before_release=wait_for_second_map)  # Release on the second map.
-    screenshot(viewer, 'packet-paused')
+    require(not map_title_visible(screenshot(viewer, 'packet-paused')),
+            'normal packet playback showed a second map title')
     _, paused = packet_transport(viewer, args.timeout)
     require(paused['paused'] == '1', 'packet Pause button did not pause playback')
+    load_screens = viewer.text().count(LOAD_SCREEN_MARKER)
+    require(load_screens > opening_load_screens, 'normal playback did not show the second map loading screen')
     tap(viewer, KEY_HOME)
+    require(not map_title_visible(screenshot(viewer, 'packet-rewound')), 'packet Home showed the map title')
     status, at_start = packet_transport(viewer, args.timeout)
     require(at_start['paused'] == '1' and at_start['position'] == '0', 'packet Home did not pause at the start')
     require(Path(status['map']).name.upper() == 'RNET1.MAP', 'packet demo did not start on the first map')
+    require(viewer.text().count(LOAD_SCREEN_MARKER) == load_screens, 'packet Home showed a map loading screen')
 
     click(viewer, 205, 143)  # Seek to about 75%, after the recorded map change
+    require(not map_title_visible(screenshot(viewer, 'packet-checkpoint')), 'packet checkpoint seek showed the map title')
     status, later = packet_transport(viewer, args.timeout)
     require(later['paused'] == '1' and int(later['position']) > int(at_start['position']),
             'packet timeline seek did not advance while paused')
     require(Path(status['map']).name.upper() == 'RNET2.MAP', 'packet seek did not enter the second map')
+    require(viewer.text().count(LOAD_SCREEN_MARKER) == load_screens, 'packet checkpoint seek showed a map loading screen')
     target = int(later['position'])
     checkpoint = max((tick for tick in packet_info['checkpoints'] if tick <= target), default=0)
     second_map = next(row for row in packet_info['packets'] if row['type'] == 4
@@ -543,6 +563,7 @@ def check_packet_demo(args, root, library, games, demo, packet_info, attract):
     require(stepped['position'] == later['position'], 'packet comma did not rewind exactly one tick')
     require(viewer.text().count('NET content ready map=/RNET1.MAP') == first_map_loads,
             'packet checkpoint rewind replayed the first map')
+    require(viewer.text().count(LOAD_SCREEN_MARKER) == load_screens, 'packet checkpoint rewind showed a map loading screen')
 
     click(viewer, 247, 185)  # 2x preset
     _, faster = packet_transport(viewer, args.timeout)
@@ -608,6 +629,10 @@ def main():
         root.mkdir(parents=True, exist_ok=False)
     generate(root / 'fixture', demo_camera=True)
     add_audio_fixture(root / 'fixture')
+    # Log each loading screen draw, including frames that a later screenshot would miss.
+    with (root / 'fixture' / 'fixture.con').open('a') as con:
+        con.write('define EVENT_GETLOADTILE 19\nonevent EVENT_GETLOADTILE\n'
+                  f'debug {LOAD_SCREEN_MARKER}\nendevent\n')
     library = build_driver(root)
     games = []
     result = {'passed': False, 'failures': []}

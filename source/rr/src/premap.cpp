@@ -567,7 +567,7 @@ static void G_DoLoadScreen(const char *statustext, int32_t percent)
 
 
 
-void G_CacheMapData(void)
+void G_CacheMapData(bool showLoadScreen)
 {
     if (rnet::dedicated()) return;
     int32_t i,j,pc=0;
@@ -679,7 +679,7 @@ void G_CacheMapData(void)
         if ((j&7) == 0)
             G_HandleAsync();
 
-        if (bpp > 8 && totalclock - tc > TICRATE/4)
+        if (showLoadScreen && bpp > 8 && totalclock - tc > TICRATE/4)
         {
             /*Bsprintf(tempbuf,"%d resources remaining\n",g_precacheCount-pc+1);*/
             int percentage = min(100, tabledivide32_noinline(100 * pc, g_precacheCount));
@@ -2457,7 +2457,7 @@ static int32_t G_LoadNetworkBoard(const char* filename,char flags,vec3_t* positi
     return result;
 }
 
-int G_EnterLevel(int gameMode)
+int G_EnterLevel(int gameMode, bool showLoadScreen)
 {
     if (rnet::active()) rnet::rules::applySettings();
     int32_t i, mii;
@@ -2546,7 +2546,8 @@ int G_EnterLevel(int gameMode)
     i = ud.screen_size;
     ud.screen_size = 0;
 
-    G_DoLoadScreen("Loading map . . .", -1);
+    if (showLoadScreen)
+        G_DoLoadScreen("Loading map . . .", -1);
     G_UpdateScreenArea();
 
     ud.screen_size = i;
@@ -2644,7 +2645,7 @@ int G_EnterLevel(int gameMode)
     ud.playerbest = CONFIG_GetMapBestTime(Menu_HaveUserMap() ? boardfilename : g_mapInfo[mii].filename, g_loadedMapHack.md4);
 
     // G_FadeLoad(0,0,0, 252,0, -28, 4, -1);
-    G_CacheMapData();
+    G_CacheMapData(showLoadScreen);
     // G_FadeLoad(0,0,0, 0,252, 28, 4, -2);
 
     if (!rnet::dedicated() && ud.recstat != 2)
