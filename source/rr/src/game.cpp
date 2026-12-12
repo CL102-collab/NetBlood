@@ -24,6 +24,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 
 #include "duke3d.h"
 #include "rnet.h"
+#include "rnet_prediction.h"
 #include "rnet_snapshot.h"
 #include "rnet_content.h"
 #include "rnet_rules.h"
@@ -1621,16 +1622,18 @@ void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
         {
             if (playerNum == myconnectindex && (rnet::client() || (!rnet::active() && numplayers > 1)))
             {
-                vec3_t const camVect = { omypos.x + mulscale16(mypos.x - omypos.x, smoothRatio),
-                                         omypos.y + mulscale16(mypos.y - omypos.y, smoothRatio),
-                                         omypos.z + mulscale16(mypos.z - omypos.z, smoothRatio) };
+                int const ratio = rnet::client() && !ud.pause_on && pPlayer->on_crane < 0
+                    ? rnet::predictionInterpolationFraction() : smoothRatio;
+                vec3_t const camVect = { omypos.x + mulscale16(mypos.x - omypos.x, ratio),
+                                         omypos.y + mulscale16(mypos.y - omypos.y, ratio),
+                                         omypos.z + mulscale16(mypos.z - omypos.z, ratio) };
 
                 CAMERA(pos)      = camVect;
                 CAMERA(q16ang)   = omyang
-                                 + mulscale16(((myang + F16(1024) - omyang) & 0x7FFFFFF) - F16(1024), smoothRatio)
+                                 + mulscale16(((myang + F16(1024) - omyang) & 0x7FFFFFF) - F16(1024), ratio)
                                  + fix16_from_int(pPlayer->look_ang);
                 CAMERA(q16horiz) = omyhoriz + omyhorizoff
-                                 + mulscale16((myhoriz + myhorizoff - omyhoriz - omyhorizoff), smoothRatio);
+                                 + mulscale16((myhoriz + myhorizoff - omyhoriz - omyhorizoff), ratio);
                 CAMERA(sect)     = mycursectnum;
             }
             else
@@ -5913,10 +5916,12 @@ default_case1:
                 if (screenpeek == myconnectindex && ((snapshotClient && playerNum == myconnectindex)
                     || (!rnet::active() && numplayers >= 2)))
                 {
-                    t->x = omypos.x+mulscale16(mypos.x-omypos.x,smoothratio);
-                    t->y = omypos.y+mulscale16(mypos.y-omypos.y,smoothratio);
-                    t->z = omypos.z+mulscale16(mypos.z-omypos.z,smoothratio)+(40<<8);
-                    t->ang = fix16_to_int(omyang+mulscale16((fix16_to_int(myang+F16(1024)-omyang)&2047)-1024,smoothratio));
+                    int const ratio = snapshotClient && !ud.pause_on && g_player[playerNum].ps->on_crane < 0
+                        ? rnet::predictionInterpolationFraction() : smoothratio;
+                    t->x = omypos.x+mulscale16(mypos.x-omypos.x,ratio);
+                    t->y = omypos.y+mulscale16(mypos.y-omypos.y,ratio);
+                    t->z = omypos.z+mulscale16(mypos.z-omypos.z,ratio)+(40<<8);
+                    t->ang = fix16_to_int(omyang+mulscale16(((myang+F16(1024)-omyang)&0x7ffffff)-F16(1024),ratio));
                     t->sectnum = mycursectnum;
                 }
 

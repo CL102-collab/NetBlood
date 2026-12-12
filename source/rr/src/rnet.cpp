@@ -535,7 +535,7 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
         history[seq % HistorySize] = State{seq, canonical};
         lastApplied = seq; serverTick = time;
         while (!localCommands.empty() && !netwire::newer(localCommands.front().sequence, applied)) localCommands.pop_front();
-        if (!cinematic) for (auto const& cmd : localCommands) predict(cmd.input);
+        if (!cinematic) for (auto const& cmd : localCommands) predict(cmd.input, true);
         netwire::Writer ack; ack.u32(seq); send(-1, SnapshotAck, ack.data);
         social::snapshot(seq, unsigned(localCommands.size()));
         if (!cinematic) audio::snapshot();
@@ -1027,7 +1027,7 @@ void gameTick() {
                 netwire::Writer out; size_t const count = std::min<size_t>(8, localCommands.size()); out.u8(uint8_t(count));
                 for (size_t i = localCommands.size() - count; i < localCommands.size(); ++i) writeInput(out, localCommands[i]);
                 send(-1, Input, out.data, false);
-                predict(cmd.input);
+                predict(cmd.input, false);
             } else { slots[local].held = cmd.input; slots[local].applied = cmd.sequence; }
         } else if (!dedicated() && playback() && inGame()
                    && !(g_player[local].ps->gm & (MODE_MENU | MODE_TYPE | MODE_SENDTOWHOM))
@@ -1042,11 +1042,18 @@ void gameTick() {
             ++serverTick;
             for (int p = 0; p < MAXPLAYERS; ++p) {
                 auto& slot = slots[p];
+                input_t input = slot.held;
                 if (slot.peer) {
-                    if (!slot.commands.empty()) { auto cmd = slot.commands.front(); slot.commands.pop_front(); slot.held = cmd.input; slot.applied = cmd.sequence; }
-                    else if (timerGetTicks() - slot.lastInput > 250) slot.held = input_t{};
+                    if (!slot.commands.empty()) {
+                        auto const cmd = slot.commands.front();
+                        slot.commands.pop_front();
+                        input = slot.held = cmd.input;
+                        slot.applied = cmd.sequence;
+                        // Relative turn and look deltas belong to this command only.
+                        slot.held.q16avel = slot.held.q16horz = 0;
+                    } else if (timerGetTicks() - slot.lastInput > 250) input = slot.held = input_t{};
                 }
-                inputfifo[movefifoplc & (MOVEFIFOSIZ - 1)][p] = playing(p) ? slot.held : input_t{};
+                inputfifo[movefifoplc & (MOVEFIFOSIZ - 1)][p] = playing(p) ? input : input_t{};
             }
             if (!rules::frozen()) { ud.pause_on = 0; audio::beginTick(); G_DoMoveThings(); audio::endTick(); }
             rules::tick(); social::tick();

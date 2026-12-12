@@ -61,6 +61,7 @@ python3 tests/rednukem-network/scores.py --assets /path/to/duke3d
 python3 tests/rednukem-network/revive-score.py --assets /path/to/duke3d
 python3 tests/rednukem-network/listen.py --assets /path/to/duke3d
 python3 tests/rednukem-network/input-gap.py --assets /path/to/duke3d
+python3 tests/rednukem-network/movement.py --assets /path/to/duke3d
 python3 tests/rednukem-network/offline.py --assets /path/to/duke3d
 python3 tests/rednukem-network/demo-menu.py --assets /path/to/duke3d
 python3 tests/rednukem-network/legacy.py --assets /path/to/duke3d \
@@ -110,6 +111,11 @@ The input-gap suite drops only client UDP datagrams containing gameplay input
 for over 1100 input sequences (about 37 seconds), leaving other traffic intact.
 It checks that the connection survives, the server resumes accepting commands,
 and authoritative movement recovers without reconnecting.
+
+The movement check sets `net_fakelag 77` and `net_fakejitter 11` on a graphical
+client, then verifies that its first forward movement commands follow local
+turn input before the server can acknowledge it. The check uses the software
+renderer and can also run with `SDL_VIDEODRIVER=offscreen` where SDL supports it.
 
 The offline command smoke checks ordinary `restartmap` and `changelevel` across
 both fixture maps, including builds with `NETCODE=0`.

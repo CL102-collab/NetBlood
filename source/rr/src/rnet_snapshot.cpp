@@ -2,6 +2,7 @@
 #include "duke3d.h"
 #include "rnet.h"
 #include "rnet_snapshot.h"
+#include "rnet_prediction.h"
 #include "rnet_rules.h"
 #include "premap.h"
 #include <algorithm>
@@ -865,6 +866,7 @@ bool apply(const std::vector<uint8_t>& bytes, int localSlot, bool interpolateGeo
     numyaxbunches = w.bunches;
     yax_update(w.bunches > 0 ? 2 : 1);
     bool const havePreviousSnapshot = inGame();
+    bool preservePredictionInterpolation = false;
     int tail = -1, count = 0;
     connecthead = -1;
     std::fill_n(connectpoint2,MAXPLAYERS,int16_t(-1));
@@ -882,14 +884,16 @@ bool apply(const std::vector<uint8_t>& bytes, int localSlot, bool interpolateGeo
         bool const sameBody = previous.i == player.i && previous.cursectnum >= 0;
         bool const wasPlaying = havePreviousSnapshot && g_player[i].connected;
         // Avoid blending across joins, respawns, and large teleports.
-        bool const continuous = sameBody && (!snapshotView || (wasPlaying && previous.newowner == player.newowner
+        bool const continuous = sameBody && wasPlaying && previous.newowner == player.newowner
             && (previous.dead_flag == 0) == (player.dead_flag == 0)
             && klabs(int64_t(previous.pos.x) - player.pos.x) < 8192
             && klabs(int64_t(previous.pos.y) - player.pos.y) < 8192
-            && klabs(int64_t(previous.pos.z) - player.pos.z) < 32768));
-        if (p.playing && (snapshotView || continuous))
+            && klabs(int64_t(previous.pos.z) - player.pos.z) < 32768;
+        if (i == localSlot)
+            preservePredictionInterpolation = p.playing && continuous && previous.on_crane == player.on_crane;
+        if (p.playing && (snapshotView || sameBody))
         {
-            auto const& prior = continuous ? previous : p.state;
+            auto const& prior = (snapshotView ? continuous : sameBody) ? previous : p.state;
             player.opos = prior.pos;
             player.oq16ang = prior.q16ang;
             player.oq16horiz = prior.q16horiz;
@@ -934,8 +938,8 @@ bool apply(const std::vector<uint8_t>& bytes, int localSlot, bool interpolateGeo
     if (RRRA && previousFog != g_fogType) G_SetFog(g_fogType ? 2 : 0);
     randomseed = w.seed;
     lockclock = w.gameClock;
-    // Keep the local real-time clock monotonic; interpolation starts when a
-    // snapshot arrives rather than jumping the input/network pump clock.
+    // Keep the legacy presentation clock tied to snapshot arrival. The local
+    // predicted camera interpolates on its own input clock.
     ototalclock = totalclock;
     g_animateCnt = 0;
     g_interpolationCnt = 0;
@@ -950,24 +954,9 @@ bool apply(const std::vector<uint8_t>& bytes, int localSlot, bool interpolateGeo
         if (!apStrings[q.id]) apStrings[q.id] = (char*)Xcalloc(MAXQUOTELEN,1);
         Bmemcpy(apStrings[q.id],q.text,MAXQUOTELEN);
     }
-    resetPrediction();
+    resetPrediction(preservePredictionInterpolation && canPredictMovement(localSlot));
     P_UpdateScreenPal(g_player[screenpeek].ps);
     return true;
 }
 
-void resetPrediction()
-{
-    if (!index(myconnectindex,MAXPLAYERS) || !g_player[myconnectindex].ps) return;
-    const auto& p = *g_player[myconnectindex].ps;
-    mypos = p.pos; omypos = p.opos; myvel = p.vel;
-    myang = p.q16ang; omyang = p.oq16ang; myhoriz = p.q16horiz; omyhoriz = p.oq16horiz;
-    myhorizoff = p.q16horizoff; omyhorizoff = p.oq16horizoff; mycursectnum = p.cursectnum;
-    myjumpingcounter = p.jumping_counter; myjumpingtoggle = p.jumping_toggle;
-    myonground = p.on_ground; myhardlanding = p.hard_landing; myreturntocenter = p.return_to_center;
-    my_moto_speed = p.moto_speed; my_not_on_water = p.not_on_water; my_moto_on_ground = p.moto_on_ground;
-    my_moto_do_bump = p.moto_do_bump; my_moto_bump_fast = p.moto_bump_fast;
-    my_moto_on_oil = p.moto_on_oil; my_moto_on_mud = p.moto_on_mud;
-    my_moto_bump = p.moto_bump; my_moto_bump_target = p.moto_bump_target; my_moto_turb = p.moto_turb;
-    my_stairs = p.stairs;
-}
 } // namespace rnet

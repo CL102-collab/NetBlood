@@ -24,6 +24,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "demo.h"
 #include "world_lighting.h"
 #include "rnet.h"
+#include "rnet_prediction.h"
 #include "rnet_rules.h"
 #include "rnet_social.h"
 #include "render_bounds.h"
@@ -3768,7 +3769,9 @@ void P_GetInput(int playerNum)
         return;
     }
 
-    int16_t const q16ang = fix16_to_int(pPlayer->q16ang);
+    // A live client's movement follows the same facing as its predicted view.
+    bool const predictedFacing = rnet::canPredictMovement(playerNum) && unsigned(mycursectnum) < unsigned(numsectors);
+    int16_t const q16ang = fix16_to_int(predictedFacing ? myang : pPlayer->q16ang);
 
     localInput.fvel = mulscale9(input.fvel, sintable[(q16ang + 2560) & 2047]) +
                       mulscale9(input.svel, sintable[(q16ang + 2048) & 2047]) +

@@ -4,8 +4,12 @@
 
 namespace rnet
 {
+bool canPredictMovement(int player);
+int predictionInterpolationFraction();
+void resetPrediction(bool preserveInterpolation = false);
+
 // Predict camera movement only. After apply() resets to authoritative movement,
 // replay the unacknowledged input queue in sequence using this same operation.
 // Weapons, inventory, actors, RNG and world simulation remain server-owned.
-void predict(const input_t& input);
+void predict(const input_t& input, bool replay);
 }

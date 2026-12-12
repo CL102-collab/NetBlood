@@ -11,7 +11,6 @@ namespace rnet
 bool capture(std::vector<uint8_t>& bytes, std::string& error);
 bool validate(const std::vector<uint8_t>& bytes, std::string& error);
 bool apply(const std::vector<uint8_t>& bytes, int localSlot, bool interpolateGeometry, std::string& error);
-void resetPrediction();
 
 // Temporarily use snapshot geometry for drawing. Gameplay and prediction
 // continue to use the latest authoritative coordinates.
