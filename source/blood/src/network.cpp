@@ -249,6 +249,7 @@ struct PacketDemoControl
 {
     NetDemoPlayback state;
     std::string path;
+    Bytes checkpointSnapshot;
     double progress = 0.;
     double lastClock = 0.;
     uint64_t seekTarget = 0;
@@ -805,7 +806,7 @@ void updateScoreboard()
     scoreboardHeartbeat = now;
     scoreboardDirty = false;
 }
-bool recordScoreboardBaseline()
+bool recordScoreboardBaseline(bool checkpointOnly)
 {
     if (netIsServer()) scoreboard = collectScoreboard();
     netwire::Writer writer;
@@ -815,7 +816,7 @@ bool recordScoreboardBaseline()
     header.session = session;
     header.generation = mapGeneration;
     // Sequence zero provides the current board when recording starts mid-map.
-    return netDemoRecordPacket(serverTick, netwire::encode(header, writer.data));
+    return netDemoRecordPacket(serverTick, netwire::encode(header, writer.data), false, checkpointOnly);
 }
 uint32_t presentationClock()
 {
@@ -860,7 +861,7 @@ void publishIntermission(bool force = false)
     }
     intermissionHeartbeat = now;
 }
-bool recordIntermissionBaseline()
+bool recordIntermissionBaseline(bool checkpointOnly)
 {
     if (!intermission.active) return true;
     netwire::Writer writer;
@@ -869,7 +870,7 @@ bool recordIntermissionBaseline()
     header.type = netwire::Intermission;
     header.session = session;
     header.generation = mapGeneration;
-    return netDemoRecordPacket(serverTick, netwire::encode(header, writer.data));
+    return netDemoRecordPacket(serverTick, netwire::encode(header, writer.data), false, checkpointOnly);
 }
 const char* cinematicKind(netcinematic::Kind kind)
 {
@@ -1425,7 +1426,7 @@ void handleVoteRequest(int p, const netwire::VoteRequestPayload& request)
         ? "Team shuffle vote started (30 seconds; use vote yes or vote no)"
         : "Map vote started (30 seconds; use vote yes or vote no)");
 }
-bool recordVoteBaseline()
+bool recordVoteBaseline(bool checkpointOnly)
 {
     auto status = netIsServer() ? voteStatus(recordSlot) : clientVote;
     auto options = netIsServer() ? voteOptions(false) : clientVoteOptions;
@@ -1441,9 +1442,9 @@ bool recordVoteBaseline()
     if (!netwire::writeVoteOptions(a, options) || !netwire::writeVoteStatus(b, status)) return false;
     netwire::Header h; h.session = session; h.generation = mapGeneration;
     h.type = netwire::VoteOptions;
-    if (!netDemoRecordPacket(serverTick, netwire::encode(h, a.data))) return false;
+    if (!netDemoRecordPacket(serverTick, netwire::encode(h, a.data), false, checkpointOnly)) return false;
     h.type = netwire::VoteStatus;
-    return netDemoRecordPacket(serverTick, netwire::encode(h, b.data));
+    return netDemoRecordPacket(serverTick, netwire::encode(h, b.data), false, checkpointOnly);
 }
 void configureStart(const GAMEOPTIONS &options)
 {
@@ -1747,18 +1748,7 @@ Bytes serverSnapshotBody(const Bytes &canonical, uint32_t id, uint32_t baseline,
     for (int p = 0; p < kMaxPlayers; p++) ack[p] = slots[p].commands.acknowledged;
     return snapshotBody(canonical, id, baseline, base, ack, playerMask());
 }
-bool recordClientSnapshot(const Bytes &canonical)
-{
-    auto const &snapshot = lastClientSnapshot;
-    const Bytes *base = recordingBaseline.id ? &recordingBaseline.state : nullptr;
-    Bytes body = snapshotBody(canonical, clientSnapshot, recordingBaseline.id, base, snapshot.ack, snapshot.mask);
-    if (body.empty() || !netDemoRecordPacket(serverTick, netwire::encode(snapshot.header, body)))
-        return false;
-    recordingBaseline.id = clientSnapshot;
-    recordingBaseline.state = canonical;
-    return true;
-}
-bool recordLoopBaseline()
+bool recordLoopBaseline(bool checkpointOnly)
 {
     std::vector<Bytes> events;
     netEventsBaseline(events);
@@ -1772,10 +1762,49 @@ bool recordLoopBaseline()
         h.session    = session;
         h.generation = mapGeneration;
         // Sequence zero is a replay-only loop baseline, not a received event.
-        if (!netDemoRecordPacket(serverTick, netwire::encode(h, w.data)))
+        if (!netDemoRecordPacket(serverTick, netwire::encode(h, w.data), false, checkpointOnly))
             return false;
     }
     return true;
+}
+bool recordPresentationBaseline(bool checkpointOnly = false)
+{
+    return recordLoopBaseline(checkpointOnly) && recordVoteBaseline(checkpointOnly)
+        && recordScoreboardBaseline(checkpointOnly) && recordIntermissionBaseline(checkpointOnly);
+}
+bool recordCheckpointWelcome(int slot, uint32_t slotGeneration, uint32_t mapCrc, const netwire::ServerRules &rules)
+{
+    if (!netDemoBeginCheckpoint(serverTick))
+        return false;
+
+    netwire::Writer w;
+    w.u32(slot);
+    w.u32(slotGeneration);
+    w.u32(mapCrc);
+    w.u32(contentCRC);
+    w.u32(0); // The next record is the ordinary full snapshot for this checkpoint.
+    w.u32(serverTick);
+    netwire::writeServerRules(w, rules);
+    netwire::Header h;
+    h.type = netwire::Welcome;
+    h.session = session;
+    h.generation = mapGeneration;
+    return netDemoRecordPacket(serverTick, netwire::encode(h, w.data), false, true);
+}
+bool recordClientSnapshot(const Bytes &canonical)
+{
+    auto const &snapshot = lastClientSnapshot;
+    bool const checkpoint = recordingBaseline.id && netDemoCheckpointDue(serverTick);
+    if (checkpoint && !recordCheckpointWelcome(myconnectindex, clientSlotGeneration, clientMapCRC, clientServerRules))
+        return false;
+
+    const Bytes *base = recordingBaseline.id && !checkpoint ? &recordingBaseline.state : nullptr;
+    Bytes body = snapshotBody(canonical, clientSnapshot, recordingBaseline.id, base, snapshot.ack, snapshot.mask);
+    if (body.empty() || !netDemoRecordPacket(serverTick, netwire::encode(snapshot.header, body)))
+        return false;
+    recordingBaseline.id = clientSnapshot;
+    recordingBaseline.state = canonical;
+    return !checkpoint || recordPresentationBaseline(true);
 }
 bool recordServerSnapshot(const Bytes &state, uint32_t id)
 {
@@ -1808,19 +1837,20 @@ bool recordServerSnapshot(const Bytes &state, uint32_t id)
         recordResetClock = false;
         recordingBaseline.id = 0;
     }
+    bool const checkpoint = !recordNeedsWelcome && netDemoCheckpointDue(serverTick);
+    if (checkpoint && !recordCheckpointWelcome(recordSlot, slots[recordSlot].generation, gGameOptions.uMapCRC, serverRules()))
+        return false;
+
     // The replay has the previous recorded state even if live peers acknowledged a different one.
-    const Bytes *base = recordingBaseline.id ? &recordingBaseline.state : nullptr;
+    const Bytes *base = recordingBaseline.id && !checkpoint ? &recordingBaseline.state : nullptr;
     Bytes body = serverSnapshotBody(state, id, recordingBaseline.id, base);
     if (body.empty() || !netDemoRecordPacket(serverTick, envelope(netwire::Snapshot, body)))
         return false;
     recordingBaseline.id = id;
     recordingBaseline.state = state;
-    if (recordNeedsWelcome)
-    {
-        recordNeedsWelcome = false;
-        return recordLoopBaseline() && recordVoteBaseline() && recordScoreboardBaseline() && recordIntermissionBaseline();
-    }
-    return true;
+    bool const needsPresentation = recordNeedsWelcome || checkpoint;
+    recordNeedsWelcome = false;
+    return !needsPresentation || recordPresentationBaseline(checkpoint);
 }
 void failContentCheck(std::vector<netassets::Issue> issues, const std::string &reason)
 {
@@ -1995,7 +2025,36 @@ bool requestAddonWindow()
     return true;
 }
 #endif
-bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
+struct SnapshotHeader
+{
+    uint32_t tick, id, baseline, ack[kMaxPlayers] = {};
+    uint16_t mask;
+    uint32_t length;
+};
+bool readSnapshotHeader(netwire::Reader &r, bool legacyReplay, SnapshotHeader &snapshot)
+{
+    snapshot.tick = r.u32();
+    snapshot.id = r.u32();
+    snapshot.baseline = r.u32();
+    int const playerCount = legacyReplay ? kLegacyBloodPlayers : kMaxPlayers;
+    for (int p = 0; p < playerCount; ++p) snapshot.ack[p] = r.u32();
+    snapshot.mask = legacyReplay ? r.u8() : r.u16();
+    snapshot.length = r.u32();
+    return r.ok && snapshot.id && snapshot.length == r.size - r.pos;
+}
+bool readCheckpointSnapshot(const Bytes &packet, const netwire::Header &welcome, uint32_t tick, int slot, Bytes &packed)
+{
+    netwire::Header h;
+    netwire::Reader r(nullptr, 0);
+    SnapshotHeader snapshot;
+    if (!netwire::decode(packet.data(), packet.size(), h, r) || h.type != netwire::Snapshot
+        || h.session != welcome.session || h.generation != welcome.generation
+        || !readSnapshotHeader(r, false, snapshot) || snapshot.tick != tick || snapshot.baseline || !(snapshot.mask & (1u << slot)))
+        return false;
+    packed.assign(r.data + r.pos, r.data + r.size);
+    return true;
+}
+bool acceptClientPacket(const uint8_t *data, size_t size, bool replay, const Bytes *checkpointSnapshot = nullptr)
 {
     if (!replay && netcompat::isServerInfo(data, size))
     {
@@ -2032,7 +2091,7 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
     const uint32_t protocol = replay ? replayInfo.protocolVersion : netwire::Version;
     const bool legacyReplay = protocol == netwire::LegacyDemoVersion;
     const int playerCount = legacyReplay ? kLegacyBloodPlayers : kMaxPlayers;
-    if (!netwire::decode(data, size, h, r, protocol))
+    if (!netwire::decode(data, size, h, r, protocol) || (checkpointSnapshot && h.type != netwire::Welcome))
     {
         malformedMessages++;
         return false;
@@ -2214,6 +2273,7 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
         }
         int      slot           = int(r.u32());
         uint32_t slotGeneration = r.u32(), crc = r.u32(), fingerprint = r.u32(), length = r.u32();
+        uint32_t const checkpointTick = checkpointSnapshot ? r.u32() : 0;
         if (fingerprint != contentCRC)
         {
             LOG_F(ERROR, "NET game content mismatch local=%08x remote=%08x", contentCRC, fingerprint);
@@ -2221,7 +2281,8 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
         }
         const bool legacyRules = protocol != netwire::Version;
         auto const rulesBytes = legacyRules ? netwire::LegacyServerRulesBytes : netwire::ServerRulesBytes;
-        if (!r.ok || slot < 0 || slot >= playerCount || length > r.size - r.pos || r.size - r.pos - length != rulesBytes)
+        if (!r.ok || slot < 0 || slot >= playerCount || length > r.size - r.pos || r.size - r.pos - length != rulesBytes
+            || (checkpointSnapshot && (length || legacyRules)))
         {
             malformedMessages++;
             return false;
@@ -2232,7 +2293,9 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
         netwire::ServerRules rules;
         GAMEOPTIONS options = {};
         uint16_t    mask    = 0;
-        if (!netwire::readServerRules(r, rules, legacyRules) || !r.end() || !netSnapshotUnpack(packed, nullptr, canonical, error)
+        if (!netwire::readServerRules(r, rules, legacyRules) || !r.end()
+            || (checkpointSnapshot && !readCheckpointSnapshot(*checkpointSnapshot, h, checkpointTick, slot, packed))
+            || !netSnapshotUnpack(packed, nullptr, canonical, error)
             || !netSnapshotGetOptions(canonical, options, mask, error, legacyReplay))
         {
             LOG_F(ERROR, "NET invalid bootstrap: %s", error.c_str());
@@ -2246,7 +2309,7 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
         }
         if (replay && replayFirstWelcome)
         {
-            if (replayInfo.mapCrc != crc || replayInfo.localSlot != slot)
+            if (!checkpointSnapshot && (replayInfo.mapCrc != crc || replayInfo.localSlot != slot))
             {
                 LOG_F(ERROR, "NET demo metadata does not match bootstrap");
                 return false;
@@ -2380,11 +2443,9 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay)
     {
         if (!clientLoaded)
             return false;
-        uint32_t tick = r.u32(), id = r.u32(), baseline = r.u32(), ack[kMaxPlayers] = {};
-        for (int p = 0; p < playerCount; ++p) ack[p] = r.u32();
-        uint16_t mask   = legacyReplay ? r.u8() : r.u16();
-        uint32_t length = r.u32();
-        if (!r.ok || !(mask & (1u << myconnectindex)) || !id || length != r.size - r.pos)
+        SnapshotHeader snapshot;
+        auto const &[tick, id, baseline, ack, mask, length] = snapshot;
+        if (!readSnapshotHeader(r, legacyReplay, snapshot) || !(mask & (1u << myconnectindex)))
         {
             malformedMessages++;
             return false;
@@ -3708,14 +3769,31 @@ void netGetPackets(void)
 { netUpdate(); }
 static bool beginPacketPlayback(const char *path, std::string &error, uint64_t *duration = nullptr);
 
+static bool startPacketDemoCheckpoint(uint64_t position)
+{
+    Bytes welcome;
+    uint64_t elapsed;
+    if (!netDemoSeekToCheckpoint(position)
+        || !netDemoNextPacketAtTick(position, welcome, elapsed) || elapsed != position
+        || !netDemoNextPacketAtTick(position, packetDemo.checkpointSnapshot, elapsed) || elapsed != position)
+        return false;
+
+    // Load the checkpoint's map before applying its full snapshot.
+    packetDemo.state.position = position;
+    if (!acceptClientPacket(welcome.data(), welcome.size(), true, &packetDemo.checkpointSnapshot) || replayFirstWelcome)
+        return false;
+    packetDemo.loadingMap = gStartNewGame;
+    return true;
+}
+
 static void pumpPacketDemo()
 {
     if (gStartNewGame)
         return;
-    if (packetDemo.rewind)
+    bool const skipAhead = packetDemo.state.seeking && !replayFirstWelcome
+        && netDemoCheckpointPosition(packetDemo.seekTarget) > packetDemo.state.position;
+    if (packetDemo.rewind || skipAhead)
     {
-        // A map and its presentation state depend on preceding packets.
-        // Reinstall the original bootstrap, then replay to the target in order.
         PacketDemoControl previous = std::move(packetDemo);
         disconnectSession(false);
         packetDemo.state.active = true;
@@ -3733,6 +3811,12 @@ static void pumpPacketDemo()
         packetDemo.state.speed = previous.state.speed;
         packetDemo.seekTarget = std::min(previous.seekTarget, duration);
         packetDemo.path = std::move(previous.path);
+        if (uint64_t const position = netDemoCheckpointPosition(packetDemo.seekTarget))
+        {
+            if (!startPacketDemoCheckpoint(position) && packetDemo.state.active)
+                failPacketDemo(netDemoLastError().empty() ? "Packet demo contains an invalid checkpoint" : netDemoLastError());
+            return;
+        }
     }
 
     auto &state = packetDemo.state;
@@ -3753,10 +3837,15 @@ static void pumpPacketDemo()
     uint64_t const target = state.seeking ? packetDemo.seekTarget : position;
 
     Bytes packet;
-    uint64_t elapsed;
     for (unsigned budget = 128; budget; --budget)
     {
-        if (!netDemoNextPacketAtTick(target, packet, elapsed))
+        uint64_t elapsed = state.position;
+        if (!packetDemo.checkpointSnapshot.empty())
+        {
+            packet.clear();
+            packet.swap(packetDemo.checkpointSnapshot);
+        }
+        else if (!netDemoNextPacketAtTick(target, packet, elapsed))
         {
             if (!netDemoIsPlaying() && !packetDemo.finished)
             {
@@ -4796,7 +4885,7 @@ bool netStartPacketRecording(const char *path)
     const Bytes *state = findSnapshot(clientSnapshot);
     if (!state || !netDemoRecordPacket(serverTick, lastWelcome) || !recordClientSnapshot(*state))
         return false;
-    return recordLoopBaseline() && recordVoteBaseline() && recordScoreboardBaseline() && recordIntermissionBaseline();
+    return recordPresentationBaseline();
 }
 
 void netStopPacketRecording()

@@ -21,7 +21,8 @@ import zlib
 
 from cinematics import focus_window, free_port
 from relay import Relay
-from run import Failure, Game as BaseGame, build_driver, inspect_demo, read_demo_records, records, require
+from run import (DEMO_CHECKPOINT_RECORD, Failure, Game as BaseGame, build_driver, inspect_demo, read_demo_records,
+                 records, require)
 from scoreboard import wire_rows
 
 
@@ -134,6 +135,8 @@ def demo_intermissions(path):
         offset += length
         if marker == 0x31444e45:
             break
+        if marker == DEMO_CHECKPOINT_RECORD:
+            continue
         if struct.unpack_from("<I", body, 8)[0] == 23:  # netwire::Type::Intermission.
             active, remaining = struct.unpack_from("<BI", body, 28)
             require(active in (0, 1) and remaining <= 15000, "invalid recorded intermission")

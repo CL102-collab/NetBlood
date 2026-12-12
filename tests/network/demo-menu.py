@@ -24,7 +24,7 @@ FORWARD, YES = 26, 28
 
 OPEN, HIDE, CLOSE = (46, 22), (274, 22), (274, 45)
 REWIND, PLAY_PAUSE, CAMERA = (49, 161), (159, 161), (270, 161)
-FILE_ROW, TURN, SPEED_2X = (182, 48), (139, 143), (247, 185)
+FILE_ROW, TURN, LATE_SEEK, SPEED_2X = (182, 48), (139, 143), (235, 143), (247, 185)
 WORLD = (0.25, 0.35, 0.75, 0.56)
 TITLE = (0.32, 0.02, 0.68, 0.14)
 ELAPSED = (0.07, 0.69, 0.20, 0.742)
@@ -245,15 +245,16 @@ def record_packet(args, root, library, games):
     server.command_text("net_record recorded")
     demo = server.path / "recorded.nbpk"
     require(demo.is_file(), "packet recorder did not create its demo")
-    time.sleep(2)
+    time.sleep(6)
     server.command_text("changelevel 1 2")
     server.wait(lambda text: "level ready: map=e1m2" in text.casefold(), "second recorded packet map", args.timeout)
-    time.sleep(2)
+    time.sleep(6)
     server.command_text("net_stoprecord")
-    last = [row for row in inspect_demo(demo)["packets"] if row["type"] == 5][-1]
+    recording = inspect_demo(demo)
+    require(len(recording["checkpoints"]) >= 2, "packet fixture did not record two periodic checkpoints")
     server.stop()
     require(server.process.returncode == 0 and not server.forced, "packet recorder did not exit cleanly")
-    return demo, last
+    return demo, recording
 
 
 def packet_status(viewer, timeout):
@@ -323,7 +324,9 @@ def check_hidden_scoreboard(viewer, position, timeout):
 
 
 def check_packet(args, root, library, games):
-    demo, last = record_packet(args, root, library, games)
+    demo, recording = record_packet(args, root, library, games)
+    snapshots = [row for row in recording["packets"] if row["type"] == 5]
+    last = snapshots[-1]
     viewer = open_player(args, root, library, games, demo, "packet-viewer")
     viewer.wait(lambda text: "NET welcome" in text and "Level ready: map=" in text,
                 "loading selected packet demo", args.timeout)
@@ -353,6 +356,17 @@ def check_packet(args, root, library, games):
     require(eof["paused"] == "1" and eof["position"] == eof["duration"], "packet End did not pause at EOF")
     require(int(status["map_generation"]) > int(first_map["map_generation"]), "packet seek did not load the second map")
     require(status.get("snapshot_hash") == last["hash"], "packet EOF world differs from the recording")
+
+    first_map_loads = viewer.text().casefold().count("level ready: map=e1m1")
+    click(viewer, LATE_SEEK)
+    status, late = packet_status(viewer, args.timeout)
+    late_position = int(late["position"])
+    require(late["paused"] == "1" and recording["checkpoints"][1] <= late_position < int(eof["position"]),
+            "backward seek did not target the second checkpoint")
+    expected = [row for row in snapshots if row["elapsed_ticks"] <= late_position][-1]
+    require(status.get("snapshot_hash") == expected["hash"], "world after checkpoint seek differs from the recording")
+    require(viewer.text().casefold().count("level ready: map=e1m1") == first_map_loads,
+            "backward checkpoint seek reloaded the first map")
     close_to_title(viewer, args.timeout)
 
 

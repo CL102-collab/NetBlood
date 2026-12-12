@@ -20,7 +20,7 @@ import zlib
 
 from cinematics import capture_window, focus_window, free_port
 from relay import Relay
-from run import (Failure, Game as BaseGame, build_driver, inspect_demo, pack_demo_records,
+from run import (DEMO_CHECKPOINT_RECORD, Failure, Game as BaseGame, build_driver, inspect_demo, pack_demo_records,
                  play_demo, read_demo_records, records, require)
 
 
@@ -99,6 +99,8 @@ def demo_scoreboards(path):
         offset += length
         if marker == 0x31444e45:
             break
+        if marker == DEMO_CHECKPOINT_RECORD:
+            continue
         if struct.unpack_from("<I", body, 8)[0] == 21:
             found.append(dict(elapsed_ticks=elapsed, tick=tick, rows=wire_rows(body[28:])))
     require(found, "packet demo omitted all scoreboard metadata")
@@ -116,6 +118,8 @@ def synthetic_flags(source, target):
         offset += 24
         body = bytearray(stored[offset:offset + length])
         offset += length
+        if marker == DEMO_CHECKPOINT_RECORD:
+            continue  # The synthetic fixture has no seek index.
         if marker != 0x31444e45 and struct.unpack_from("<I", body, 8)[0] == 21:
             rows = wire_rows(body[28:])
             payload = bytearray([len(rows)])

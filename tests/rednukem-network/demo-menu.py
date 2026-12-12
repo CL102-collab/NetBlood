@@ -427,7 +427,7 @@ def record_packet_demo(args, root, library, games):
     server.command_text('changelevel 1 2')
     poll_status(server, lambda row: Path(row['map']).name.upper() == 'RNET2.MAP',
                 'second recorded map', args.timeout)
-    time.sleep(2)
+    time.sleep(6)  # Put a checkpoint on the second map before the 75% seek target.
     server.command_text('net_stoprecord')
     demo = server.path / 'recorded.rnpd'
     packet_info = inspect_demo(demo)
@@ -520,13 +520,29 @@ def check_packet_demo(args, root, library, games, demo, packet_info, attract):
     require(later['paused'] == '1' and int(later['position']) > int(at_start['position']),
             'packet timeline seek did not advance while paused')
     require(Path(status['map']).name.upper() == 'RNET2.MAP', 'packet seek did not enter the second map')
+    target = int(later['position'])
+    checkpoint = max((tick for tick in packet_info['checkpoints'] if tick <= target), default=0)
+    second_map = next(row for row in packet_info['packets'] if row['type'] == 4
+                      and Path(row['map_name']).name.upper() == 'RNET2.MAP')
+    require(checkpoint > second_map['elapsed_ticks'], 'packet seek target has no second-map checkpoint')
+    require(any(row['type'] == 7 and row['elapsed_ticks'] == checkpoint
+                and row['generation'] == second_map['generation'] and row['baseline'] == 0
+                for row in packet_info['packets']), 'packet checkpoint has no full second-map snapshot')
+    expected = next(row for row in reversed(packet_info['packets'])
+                    if row['type'] == 7 and row['elapsed_ticks'] <= target)
+    snapshots = records(viewer.text(), 'NET snapshot ')
+    require(snapshots and snapshots[-1]['hash'] == expected['hash'],
+            'packet checkpoint seek differs from the recorded world')
 
     tap(viewer, KEY_PERIOD)
     _, stepped = packet_transport(viewer, args.timeout)
     require(int(stepped['position']) == int(later['position']) + 1, 'packet period did not advance exactly one tick')
+    first_map_loads = viewer.text().count('NET content ready map=/RNET1.MAP')
     tap(viewer, KEY_COMMA)
     _, stepped = packet_transport(viewer, args.timeout)
     require(stepped['position'] == later['position'], 'packet comma did not rewind exactly one tick')
+    require(viewer.text().count('NET content ready map=/RNET1.MAP') == first_map_loads,
+            'packet checkpoint rewind replayed the first map')
 
     click(viewer, 247, 185)  # 2x preset
     _, faster = packet_transport(viewer, args.timeout)

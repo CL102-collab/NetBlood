@@ -216,27 +216,46 @@ class Game:
 
 DEMO_BLOCK_BYTES = 256 * 1024
 DEMO_BLOCK_MARKER = b"BLK1"
+DEMO_CHECKPOINT_BLOCK_MARKER = b"KBL1"
 DEMO_FOOTER_MARKER = b"END1"
+DEMO_CHECKPOINT_RECORD = 0x3159454B  # KEY1
 
 
-def read_demo_records(data, offset):
+def read_demo_records(data, offset, checkpoints=None):
     records = bytearray()
+    last_checkpoint = 0
     while data[offset:offset+4] != DEMO_FOOTER_MARKER:
-        require(offset+16 <= len(data) and data[offset:offset+4] == DEMO_BLOCK_MARKER,
+        marker = data[offset:offset+4]
+        is_checkpoint = marker == DEMO_CHECKPOINT_BLOCK_MARKER
+        header_bytes = 24 if is_checkpoint else 16
+        require(offset+header_bytes <= len(data) and (marker == DEMO_BLOCK_MARKER or is_checkpoint),
                 "packet demo block missing or truncated")
         plain, stored, crc = struct.unpack_from("<III", data, offset+4)
-        end = offset+16+stored
+        payload_start = offset+header_bytes
+        end = payload_start+stored
         require(0 < stored <= plain <= DEMO_BLOCK_BYTES and end <= len(data), "packet demo block size is invalid")
-        payload = data[offset+16:end]
-        require(zlib.crc32(payload, zlib.crc32(data[offset:offset+12])) == crc, "packet demo block checksum mismatch")
+        payload = data[payload_start:end]
+        header_crc = zlib.crc32(data[offset+16:payload_start], zlib.crc32(data[offset:offset+12]))
+        require(zlib.crc32(payload, header_crc) == crc, "packet demo block checksum mismatch")
         if stored < plain:
             decoder = zlib.decompressobj()
             payload = decoder.decompress(payload, plain+1)
             require(len(payload) == plain and decoder.eof and not decoder.unused_data,
                     "packet demo block did not decompress to the expected size")
+        if is_checkpoint:
+            elapsed, = struct.unpack_from("<Q", data, offset+16)
+            require(len(payload) >= 24 and elapsed > last_checkpoint, "invalid packet demo checkpoint position")
+            record_marker, _, record_elapsed = struct.unpack_from("<IIQ", payload)
+            require(record_marker == DEMO_CHECKPOINT_RECORD and record_elapsed == elapsed,
+                    "packet demo checkpoint does not begin with its indexed record")
+            last_checkpoint = elapsed
+            if checkpoints is not None:
+                checkpoints.append(elapsed)
         records.extend(payload)
         offset = end
     require(len(data)-offset == 24, "packet demo footer size is invalid")
+    duration, = struct.unpack_from("<Q", data, offset+8)
+    require(last_checkpoint <= duration, "packet demo checkpoint exceeds its duration")
     records.extend(data[offset:])
     return records
 
@@ -260,13 +279,15 @@ def inspect_demo(path):
     data = path.read_bytes()
     require(len(data) >= 20 and data[:8] == b"NBPKDEM\x1a", "packet demo missing header")
     version, size, checksum = struct.unpack_from("<III", data, 8)
-    require(version == 2 and 29 <= size <= 1052, "packet demo header is invalid")
+    require(version == 3 and 29 <= size <= 1052, "packet demo header is invalid")
     metadata = data[20:20+size]
     require(zlib.crc32(metadata) == checksum, "packet demo metadata checksum mismatch")
     protocol_version, = struct.unpack_from("<I", metadata)
     require(protocol_version in (9, 10, 11), "unsupported packet demo protocol")
     players = 8 if protocol_version == 9 else 16
-    stream = read_demo_records(data, 20+size)
+    checkpoints = []
+    stream = read_demo_records(data, 20+size, checkpoints=checkpoints)
+    checkpoint_ticks = set(checkpoints)
     offset = 0
     packets = []
     snapshot_base = None
@@ -282,9 +303,13 @@ def inspect_demo(path):
         if marker == 0x31444e45:
             require(length == 0 and offset == len(stream), "packet demo trailing data")
             break
-        require(marker in (0x31544b50, 0x31545352) and length >= 28, "unexpected packet demo record")
+        require(marker in (0x31544b50, 0x31545352, DEMO_CHECKPOINT_RECORD) and length >= 28,
+                "unexpected packet demo record")
         magic, protocol, kind, session, generation, sequence, payload_length = struct.unpack_from("<7I", body)
         require(magic == 0x314e424e and protocol == protocol_version and payload_length == len(body)-28, "bad recorded envelope")
+        if marker == DEMO_CHECKPOINT_RECORD:
+            require(elapsed in checkpoint_ticks, "seek-only packet is outside a checkpoint")
+            continue
         record = {"type": kind, "session": session, "generation": generation,
                   "sequence": sequence, "elapsed_ticks": elapsed, "tick": tick,
                   "sha256": hashlib.sha256(body).hexdigest()}
@@ -328,7 +353,8 @@ def inspect_demo(path):
         raise Failure("packet demo missing end marker")
     require(packets and packets[0]["type"] == 2, "packet demo must start with Welcome")
     require(sum(row["type"] == 5 for row in packets) >= 10, "too few recorded snapshots")
-    return {"path": str(path), "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data), "packets": packets}
+    return {"path": str(path), "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data),
+            "checkpoints": checkpoints, "packets": packets}
 
 
 def build_driver(output):

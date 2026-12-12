@@ -269,14 +269,16 @@ def inspect_demo(path):
     data = path.read_bytes()
     require(len(data) >= 20 and data[:8] == b'RNPKDEM\x1a', 'packet demo header missing')
     version, size, checksum = struct.unpack_from('<III', data, 8)
-    require(version == 3 and 29 <= size <= 1052, 'invalid packet demo metadata bounds')
+    require(version == 4 and 29 <= size <= 1052, 'invalid packet demo metadata bounds')
     metadata = data[20:20 + size]
     require(zlib.crc32(metadata) == checksum, 'packet demo metadata checksum mismatch')
     protocol, rate, map_crc, content_crc, slot, name_size, reserved = struct.unpack_from('<7I', metadata)
     require(protocol == 2 and rate == 30 and slot < 16 and not reserved and name_size + 28 == size,
             'invalid packet demo metadata')
     map_name = os.fsdecode(metadata[28:])
-    stream = shared.read_demo_records(data, 20 + size)
+    checkpoints = []
+    stream = shared.read_demo_records(data, 20 + size, checkpoints=checkpoints)
+    checkpoint_ticks = set(checkpoints)
     offset, elapsed_before, tick_before = 0, None, None
     packets = []
     maps = {}
@@ -299,10 +301,14 @@ def inspect_demo(path):
         if marker == 0x31444e45:
             require(length == 0 and offset == len(stream), 'invalid demo end marker or trailing data')
             break
-        require(marker in (0x31544b50, 0x31545352) and length >= 17, 'invalid demo record type')
+        require(marker in (0x31544b50, 0x31545352, shared.DEMO_CHECKPOINT_RECORD) and length >= 17,
+                'invalid demo record type')
         magic, wire_protocol, generation, wire_tick, kind = struct.unpack_from('<4IB', body)
         require(magic == 0x314d4e52 and wire_protocol == protocol and wire_tick == tick,
                 'invalid Rednukem envelope in demo')
+        if marker == shared.DEMO_CHECKPOINT_RECORD:
+            require(elapsed in checkpoint_ticks, 'seek-only packet is outside a checkpoint')
+            continue
         record = {'type': kind, 'generation': generation, 'tick': tick, 'elapsed_ticks': elapsed,
                   'sha256': hashlib.sha256(body).hexdigest()}
         if kind == 4:
@@ -344,7 +350,8 @@ def inspect_demo(path):
     require(len(maps) >= 2, 'packet demo missed the map transition')
     return {'path': str(path), 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
             'format_version': version, 'tick_rate': rate, 'local_slot': slot, 'map_name': map_name,
-            'map_crc': map_crc, 'maps': maps, 'packets': packets, 'last_snapshot': snapshots[-1]}
+            'map_crc': map_crc, 'maps': maps, 'checkpoints': checkpoints, 'packets': packets,
+            'last_snapshot': snapshots[-1]}
 
 
 def expect_packet_map_mismatch(game, map_name, timeout):

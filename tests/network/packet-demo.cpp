@@ -44,6 +44,96 @@ bool consume(const std::string& path)
     bool result = !netDemoIsPlaying() && netDemoLastError().empty();
     netDemoStopPlayback(); return result;
 }
+
+void checkCheckpoints(const std::string& path, const std::string& mutated, const NetDemoInfo& source, size_t firstBlock)
+{
+    std::vector<uint8_t> const firstWelcome{1}, firstSnapshot{2};
+    std::vector<uint8_t> const checkpointWelcome(256 * 1024 + 1, 3); // Spans the indexed block and a continuation block.
+    std::vector<uint8_t> const checkpointSnapshot{4}, checkpointState{5}, nextSnapshot{6};
+    std::vector<uint8_t> const nextWelcome{7}, nextMapSnapshot{8}, nextCheckpointWelcome{9};
+    std::vector<uint8_t> const nextCheckpointSnapshot{10}, nextCheckpointState{11}, finalSnapshot{12};
+    std::string error;
+    CHECK(netDemoStartRecording(path.c_str(), source, error));
+    CHECK(!netDemoCheckpointDue(100));
+    CHECK(netDemoRecordPacket(100, firstWelcome));
+    CHECK(netDemoRecordPacket(100, firstSnapshot));
+    CHECK(!netDemoCheckpointDue(249) && netDemoCheckpointDue(250));
+    CHECK(netDemoBeginCheckpoint(250));
+    CHECK(netDemoRecordPacket(250, checkpointWelcome, false, true));
+    CHECK(netDemoRecordPacket(250, checkpointSnapshot));
+    CHECK(netDemoRecordPacket(250, checkpointState, false, true));
+    CHECK(!netDemoCheckpointDue(250));
+    CHECK(netDemoRecordPacket(251, nextSnapshot));
+    CHECK(netDemoRecordPacket(0, nextWelcome, true));
+    CHECK(netDemoRecordPacket(0, nextMapSnapshot));
+    CHECK(!netDemoCheckpointDue(148) && netDemoCheckpointDue(149));
+    CHECK(netDemoBeginCheckpoint(149));
+    CHECK(netDemoRecordPacket(149, nextCheckpointWelcome, false, true));
+    CHECK(netDemoRecordPacket(149, nextCheckpointSnapshot));
+    CHECK(netDemoRecordPacket(149, nextCheckpointState, false, true));
+    CHECK(netDemoRecordPacket(150, finalSnapshot));
+    netDemoStopRecording();
+    CHECK(!netDemoIsRecording() && netDemoLastError().empty());
+
+    NetDemoInfo info;
+    uint64_t duration = 0, elapsed = 0;
+    std::vector<uint8_t> packet;
+    auto expect = [&](uint64_t position, const std::vector<uint8_t>& expected) {
+        CHECK(netDemoNextPacketAtTick(position, packet, elapsed) && elapsed == position && packet == expected);
+    };
+
+    CHECK(netDemoStartPlayback(path.c_str(), info, error, &duration) && duration == 301);
+    CHECK(netDemoCheckpointPosition(149) == 0 && !netDemoSeekToCheckpoint(149));
+    CHECK(netDemoCheckpointPosition(150) == 150 && netDemoCheckpointPosition(299) == 150);
+    CHECK(netDemoCheckpointPosition(300) == 300 && netDemoCheckpointPosition(duration) == 300);
+    expect(0, firstWelcome);
+    expect(0, firstSnapshot);
+    expect(150, checkpointSnapshot);
+    expect(151, nextSnapshot);
+    expect(151, nextWelcome);
+    expect(151, nextMapSnapshot);
+    expect(300, nextCheckpointSnapshot);
+    expect(301, finalSnapshot);
+    CHECK(!netDemoNextPacketAtTick(duration, packet, elapsed) && !netDemoIsPlaying() && netDemoLastError().empty());
+
+    CHECK(netDemoStartPlayback(path.c_str(), info, error, &duration));
+    CHECK(netDemoSeekToCheckpoint(duration));
+    CHECK(!netDemoNextPacketAtTick(299, packet, elapsed) && netDemoIsPlaying());
+    expect(300, nextCheckpointWelcome);
+    expect(300, nextCheckpointSnapshot);
+    expect(300, nextCheckpointState);
+
+    CHECK(netDemoSeekToCheckpoint(299));
+    expect(150, checkpointWelcome);
+    expect(150, checkpointSnapshot);
+    expect(150, checkpointState);
+    expect(151, nextSnapshot);
+    expect(151, nextWelcome);
+    expect(151, nextMapSnapshot);
+    expect(300, nextCheckpointSnapshot);
+    expect(301, finalSnapshot);
+    CHECK(!netDemoNextPacketAtTick(duration, packet, elapsed) && !netDemoIsPlaying() && netDemoLastError().empty());
+    CHECK(consume(path));
+
+    std::ifstream file(path, std::ios::binary);
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    auto nextBlock = [&](size_t offset, size_t headerBytes) {
+        CHECK(offset + headerBytes < bytes.size());
+        auto const length = uint32_t(bytes[offset + 8]) | uint32_t(bytes[offset + 9]) << 8
+                          | uint32_t(bytes[offset + 10]) << 16 | uint32_t(bytes[offset + 11]) << 24;
+        CHECK(length <= bytes.size() - offset - headerBytes);
+        return offset + headerBytes + length;
+    };
+    auto const firstCheckpoint = nextBlock(firstBlock, 16);
+    CHECK(firstCheckpoint + 24 < bytes.size() && std::memcmp(bytes.data() + firstCheckpoint, "KBL1", 4) == 0);
+    auto const continuation = nextBlock(firstCheckpoint, 24);
+    CHECK(continuation + 16 < bytes.size() && std::memcmp(bytes.data() + continuation, "BLK1", 4) == 0);
+    auto const secondCheckpoint = nextBlock(continuation, 16);
+    CHECK(secondCheckpoint + 24 < bytes.size() && std::memcmp(bytes.data() + secondCheckpoint, "KBL1", 4) == 0);
+    bytes[secondCheckpoint + 16] ^= 1; // Change only the indexed elapsed tick, covered by the block checksum.
+    write(mutated, bytes);
+    CHECK(!consume(mutated) && !netDemoLastError().empty());
+}
 }
 int main(int argc, char** argv)
 {
@@ -153,5 +243,6 @@ int main(int argc, char** argv)
     for (uint64_t i = 0; i < packets.size(); ++i)
         CHECK(netDemoNextPacketAtTick(duration, packet, elapsed) && elapsed == i && packet == packets[i]);
     CHECK(!netDemoNextPacketAtTick(duration, packet, elapsed) && !netDemoIsPlaying() && netDemoLastError().empty());
-    std::printf("PASS: packet demo exact roundtrip/pacing/tick-wrap, block boundaries, every-byte truncation/corruption, bounds (%u assertions)\n", checks);
+    checkCheckpoints(std::string(argv[1])+"/checkpoints.nbpd", mutated, source, firstBlock);
+    std::printf("PASS: packet demo roundtrip/pacing/tick-wrap, checkpoint seeking, block boundaries, every-byte truncation/corruption, bounds (%u assertions)\n", checks);
 }

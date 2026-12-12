@@ -83,7 +83,7 @@ struct PlaybackControl
     std::string path;
     double position = 0, lastClock = 0;
     uint64_t seekTarget = 0;
-    bool rewind = false;
+    bool restart = false, checkpointWelcome = false;
 };
 PlaybackControl demoControl;
 int pendingVolume = 0, pendingLevel = 0, pendingSkill = 1;
@@ -124,11 +124,11 @@ bool transmit(ENetPeer* p, uint8_t type, const std::vector<uint8_t>& body, bool 
     }
     ++sent; return true;
 }
-bool remember(uint8_t type, const std::vector<uint8_t>& body, bool rebase = false) {
+bool remember(uint8_t type, const std::vector<uint8_t>& body, bool rebase = false, bool checkpointOnly = false) {
     if (!netDemoIsRecording() || type >= PresenceFirst || (type >= ContentFirst && type < SocialFirst)
         || ((recordMapPending || (client() && recordWelcomePending)) && type != Welcome))
         return false;
-    if (type != Welcome) return netDemoRecordPacket(serverTick, envelope(type, body), rebase);
+    if (type != Welcome) return netDemoRecordPacket(serverTick, envelope(type, body), rebase, checkpointOnly);
 
     netwire::Reader in(body.data(), body.size()); netwire::Writer out;
     out.u8(in.u8()); out.u8(in.u8()); out.u32(in.u32()); out.u32(in.u32());
@@ -139,13 +139,20 @@ bool remember(uint8_t type, const std::vector<uint8_t>& body, bool rebase = fals
     // Preserve the verified local cache path for offline playback.
     out.text(client() ? content::resolveMap(name.c_str()) : name.c_str(), BMAX_PATH - 1);
     out.u32(loadedMapCrc);
-    recordedSnapshot = 0;  // Playback clears its snapshot history on every Welcome.
-    return netDemoRecordPacket(serverTick, envelope(type, out.data), rebase);
+    if (!checkpointOnly) recordedSnapshot = 0;  // Playback clears history on a map or viewpoint change.
+    return netDemoRecordPacket(serverTick, envelope(type, out.data), rebase, checkpointOnly);
+}
+std::vector<uint8_t> welcome(int player);
+void rememberState(bool checkpointOnly = false) {
+    remember(RulesFirst, rules::demoState(), false, checkpointOnly);
+    for (const auto& event : social::demoState()) remember(event.first, event.second, false, checkpointOnly);
+    remember(audio::Baseline, audio::demoState(), false, checkpointOnly);
 }
 void rememberSnapshot(const State& state, uint32_t applied) {
-    if (!state.sequence) return;
+    if (!state.sequence || !netDemoIsRecording() || recordMapPending || (client() && recordWelcomePending)) return;
+    bool const checkpoint = netDemoCheckpointDue(serverTick);
     auto const& base = history[recordedSnapshot % HistorySize];
-    auto const* previous = recordedSnapshot && base.sequence == recordedSnapshot ? &base.bytes : nullptr;
+    auto const* previous = !checkpoint && recordedSnapshot && base.sequence == recordedSnapshot ? &base.bytes : nullptr;
     bool delta = false;
     std::vector<uint8_t> packed;
     std::string error;
@@ -153,12 +160,12 @@ void rememberSnapshot(const State& state, uint32_t applied) {
     netwire::Writer out;
     out.u32(state.sequence); out.u32(delta ? recordedSnapshot : 0); out.u32(applied);
     out.bytes(packed.data(), packed.size());
+    if (checkpoint) {
+        if (!netDemoBeginCheckpoint(serverTick)
+            || !remember(Welcome, server() ? welcome(recordView) : welcomeBytes, false, true)) return;
+        rememberState(true);
+    }
     if (remember(Snapshot, out.data)) recordedSnapshot = state.sequence;
-}
-void rememberState() {
-    remember(RulesFirst, rules::demoState());
-    for (const auto& event : social::demoState()) remember(event.first, event.second);
-    remember(audio::Baseline, audio::demoState());
 }
 void roster() {
     connecthead = -1;
@@ -495,10 +502,12 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
         if (!in.end() || !validSlot(player) || maximum < 1 || maximum > MAXPLAYERS || player >= maximum || volume >= MAXVOLUMES || level >= MAXLEVELS || skill > 4 || name.empty()) { fail("Invalid server map announcement"); return; }
         if (variant != uint32_t(g_gameType)) { fail("Server requires a different Rednukem game edition. Select its matching base game data."); return; }
         if (playback()) {
-            if (!haveWelcome && (mapCrc != playbackMapCrc || name != playbackFirstMap || player != local)) {
+            if (!haveWelcome && !demoControl.checkpointWelcome
+                && (mapCrc != playbackMapCrc || name != playbackFirstMap || player != local)) {
                 fail("Packet demo metadata does not match the first map announcement");
                 return;
             }
+            demoControl.checkpointWelcome = false;
             playbackMapCrc = mapCrc;
         }
         (void)script; // Resource manifest negotiates CON before loading state.
@@ -874,9 +883,7 @@ static void resetDemoTool(const std::string& error)
 
 static void pumpDemoTool()
 {
-    if (demoControl.rewind) {
-        // Server messages can depend on earlier map, roster, and presentation state.
-        // Rebuild these in stream order from the original Welcome packet.
+    if (demoControl.restart) {
         auto controls = std::move(demoControl);
         resetSession({}, false);
         std::string error;
@@ -885,6 +892,11 @@ static void pumpDemoTool()
         demoControl.state.speed = controls.state.speed;
         demoControl.state.seeking = true;
         demoControl.seekTarget = std::min(controls.seekTarget, demoControl.state.duration);
+        if (uint64_t const checkpoint = netDemoCheckpointPosition(demoControl.seekTarget)) {
+            if (!netDemoSeekToCheckpoint(demoControl.seekTarget)) { resetDemoTool(netDemoLastError()); return; }
+            demoControl.checkpointWelcome = true;
+            demoControl.state.position = checkpoint;
+        }
     }
 
     auto& state = demoControl.state;
@@ -1158,7 +1170,8 @@ void seekDemo(uint64_t position)
     if (!state.active) return;
     state.seeking = true;
     demoControl.seekTarget = std::min(position, state.duration);
-    demoControl.rewind = demoControl.seekTarget < state.position || (playbackFinished && demoControl.seekTarget == 0);
+    demoControl.restart = demoControl.seekTarget < state.position || (playbackFinished && demoControl.seekTarget == 0)
+        || netDemoCheckpointPosition(demoControl.seekTarget) > state.position;
 }
 void setDemoPaused(bool paused)
 {

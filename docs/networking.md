@@ -626,8 +626,11 @@ local player’s view.
 Packet demos begin with the current map/session information and a complete
 snapshot, so recording can start midway through a match. When it saves space,
 the recorder stores changes against the previous recorded snapshot. Each map
-or viewpoint bootstrap starts a fresh baseline. The recorder applies Deflate to
-blocks of snapshot records, presentation events and timing. Earlier packet demos
+or viewpoint bootstrap starts a fresh baseline. While snapshots are arriving,
+the recorder writes an indexed full snapshot about every five seconds. Seeking
+loads the nearest checkpoint at or before the target when that saves replaying
+earlier packets. The recorder applies Deflate to blocks of snapshot records,
+presentation events and timing. Earlier packet demos
 require a build that supports their format. Retransmissions and duplicate
 datagrams are not recorded multiple times. Playback presents the recorded
 authoritative state, including hot joins, disconnects and map transitions.
