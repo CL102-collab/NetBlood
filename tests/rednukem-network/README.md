@@ -89,7 +89,9 @@ These suites use real time and can take several minutes.
 
 The sound suite checks dedicated CON sound timing, physical voices through SDL's
 dummy audio driver, hot-join loop baselines, RTS sender exclusion, recordings
-started during a loop, and listen-host sound deduplication. The standalone
+started during a loop, and listen-host sound deduplication. Run `sound.py`
+with `--music-only` to check that level music stops when the server closes and
+resumes when the client rejoins. The standalone
 `tests/network/rednukem-sound-test.sh` checks bounded sound-resource parsing and
 supports `SANITIZE=1`.
 

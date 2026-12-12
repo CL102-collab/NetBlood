@@ -38,6 +38,64 @@ def wait_sound(game,number,predicate,description,timeout):
     raise Failure(f'{game.name}: {description}: {row}')
 
 
+def music_amplitude(game, frequency, timeout):
+    pcm = game.path / 'audio.pcm'
+    game.wait(lambda _: pcm.exists(), 'SDL audio capture', timeout)
+    time.sleep(0.15)  # Drain PCM mixed before the network state changed.
+    start = pcm.stat().st_size // 4 * 4
+    frames = 4800  # 100 ms of 48 kHz stereo output.
+    game.wait(lambda _: pcm.stat().st_size >= start + frames * 4, 'fresh SDL PCM', timeout)
+    with pcm.open('rb') as capture:
+        capture.seek(start)
+        left = struct.unpack(f'={frames * 2}h', capture.read(frames * 4))[::2]
+    omega = 2 * math.pi * frequency / 48000
+    sine = sum(value * math.sin(omega * i) for i, value in enumerate(left))
+    cosine = sum(value * math.cos(omega * i) for i, value in enumerate(left))
+    return round(2 * math.hypot(sine, cosine) / frames, 1)
+
+
+def check_disconnect_music(args, root, library, port, games):
+    music_root = root / 'music'
+    fixture = music_root / 'fixture'
+    generate(fixture)
+    level_frequency = 700
+    for name, frequency in (('title', 1000), ('level', level_frequency)):
+        with wave.open(str(fixture / f'{name}.wav'), 'wb') as audio:
+            audio.setparams((1, 2, 8000, 8000, 'NONE', 'not compressed'))
+            audio.writeframes(b''.join(struct.pack('<h', int(9000 * math.sin(i * 2 * math.pi * frequency / 8000)))
+                                       for i in range(8000)))
+    with (fixture / 'fixture.con').open('a') as con:
+        con.write('music 0 title.wav\nmusic 1 level.wav\n')
+
+    server = Game('music-server', args, music_root, library, port, dedicated=True)
+    games.append(server)
+    server.wait(lambda text: 'NET server role=dedicated' in text, 'music test server', args.timeout)
+    client = Game('music-client', args, music_root, library, port, capture_audio=True, startup_music=True,
+                  extra_arguments=('-nologo',))
+    games.append(client)
+    joined = poll_status(client, lambda row: row['state'] == 'playing', 'music test client joined', args.timeout)
+    before = music_amplitude(client, level_frequency, args.timeout)
+    require(before > 100, f'level music was not playing before disconnect (amplitude {before})')
+
+    server.stop()
+    client.wait(lambda text: 'NET error: Server disconnected' in text, 'remote server disconnect', args.timeout)
+    poll_status(client, lambda row: row['role'] == 'offline', 'client returned to the menu', args.timeout)
+    after = music_amplitude(client, level_frequency, args.timeout)
+    require(after < 75, f'level music continued after server disconnect (amplitude {after})')
+
+    restarted = Game('music-restarted-server', args, music_root, library, port, dedicated=True)
+    games.append(restarted)
+    restarted.wait(lambda text: 'NET server role=dedicated' in text, 'restarted server', args.timeout)
+    client.command_text(f'connect 127.0.0.1:{port}')
+    poll_status(client, lambda row: row['state'] == 'playing' and row['map'] == joined['map'],
+                'client rejoined the same map', args.timeout)
+    rejoined = music_amplitude(client, level_frequency, args.timeout)
+    require(rejoined > 100, f'level music did not restart on rejoin (amplitude {rejoined})')
+    client.stop()
+    restarted.stop()
+    return {'level_amplitude_before': before, 'level_amplitude_after': after, 'level_amplitude_rejoined': rejoined}
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary',type=Path,default=ROOT/'rednukem')
@@ -46,6 +104,7 @@ def main():
     parser.add_argument('--output',type=Path)
     parser.add_argument('--timeout',type=float,default=45)
     parser.add_argument('--renderer',type=int,default=3)
+    parser.add_argument('--music-only', action='store_true', help='check level music on remote disconnect only')
     args=parser.parse_args()
     args.assets=args.assets.resolve();args.grp=(args.grp or next(p for p in args.assets.iterdir() if p.name.lower()=='duke3d.grp')).resolve()
     root=args.output.resolve() if args.output else Path(tempfile.mkdtemp(prefix='rednukem-sound-'))
@@ -78,7 +137,10 @@ def main():
     print(f'Rednukem sound evidence: {root}',flush=True)
     def game(name,**kwargs):
         item=Game(name,args,root,library,port,**kwargs);games.append(item);return item
-    try:
+    def run_checks():
+        result['disconnect_music'] = check_disconnect_music(args, root, library, port, games)
+        if args.music_only:
+            return
         server=game('server',dedicated=True)
         server.wait(lambda text:'NET server role=dedicated' in text,'server',args.timeout)
         client=game('client-0',audio=True,autoexec_extra='bind C "gamefunc_Crouch"\nbind SPACE "gamefunc_Jump"\n')
@@ -145,6 +207,8 @@ def main():
                 'listen-host nested sound calls duplicated network events')
         result['listen_duketag']={'server':sent,'client':received}
         require('NET sound unavailable' not in server.text(),'fixture sound duration was unavailable')
+    try:
+        run_checks()
         result['passed']=True
     except (Failure,OSError,KeyError,IndexError) as error:result['failures'].append(str(error))
     finally:
