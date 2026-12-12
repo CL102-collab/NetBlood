@@ -20,15 +20,15 @@ struct WeaponView
 
 WeaponView weaponView(int player);
 
-// Temporarily use snapshot geometry for drawing. Gameplay and prediction
-// continue to use the latest authoritative coordinates.
-class GeometryInterpolation
+// Temporarily draw moving geometry and its riders on the same snapshot clock.
+// Gameplay and prediction use the latest authoritative coordinates.
+class WorldInterpolation
 {
 public:
-    explicit GeometryInterpolation(int ratio);
-    ~GeometryInterpolation();
-    GeometryInterpolation(const GeometryInterpolation&) = delete;
-    GeometryInterpolation& operator=(const GeometryInterpolation&) = delete;
+    WorldInterpolation(int ratio, bool enabled);
+    ~WorldInterpolation();
+    WorldInterpolation(const WorldInterpolation&) = delete;
+    WorldInterpolation& operator=(const WorldInterpolation&) = delete;
 
     void restore();
 

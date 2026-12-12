@@ -581,8 +581,42 @@ struct WallMotion
     vec2_t previous, current;
 };
 
+enum : uint8_t { HorizontalMotion = 1, VerticalMotion = 2 };
+
+struct SpritePose
+{
+    vec3_t pos;
+    int32_t floorZ;
+    int16_t angle;
+};
+
+struct SpriteMotion
+{
+    int index;
+    uint8_t axes;
+    SpritePose previous, current;
+    vec3_t tickPosition;
+};
+
 std::vector<SectorMotion> sectorMotion;
 std::vector<WallMotion> wallMotion;
+std::vector<SpriteMotion> spriteMotion;
+uint8_t spriteMotionAxes[MAXSPRITES];
+
+bool sameSpriteSlot(const spritetype& previous, const uspritetype& next)
+{
+    return previous.statnum < MAXSTATUS && next.statnum < MAXSTATUS && previous.owner == next.owner;
+}
+
+bool sameRiderArt(int previous, int next)
+{
+    // These actors animate by changing the sprite tile in simulation.
+    auto const frames = [previous, next](int first, unsigned count)
+    {
+        return unsigned(previous - first) < count && unsigned(next - first) < count;
+    };
+    return previous == next || (!RR && (frames(GREENSLIME, 8) || frames(SIDEBOLT1, 4))) || frames(BOLT1, 4);
+}
 
 bool sameGeometryTopology(const World& w)
 {
@@ -598,27 +632,71 @@ bool sameGeometryTopology(const World& w)
     return true;
 }
 
-void captureGeometryMotion(const World& w, bool continuous)
+void captureSpriteMotion(const World& w, const uint8_t* sectorAxes)
+{
+    for (int i = 0; i < MAXSPRITES; ++i)
+    {
+        auto const& previous = sprite[i];
+        auto const& next = w.sprites[i];
+        auto const& nextActor = w.actors[i];
+        uint8_t const previousAxes = spriteMotionAxes[i];
+        spriteMotionAxes[i] = 0;
+        if (!sameSpriteSlot(previous, next) || previous.sectnum != next.sectnum ||
+            previous.statnum == STAT_EFFECTOR || next.statnum == STAT_EFFECTOR ||
+            (next.picnum == APLAYER && next.owner >= 0 && next.statnum != STAT_ACTOR) ||
+            actor[i].lasttransport != nextActor.lasttransport || !sameRiderArt(previous.picnum, next.picnum))
+            continue;
+
+        uint8_t axes = sectorAxes[next.sectnum];
+        auto const& tickPosition = nextActor.bpos;
+        // A stopped mover can leave a static rider's tick position stale.
+        // Keep drawing its settled pose until that tick position catches up.
+        if (previous.x == next.x && previous.y == next.y && previous.ang == next.ang &&
+            (tickPosition.x != next.x || tickPosition.y != next.y))
+            axes |= previousAxes & HorizontalMotion;
+        if (previous.z == next.z && tickPosition.z != next.z)
+            axes |= previousAxes & VerticalMotion;
+
+        spriteMotionAxes[i] = axes;
+        if (axes != 0)
+            spriteMotion.push_back({ i, axes, { previous.xyz, actor[i].floorz, previous.ang },
+                                     { next.xyz, nextActor.floorz, next.ang }, tickPosition });
+    }
+}
+
+void captureWorldMotion(const World& w, bool continuous)
 {
     sectorMotion.clear();
     wallMotion.clear();
+    spriteMotion.clear();
     if (!continuous || !sameGeometryTopology(w))
+    {
+        std::fill_n(spriteMotionAxes, MAXSPRITES, uint8_t(0));
         return;
+    }
 
+    uint8_t sectorAxes[MAXSECTORS] = {};
     for (int i = 0; i < numsectors; ++i)
     {
         auto const& next = w.sectors[i];
         auto const& previous = sector[i];
         if (next.floorz != previous.floorz || next.ceilingz != previous.ceilingz)
             sectorMotion.push_back({ i, previous.floorz, previous.ceilingz, next.floorz, next.ceilingz });
+        if (next.floorz != previous.floorz)
+            sectorAxes[i] |= VerticalMotion;
+
+        for (int j = next.wallptr, end = next.wallptr + next.wallnum; j < end; ++j)
+        {
+            auto const& nextWall = w.walls[j];
+            auto const& previousWall = wall[j];
+            if (nextWall.x != previousWall.x || nextWall.y != previousWall.y)
+            {
+                wallMotion.push_back({ j, { previousWall.x, previousWall.y }, { nextWall.x, nextWall.y } });
+                sectorAxes[i] |= HorizontalMotion;
+            }
+        }
     }
-    for (int i = 0; i < numwalls; ++i)
-    {
-        auto const& next = w.walls[i];
-        auto const& previous = wall[i];
-        if (next.x != previous.x || next.y != previous.y)
-            wallMotion.push_back({ i, { previous.x, previous.y }, { next.x, next.y } });
-    }
+    captureSpriteMotion(w, sectorAxes);
 }
 
 int32_t interpolateCoordinate(int32_t previous, int32_t current, int ratio)
@@ -715,8 +793,8 @@ WeaponView weaponView(int player)
     return target;
 }
 
-GeometryInterpolation::GeometryInterpolation(int ratio)
-    : active(ratio < 65536 && (!sectorMotion.empty() || !wallMotion.empty()))
+WorldInterpolation::WorldInterpolation(int ratio, bool enabled)
+    : active(enabled && (!spriteMotion.empty() || (ratio < 65536 && (!sectorMotion.empty() || !wallMotion.empty()))))
 {
     if (!active)
         return;
@@ -734,14 +812,33 @@ GeometryInterpolation::GeometryInterpolation(int ratio)
         current.x = interpolateCoordinate(motion.previous.x, motion.current.x, ratio);
         current.y = interpolateCoordinate(motion.previous.y, motion.current.y, ratio);
     }
+    for (auto const& motion : spriteMotion)
+    {
+        auto& current = sprite[motion.index];
+        auto& currentActor = actor[motion.index];
+        // Drawing normally blends from the last simulation tick. The rider's
+        // pose already uses the same snapshot fraction as the sector.
+        if (motion.axes & HorizontalMotion)
+        {
+            current.x = currentActor.bpos.x = interpolateCoordinate(motion.previous.pos.x, motion.current.pos.x, ratio);
+            current.y = currentActor.bpos.y = interpolateCoordinate(motion.previous.pos.y, motion.current.pos.y, ratio);
+            int const delta = ((motion.current.angle - motion.previous.angle + 1024) & 2047) - 1024;
+            current.ang = interpolateCoordinate(motion.previous.angle, motion.previous.angle + delta, ratio) & 2047;
+        }
+        if (motion.axes & VerticalMotion)
+        {
+            current.z = currentActor.bpos.z = interpolateCoordinate(motion.previous.pos.z, motion.current.pos.z, ratio);
+            currentActor.floorz = interpolateCoordinate(motion.previous.floorZ, motion.current.floorZ, ratio);
+        }
+    }
 }
 
-GeometryInterpolation::~GeometryInterpolation()
+WorldInterpolation::~WorldInterpolation()
 {
     restore();
 }
 
-void GeometryInterpolation::restore()
+void WorldInterpolation::restore()
 {
     if (!active)
         return;
@@ -756,6 +853,25 @@ void GeometryInterpolation::restore()
         auto& current = wall[motion.index];
         current.x = motion.current.x;
         current.y = motion.current.y;
+    }
+    for (auto const& motion : spriteMotion)
+    {
+        auto& current = sprite[motion.index];
+        auto& currentActor = actor[motion.index];
+        if (motion.axes & HorizontalMotion)
+        {
+            current.x = motion.current.pos.x;
+            current.y = motion.current.pos.y;
+            current.ang = motion.current.angle;
+            currentActor.bpos.x = motion.tickPosition.x;
+            currentActor.bpos.y = motion.tickPosition.y;
+        }
+        if (motion.axes & VerticalMotion)
+        {
+            current.z = motion.current.pos.z;
+            currentActor.bpos.z = motion.tickPosition.z;
+            currentActor.floorz = motion.current.floorZ;
+        }
     }
     active = false;
 }
@@ -871,7 +987,7 @@ bool apply(const std::vector<uint8_t>& bytes, int localSlot, bool interpolatePre
     G_MaybeAllocPlayer(localSlot);
     DukePlayer_t local = *g_player[localSlot].ps;
     uint8_t const previousFog = g_fogType;
-    captureGeometryMotion(w, interpolatePresentation);
+    captureWorldMotion(w, interpolatePresentation);
     numsectors = int16_t(w.sectorCount); numwalls = int16_t(w.wallCount);
     for (int i = 0; i < numsectors; ++i)
     {
@@ -889,9 +1005,7 @@ bool apply(const std::vector<uint8_t>& bytes, int localSlot, bool interpolatePre
     }
     for (int i = 0; i < MAXSPRITES; ++i)
     {
-        bool const sameSprite = sprite[i].statnum < MAXSTATUS && w.sprites[i].statnum < MAXSTATUS &&
-            sprite[i].picnum == w.sprites[i].picnum && sprite[i].owner == w.sprites[i].owner;
-        if (sameSprite)
+        if (sameSpriteSlot(sprite[i], w.sprites[i]) && sprite[i].picnum == w.sprites[i].picnum)
         {
             w.extensions[i].mdanimcur = spriteext[i].mdanimcur;
             w.extensions[i].mdanimtims = spriteext[i].mdanimtims;

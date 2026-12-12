@@ -1103,7 +1103,8 @@ void G_DisplayRest(int32_t smoothratio)
             // smoothratio = min(max(smoothratio,0),65536);
             smoothratio = calc_smoothratio(totalclock, ototalclock);
             G_DoInterpolations(smoothratio);
-            rnet::GeometryInterpolation geometry(g_interpolationLock == 1 ? rnet::snapshotInterpolationFraction() : 65536);
+            bool const snapshotView = rnet::client() || rnet::playback();
+            rnet::WorldInterpolation world(rnet::snapshotInterpolationFraction(), g_interpolationLock == 1 && snapshotView && rnet::inGame());
 
             if (ud.scrollmode == 0)
             {
@@ -1153,7 +1154,7 @@ void G_DisplayRest(int32_t smoothratio)
             }
             G_DrawOverheadMap(cposx, cposy, pp->zoom, cang);
 
-            geometry.restore();
+            world.restore();
             G_RestoreInterpolations();
 
             if (ud.overhead_on == 2)

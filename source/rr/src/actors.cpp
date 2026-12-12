@@ -3764,6 +3764,7 @@ default_case:
 
                                                 sprite[sectSprite].ang = sprite[OW(spriteNum)].ang;
                                                 actor[sectSprite].bpos = sprite[sectSprite].xyz;
+                                                actor[sectSprite].lasttransport = ((int32_t) totalclock & UINT8_MAX);
 
                                                 if (RR || sprite[spriteNum].pal == 0)
                                                 {
@@ -3790,6 +3791,7 @@ default_case:
                                             sprite[sectSprite].z = sprite[OW(spriteNum)].z + 4096;
 
                                             actor[sectSprite].bpos = sprite[sectSprite].xyz;
+                                            actor[sectSprite].lasttransport = ((int32_t) totalclock & UINT8_MAX);
 
                                             changespritesect(sectSprite, sprite[OW(spriteNum)].sectnum);
                                         }

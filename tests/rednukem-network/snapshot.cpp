@@ -6,14 +6,21 @@
 #include <cstdlib>
 
 int32_t APLAYER = 1405;
+int32_t BOLT1 = BOLT1__STATIC;
+int32_t GREENSLIME = GREENSLIME__STATIC;
+int32_t SIDEBOLT1 = SIDEBOLT1__STATIC;
+int32_t g_gameType = GAMEFLAG_DUKE;
 int32_t PISTOL_WEAPON = PISTOL_WEAPON__STATIC;
 int32_t SHOTGUN_WEAPON = SHOTGUN_WEAPON__STATIC;
 int16_t numsectors, numwalls;
 sectortype sector[MAXSECTORS + M32_FIXME_SECTORS];
 walltype wall[MAXWALLS + M32_FIXME_WALLS];
+spritetype sprite[MAXSPRITES];
+actor_t actor[MAXSPRITES];
 #ifdef USE_STRUCT_TRACKERS
 uint32_t sectorchanged[MAXSECTORS + M32_FIXME_SECTORS];
 uint32_t wallchanged[MAXWALLS + M32_FIXME_WALLS];
+uint32_t spritechanged[MAXSPRITES];
 #endif
 
 namespace
@@ -70,36 +77,39 @@ void rejected(rnet::World& w,const char* why)
     require(!error.empty(),"rejections have diagnostics");
 }
 
+void stagePresentationWorld(const rnet::World& w)
+{
+    numsectors = int16_t(w.sectorCount);
+    numwalls = int16_t(w.wallCount);
+    Bmemcpy(sector, w.sectors.data(), sizeof(usectortype)*numsectors);
+    Bmemcpy(wall, w.walls.data(), sizeof(uwalltype)*numwalls);
+    Bmemcpy(sprite, w.sprites.data(), sizeof(uspritetype)*MAXSPRITES);
+    std::copy(w.actors.begin(), w.actors.end(), actor);
+}
+
 void testGeometryInterpolation(rnet::World& w)
 {
-    auto stageGeometry = [&w]()
-    {
-        numsectors = int16_t(w.sectorCount);
-        numwalls = int16_t(w.wallCount);
-        Bmemcpy(sector, w.sectors.data(), sizeof(usectortype)*numsectors);
-        Bmemcpy(wall, w.walls.data(), sizeof(uwalltype)*numwalls);
-    };
     auto requireLatestGeometry = [&w](const char* description)
     {
         require(sector[0].ceilingz == w.sectors[0].ceilingz && sector[0].floorz == w.sectors[0].floorz &&
                 wall[0].x == w.walls[0].x && wall[0].y == w.walls[0].y, description);
     };
 
-    stageGeometry();
+    stagePresentationWorld(w);
     w.sectors[0].ceilingz = 1024;
     w.sectors[0].floorz = 20480;
     w.walls[0].x = 800;
     w.walls[0].y = -400;
     w.walls[0].cstat = 1;
-    rnet::captureGeometryMotion(w, true);
-    stageGeometry();
+    rnet::captureWorldMotion(w, true);
+    stagePresentationWorld(w);
     requireLatestGeometry("snapshot geometry unchanged outside rendering");
 #ifdef USE_STRUCT_TRACKERS
     auto const oldSectorRevision = sectorchanged[0];
     auto const oldWallRevision = wallchanged[0];
 #endif
     {
-        rnet::GeometryInterpolation geometry(32768);
+        rnet::WorldInterpolation geometry(32768, true);
         require(sector[0].ceilingz == 512 && sector[0].floorz == 18432, "interpolate ceiling and floor heights");
         require(wall[0].x == 400 && wall[0].y == -200 && wall[0].cstat == 1, "interpolate wall positions only");
 #ifdef USE_STRUCT_TRACKERS
@@ -109,22 +119,22 @@ void testGeometryInterpolation(rnet::World& w)
     requireLatestGeometry("restore snapshot geometry after rendering");
 
     w.walls[0].x = INT32_MIN;
-    stageGeometry();
+    stagePresentationWorld(w);
     w.walls[0].x = INT32_MAX - 1;
-    rnet::captureGeometryMotion(w, true);
-    stageGeometry();
+    rnet::captureWorldMotion(w, true);
+    stagePresentationWorld(w);
     {
-        rnet::GeometryInterpolation geometry(32768);
+        rnet::WorldInterpolation geometry(32768, true);
         require(wall[0].x == -1, "interpolate extreme coordinates without overflow");
         geometry.restore();
         requireLatestGeometry("restore snapshot geometry explicitly");
     }
 
     w.sectors[0].floorz += 1024;
-    rnet::captureGeometryMotion(w, false);
-    stageGeometry();
+    rnet::captureWorldMotion(w, false);
+    stagePresentationWorld(w);
     {
-        rnet::GeometryInterpolation geometry(32768);
+        rnet::WorldInterpolation geometry(32768, true);
         requireLatestGeometry("display first snapshot directly");
     }
 
@@ -132,11 +142,115 @@ void testGeometryInterpolation(rnet::World& w)
     w.walls[0].x = 0;
     for (int i = 0; i < w.wallCount; ++i)
         w.walls[i].point2 = (i+w.wallCount-1)%w.wallCount;
-    rnet::captureGeometryMotion(w, true);
-    stageGeometry();
+    rnet::captureWorldMotion(w, true);
+    stagePresentationWorld(w);
     {
-        rnet::GeometryInterpolation geometry(32768);
+        rnet::WorldInterpolation geometry(32768, true);
         requireLatestGeometry("display changed topology directly");
+    }
+}
+
+void testSectorRiderInterpolation()
+{
+    auto storage = world();
+    auto& w = *storage;
+    auto& pickup = w.sprites[1];
+    pickup.sectnum = 0;
+    pickup.statnum = STAT_DEFAULT;
+    pickup.picnum = 25;
+    pickup.xyz = { 1024, 2048, 15360 };
+    pickup.ang = 1900;
+    auto& monster = w.sprites[2];
+    monster = pickup;
+    monster.statnum = STAT_ZOMBIEACTOR;
+    monster.picnum = GREENSLIME;
+    w.sprites[3] = pickup;
+    w.actors[1].bpos = pickup.xyz;
+    w.actors[1].floorz = w.sectors[0].floorz;
+    stagePresentationWorld(w);
+
+    w.sectors[0].floorz += 4096;
+    pickup.z += 4096;
+    w.actors[1].bpos.z += 3072;
+    w.actors[1].floorz = w.sectors[0].floorz;
+    monster.z += 4096;
+    monster.x += 64;
+    ++monster.picnum;
+    w.actors[2].bpos.x = monster.x - 16;
+    w.sprites[0].z += 4096;
+    w.sprites[3].picnum = 26;
+    w.sprites[3].z = 1024;
+    w.sprites[4] = pickup;
+    w.sprites[4].z = 2048;
+    rnet::captureWorldMotion(w, true);
+    stagePresentationWorld(w);
+    {
+        rnet::WorldInterpolation drawing(32768, true);
+        require(sector[0].floorz - sprite[1].z == 1024 && sprite[1].z == 17408,
+                "elevator pickup keeps its floor offset halfway through a snapshot");
+        require(actor[1].bpos.z == sprite[1].z && actor[1].floorz == sector[0].floorz,
+                "rider uses the snapshot pose for sprite and shadow drawing");
+        require(sprite[2].z == 17408 && sprite[2].x == monster.x && actor[2].bpos.x == monster.x - 16,
+                "an animated monster rides the elevator and keeps its horizontal movement history");
+        require(sprite[0].z == w.sprites[0].z && sprite[3].z == 1024 && sprite[4].z == 2048,
+                "player bodies, replaced sprites, and newly spawned sprites use their current poses");
+    }
+    require(sprite[1].z == pickup.z && actor[1].bpos.z == w.actors[1].bpos.z &&
+            actor[1].floorz == w.actors[1].floorz, "restores the authoritative rider and its tick history");
+    {
+        rnet::WorldInterpolation drawing(65536, true);
+        require(sprite[1].z == pickup.z && actor[1].bpos.z == pickup.z,
+                "the end of the snapshot interval does not replay the rider's last tick");
+    }
+    {
+        rnet::WorldInterpolation drawing(0, false);
+        require(sprite[1].z == pickup.z && actor[1].bpos.z == w.actors[1].bpos.z,
+                "disabled snapshot interpolation preserves sprite pose and tick history");
+    }
+
+    rnet::captureWorldMotion(w, true);
+    {
+        rnet::WorldInterpolation drawing(0, true);
+        require(sprite[1].z == pickup.z && actor[1].bpos.z == pickup.z,
+                "a stopped elevator's pickup stays settled with a stale tick position");
+    }
+    w.actors[1].bpos.z = pickup.z;
+
+    for (auto& vertex : w.walls)
+    {
+        auto const oldX = vertex.x;
+        vertex.x = 4096 - vertex.y + 1024;
+        vertex.y = oldX - 512;
+    }
+    pickup.x = 4096 - pickup.y + 1024;
+    pickup.y = 1024 - 512;
+    pickup.ang = 364;
+    w.actors[1].bpos.x = pickup.x;
+    w.actors[1].bpos.y = pickup.y;
+    ++w.actors[2].lasttransport;
+    monster.x = 3900;
+    rnet::captureWorldMotion(w, true);
+    stagePresentationWorld(w);
+    {
+        rnet::WorldInterpolation drawing(32768, true);
+        require(wall[0].x == 2560 && wall[0].y == -256 && sprite[1].x == 2048 && sprite[1].y == 1280,
+                "rider shares the translating and rotating sector's snapshot phase");
+        require(sprite[1].ang == 108 && actor[1].bpos.x == sprite[1].x && actor[1].bpos.y == sprite[1].y,
+                "interpolate rider angle across the angle wrap and suppress tick interpolation");
+        require(sprite[2].x == monster.x, "transported sprite skips interpolation across its jump");
+        drawing.restore();
+        require(sprite[1].x == pickup.x && sprite[1].y == pickup.y && sprite[1].ang == pickup.ang,
+                "restores rider position and angle after drawing");
+    }
+
+    w.sectors[0].floorz += 4096;
+    pickup.z += 4096;
+    rnet::captureWorldMotion(w, false);
+    stagePresentationWorld(w);
+    {
+        rnet::WorldInterpolation drawing(0, true);
+        require(sprite[1].z == pickup.z && actor[1].bpos.z == w.actors[1].bpos.z,
+                "first or discontinuous snapshots discard rider history");
     }
 }
 
@@ -270,6 +384,7 @@ int main()
     require(rnet::validate(encode(*w),error),"sector effector packed palette owner");
     w = world();
     testGeometryInterpolation(*w);
+    testSectorRiderInterpolation();
     testWeaponInterpolation();
     printf("Rednukem canonical snapshots: %u assertions passed (%zu-byte fixture)\n",assertions,original.size());
 }

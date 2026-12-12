@@ -1372,7 +1372,7 @@ void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
     CAMERA(sect) = viewSector;
 
     G_DoInterpolations(smoothRatio);
-    rnet::GeometryInterpolation geometry(g_interpolationLock == 1 ? rnet::snapshotInterpolationFraction() : 65536);
+    rnet::WorldInterpolation world(rnet::snapshotInterpolationFraction(), g_interpolationLock == 1 && snapshotView && rnet::inGame());
     bool const previousDemoFirstPerson = g_renderDemoFirstPerson;
     bool const previousDemoThirdPerson = g_renderDemoThirdPerson;
     g_renderDemoFirstPerson = g_renderDemoThirdPerson = false;
@@ -1970,7 +1970,7 @@ void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
 #ifdef USE_OPENGL
     polymost_cancelAmbientOcclusion();
 #endif
-    geometry.restore();
+    world.restore();
     G_RestoreInterpolations();
     g_renderDemoFirstPerson = previousDemoFirstPerson;
     g_renderDemoThirdPerson = previousDemoThirdPerson;
