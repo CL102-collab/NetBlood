@@ -23,6 +23,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <deque>
 #include "crc32.h"
 #include "compat.h"
 #include "build.h"
@@ -45,6 +46,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "seq.h"
 #include "sfx.h"
 #include "sound.h"
+#include "timer.h"
 #include "trig.h"
 #ifdef NOONE_EXTENSIONS
 #include "nnexts.h"
@@ -52,6 +54,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "view.h"
 #include "netlagcomp.h"
 #include "netpredict.h"
+#include "network.h"
 #include "warp.h"
 
 #define kQAVEndVanilla  125
@@ -270,6 +273,161 @@ struct PredictedWeapon
     bool loop = false, valid = false;
 } predictedWeapon;
 
+enum class WeaponSwitchPhase { Inactive, Lower, LowerWithLighter, Raise };
+
+struct WeaponSwitchAnimation
+{
+    int qav;
+    WeaponSwitchPhase phase;
+};
+
+struct WeaponSwitchView
+{
+    std::deque<WeaponSwitchAnimation> animations;
+    uint32_t startedAt = 0;
+    uint32_t requestedAt = 0, requestSequence = 0;
+    int lastWeapon = kWeaponNone, lastQav = -1;
+    int requestedWeapon = -1, requestedState = 0;
+    int confirmedQav = -1;
+    bool started = false;
+} weaponSwitchView;
+
+void predictWeaponSwitch(PLAYER const &player, GINPUT const &input, uint32_t sequence);
+
+WeaponSwitchPhase weaponSwitchPhase(PLAYER const &player, int previousWeapon)
+{
+    if (player.weaponState == 2 &&
+        ((player.curWeapon == kWeaponSprayCan && player.weaponQav == 11) ||
+         (player.curWeapon == kWeaponNone && player.weaponQav == 17)))
+        return WeaponSwitchPhase::LowerWithLighter;
+
+    // WeaponLower leaves the old QAV active with no weapon equipped.
+    if (player.curWeapon == kWeaponNone)
+    {
+        switch (player.weaponQav)
+        {
+        case 3: case 7: case 11: case 17: case 19: case 26: case 34: case 35:
+        case 44: case 49: case 58: case 63: case 68: case 72: case 81: case 88:
+        case 92: case 99: case 109: case 119: case 124: case kQAVCanDown2Fix:
+            return WeaponSwitchPhase::Lower;
+        }
+    }
+    // Some raise QAVs are reused by the equipped weapon, for example when rearming TNT.
+    else if (player.curWeapon != previousWeapon)
+    {
+        switch (player.weaponQav)
+        {
+        case 0: case 4: case 8: case 16: case 18: case 25: case 31: case 32:
+        case 41: case 45: case 50: case 59: case 64: case 69: case 74: case 82:
+        case 89: case 93: case 100: case 111: case 120:
+            return WeaponSwitchPhase::Raise;
+        }
+    }
+    return WeaponSwitchPhase::Inactive;
+}
+
+void observeWeaponSwitch(PLAYER const *player, uint32_t acknowledged)
+{
+    auto &view = weaponSwitchView;
+    if (!player || !player->pXSprite || player->pXSprite->health <= 0 || player->sceneQav >= 0 || netIsDemoPlayback())
+    {
+        view.animations.clear();
+        view.started = false;
+        view.lastWeapon = kWeaponNone;
+        view.lastQav = -1;
+        view.requestedWeapon = -1;
+        view.confirmedQav = -1;
+        return;
+    }
+
+    const int qav = player->weaponQav;
+    const auto phase = weaponSwitchPhase(*player, view.lastWeapon);
+    if (qav != view.confirmedQav) view.confirmedQav = -1;
+    bool useSnapshotAnimation = view.requestedWeapon < 0;
+    if (!useSnapshotAnimation && int32_t(acknowledged - view.requestSequence) >= 0)
+    {
+        if (player->curWeapon == view.requestedWeapon)
+        {
+            view.requestedWeapon = -1;
+            // The server can confirm the same switch with a different QAV variant.
+            if (phase != WeaponSwitchPhase::Inactive) view.confirmedQav = qav;
+        }
+        else if (!player->input.newWeapon && !player->nextWeapon && !player->input.keyFlags.nextWeapon &&
+                 !player->input.keyFlags.prevWeapon && !player->input.keyFlags.lastWeapon &&
+                 phase != WeaponSwitchPhase::Lower && phase != WeaponSwitchPhase::LowerWithLighter)
+        {
+            // The server consumed the request and kept or selected another weapon.
+            view.requestedWeapon = -1;
+            view.animations.clear();
+            view.started = false;
+            useSnapshotAnimation = true;
+        }
+    }
+    if (useSnapshotAnimation && (qav != view.lastQav || player->curWeapon != view.lastWeapon) &&
+        unsigned(qav) < kQAVEnd && weaponQAV[qav] && weaponQAV[qav]->at10 > 0)
+    {
+        if (phase != WeaponSwitchPhase::Inactive)
+        {
+            // Keep the current phase and the newest transitions if drawing falls behind.
+            if (view.animations.size() == 4)
+                view.animations.erase(view.animations.begin() + 1);
+            view.animations.push_back({qav, phase});
+        }
+    }
+    view.lastWeapon = player->curWeapon;
+    view.lastQav = qav;
+}
+
+void drawWeaponSwitchFrame(int &qav, int &ticks)
+{
+    auto &view = weaponSwitchView;
+    if (view.animations.empty()) return;
+
+    // Snapshot reconciliation can replay more ticks than the entire QAV lasts.
+    // Start each transition on its first draw and use local time thereafter.
+    const uint32_t now = timer120();
+    if (view.requestedWeapon >= 0 && now - view.requestedAt > 5 * kTicRate)
+    {
+        view.requestedWeapon = -1;
+        view.animations.clear();
+        view.started = false;
+        return;
+    }
+    if (view.started)
+    {
+        const auto &animation = view.animations.front();
+        const int duration = weaponQAV[animation.qav]->at10;
+        const uint32_t elapsed = now - view.startedAt;
+        if (elapsed < unsigned(duration))
+        {
+            qav = animation.qav;
+            ticks = int(elapsed);
+            return;
+        }
+        if (view.animations.size() == 1 && (qav == animation.qav ||
+            (qav >= 0 && qav == view.confirmedQav) || view.requestedWeapon >= 0))
+        {
+            if (animation.phase == WeaponSwitchPhase::Lower)
+                qav = -1;
+            else
+            {
+                qav = animation.qav;
+                ticks = duration - 1;
+            }
+            return;
+        }
+        view.animations.pop_front();
+        view.started = false;
+    }
+    if (!view.animations.empty())
+    {
+        view.startedAt = now;
+        view.started = true;
+        qav = view.animations.front().qav;
+        ticks = 0;
+    }
+}
+
 void predictedWeaponSounds(int qavIndex, int start, int end, bool replay)
 {
     if (replay || qavIndex < 0 || qavIndex >= kQAVEnd) return;
@@ -297,8 +455,9 @@ void predictedWeaponStart(int qav, bool replay, bool loop = false)
 }
 }
 
-void WeaponPredictReset(PLAYER const *player)
+void WeaponPredictReset(PLAYER const *player, uint32_t acknowledged)
 {
+    observeWeaponSwitch(player, acknowledged);
     predictedWeapon = {};
     if (!player) return;
     predictedWeapon.weapon = player->curWeapon;
@@ -352,7 +511,7 @@ static void predictedWeaponRest(PLAYER *player, bool replay)
     }
 }
 
-void WeaponPredictCommand(PLAYER *player, GINPUT const &input, bool replay)
+void WeaponPredictCommand(PLAYER *player, GINPUT const &input, bool replay, uint32_t sequence)
 {
     if (!player || !player->pXSprite || !predictedWeapon.valid) return;
 #ifdef NOONE_EXTENSIONS
@@ -364,6 +523,8 @@ void WeaponPredictCommand(PLAYER *player, GINPUT const &input, bool replay)
         predictedWeapon.loop = false;
         return;
     }
+    if (!replay && !netIsDemoPlayback())
+        predictWeaponSwitch(*player, input, sequence);
     auto &w = predictedWeapon;
     const bool primary = input.buttonFlags.shoot;
     const bool secondary = input.buttonFlags.shoot2 && !primary;
@@ -482,28 +643,28 @@ void WeaponDraw(PLAYER *pPlayer, int a2, int x, int y, int a5)
 {
     dassert(pPlayer != NULL);
     int qav = pPlayer->weaponQav, timer = pPlayer->weaponTimer, state = pPlayer->weaponState;
+    int ticks = -1;
     if (netPredictActive() && pPlayer == gMe && predictedWeapon.valid)
     {
-        // A finished lowering animation has no idle frames while the client waits for the next weapon.
-        if (predictedWeapon.weapon == kWeaponNone && predictedWeapon.timer <= 0)
-            return;
         qav = predictedWeapon.qav;
         timer = predictedWeapon.timer;
         state = predictedWeapon.state;
+        drawWeaponSwitchFrame(qav, ticks);
+        if (ticks < 0 && predictedWeapon.weapon == kWeaponNone && timer <= 0)
+            return;
     }
     if (qav < 0 || qav >= kQAVEnd || !weaponQAV[qav])
         return;
     QAV * pQAV = weaponQAV[qav];
-    int v4;
-    if (timer == 0)
+    if (ticks < 0 && timer == 0)
     {
         if (((state == -1) || (pPlayer->curWeapon == kWeaponShotgun && state == 7)) && !VanillaMode()) // if shotgun with guns akimbo, or ran out of ammo, set to last seq frame
-            v4 = pQAV->at10-1;
+            ticks = pQAV->at10-1;
         else
-            v4 = (int)totalclock % pQAV->at10;
+            ticks = (int)totalclock % pQAV->at10;
     }
-    else
-        v4 = ClipRange(pQAV->at10 - timer, 0, pQAV->at10-1);
+    else if (ticks < 0)
+        ticks = ClipRange(pQAV->at10 - timer, 0, pQAV->at10-1);
     pQAV->x = x;
     pQAV->y = y;
     int flags = 2 | kQavOrientationQ16;
@@ -515,7 +676,7 @@ void WeaponDraw(PLAYER *pPlayer, int a2, int x, int y, int a5)
         a2 = -128;
         flags |= 1;
     }
-    pQAV->Draw(v4, flags, a2, a5, W_WEAPON_START);
+    pQAV->Draw(ticks, flags, a2, a5, W_WEAPON_START);
 }
 
 void WeaponPlay(PLAYER *pPlayer)
@@ -737,7 +898,20 @@ t_WeaponModes weaponModes[] = {
     { 0, -1 },
 };
 
-void WeaponRaise(PLAYER *pPlayer)
+namespace
+{
+// Only the authoritative switch plays QAV sounds and changes the live player.
+template <bool preview>
+void startSwitchQav(PLAYER *player, int qav)
+{
+    if (preview)
+        player->weaponQav = qav;
+    else
+        StartQAV(player, qav, -1, 0);
+}
+
+template <bool preview>
+void raiseWeapon(PLAYER *pPlayer)
 {
     dassert(pPlayer != NULL);
     int prevWeapon = pPlayer->curWeapon;
@@ -748,18 +922,18 @@ void WeaponRaise(PLAYER *pPlayer)
     {
     case kWeaponPitchfork:
         pPlayer->weaponState = 0;
-        StartQAV(pPlayer, 0, -1, 0);
+        startSwitchQav<preview>(pPlayer, 0);
         break;
     case kWeaponSprayCan:
         if (pPlayer->weaponState == 2)
         {
             pPlayer->weaponState = 3;
-            StartQAV(pPlayer, 8, -1, 0);
+            startSwitchQav<preview>(pPlayer, 8);
         }
         else
         {
             pPlayer->weaponState = 0;
-            StartQAV(pPlayer, 4, -1, 0);
+            startSwitchQav<preview>(pPlayer, 4);
         }
         break;
     case kWeaponTNT:
@@ -769,27 +943,27 @@ void WeaponRaise(PLAYER *pPlayer)
                 prevWeapon = kWeaponSprayCan;
             pPlayer->weaponState = 3;
             if (prevWeapon == kWeaponSprayCan)
-                StartQAV(pPlayer, 16, -1, 0);
+                startSwitchQav<preview>(pPlayer, 16);
             else
-                StartQAV(pPlayer, 18, -1, 0);
+                startSwitchQav<preview>(pPlayer, 18);
         }
         break;
     case kWeaponProxyTNT:
         if (gInfiniteAmmo || checkAmmo2(pPlayer, 10, 1))
         {
             pPlayer->weaponState = 7;
-            StartQAV(pPlayer, 25, -1, 0);
+            startSwitchQav<preview>(pPlayer, 25);
         }
         break;
     case kWeaponRemoteTNT:
         if (gInfiniteAmmo || checkAmmo2(pPlayer, 11, 1))
         {
             pPlayer->weaponState = 10;
-            StartQAV(pPlayer, 31, -1, 0);
+            startSwitchQav<preview>(pPlayer, 31);
         }
         else
         {
-            StartQAV(pPlayer, 32, -1, 0);
+            startSwitchQav<preview>(pPlayer, 32);
             pPlayer->weaponState = 11;
         }
         break;
@@ -797,9 +971,9 @@ void WeaponRaise(PLAYER *pPlayer)
         if (powerupCheck(pPlayer, kPwUpTwoGuns))
         {
             if (gInfiniteAmmo || pPlayer->ammoCount[2] >= 4)
-                StartQAV(pPlayer, 59, -1, 0);
+                startSwitchQav<preview>(pPlayer, 59);
             else
-                StartQAV(pPlayer, 50, -1, 0);
+                startSwitchQav<preview>(pPlayer, 50);
             if (gInfiniteAmmo || pPlayer->ammoCount[2] >= 4)
                 pPlayer->weaponState = 7;
             else if (pPlayer->ammoCount[2] > 1)
@@ -817,37 +991,37 @@ void WeaponRaise(PLAYER *pPlayer)
                 pPlayer->weaponState = 2;
             else
                 pPlayer->weaponState = 1;
-            StartQAV(pPlayer, 50, -1, 0);
+            startSwitchQav<preview>(pPlayer, 50);
         }
         break;
     case kWeaponTommy:
         if (powerupCheck(pPlayer, kPwUpTwoGuns) && checkAmmo2(pPlayer, 3, 2))
         {
             pPlayer->weaponState = 1;
-            StartQAV(pPlayer, 69, -1, 0);
+            startSwitchQav<preview>(pPlayer, 69);
         }
         else
         {
             pPlayer->weaponState = 0;
-            StartQAV(pPlayer, 64, -1, 0);
+            startSwitchQav<preview>(pPlayer, 64);
         }
         break;
     case kWeaponVoodoo:
         if (gInfiniteAmmo || checkAmmo2(pPlayer, 9, 1))
         {
             pPlayer->weaponState = 2;
-            StartQAV(pPlayer, 100, -1, 0);
+            startSwitchQav<preview>(pPlayer, 100);
         }
         break;
     case kWeaponFlare:
         if (powerupCheck(pPlayer, kPwUpTwoGuns) && checkAmmo2(pPlayer, 1, 2))
         {
-            StartQAV(pPlayer, 45, -1, 0);
+            startSwitchQav<preview>(pPlayer, 45);
             pPlayer->weaponState = 3;
         }
         else
         {
-            StartQAV(pPlayer, 41, -1, 0);
+            startSwitchQav<preview>(pPlayer, 41);
             pPlayer->weaponState = 2;
         }
         break;
@@ -856,40 +1030,41 @@ void WeaponRaise(PLAYER *pPlayer)
         {
             pPlayer->weaponState = 2;
             if (powerupCheck(pPlayer, kPwUpTwoGuns))
-                StartQAV(pPlayer, 82, -1, 0);
+                startSwitchQav<preview>(pPlayer, 82);
             else
-                StartQAV(pPlayer, 74, -1, 0);
+                startSwitchQav<preview>(pPlayer, 74);
         }
         else
         {
             pPlayer->weaponState = 3;
-            StartQAV(pPlayer, 74, -1, 0);
+            startSwitchQav<preview>(pPlayer, 74);
         }
         break;
     case kWeaponNapalm:
         if (powerupCheck(pPlayer, kPwUpTwoGuns))
         {
-            StartQAV(pPlayer, 120, -1, 0);
+            startSwitchQav<preview>(pPlayer, 120);
             pPlayer->weaponState = 3;
         }
         else
         {
-            StartQAV(pPlayer, 89, -1, 0);
+            startSwitchQav<preview>(pPlayer, 89);
             pPlayer->weaponState = 2;
         }
         break;
     case kWeaponLifeLeech:
         pPlayer->weaponState = 2;
-        StartQAV(pPlayer, 111, -1, 0);
+        startSwitchQav<preview>(pPlayer, 111);
         break;
     case kWeaponBeast:
         pPlayer->weaponState = 2;
-        StartQAV(pPlayer, 93, -1, 0);
+        startSwitchQav<preview>(pPlayer, 93);
         break;
     }
 }
 
-void WeaponLower(PLAYER *pPlayer)
+template <bool preview>
+void lowerWeapon(PLAYER *pPlayer)
 {
     dassert(pPlayer != NULL);
     if (checkLitSprayOrTNT(pPlayer))
@@ -900,48 +1075,48 @@ void WeaponLower(PLAYER *pPlayer)
     switch (pPlayer->curWeapon)
     {
     case kWeaponPitchfork:
-        StartQAV(pPlayer, 3, -1, 0);
+        startSwitchQav<preview>(pPlayer, 3);
         break;
     case kWeaponSprayCan:
-        sfxKill3DSound(pPlayer->pSprite, -1, 441);
+        if (!preview) sfxKill3DSound(pPlayer->pSprite, -1, 441);
         switch (prevState)
         {
         case 1:
             if (VanillaMode())
             {
-                StartQAV(pPlayer, 7, -1, 0);
+                startSwitchQav<preview>(pPlayer, 7);
             }
             else if (pPlayer->input.newWeapon == kWeaponTNT) // do not put away lighter if TNT was selected while throwing a spray can
             {
                 pPlayer->weaponState = 2;
-                StartQAV(pPlayer, 11, -1, 0);
-                WeaponRaise(pPlayer);
+                startSwitchQav<preview>(pPlayer, 11);
+                raiseWeapon<preview>(pPlayer);
                 return;
             }
             break;
         case 2:
             pPlayer->weaponState = 1;
-            WeaponRaise(pPlayer);
+            raiseWeapon<preview>(pPlayer);
             return;
         case 4:
             if (pPlayer->input.newWeapon == kWeaponTNT && !VanillaMode())
             {
                 pPlayer->weaponState = 2;
-                StartQAV(pPlayer, 11, -1, 0);
+                startSwitchQav<preview>(pPlayer, 11);
                 return;
             }
             pPlayer->weaponState = 1;
-            StartQAV(pPlayer, 11, -1, 0);
+            startSwitchQav<preview>(pPlayer, 11);
             if (VanillaMode())
                 pPlayer->input.newWeapon = kWeaponNone;
-            WeaponLower(pPlayer);
+            lowerWeapon<preview>(pPlayer);
             break;
         case 0:
             if ((pPlayer->input.newWeapon == kWeaponTNT) && !VanillaMode()) // if switched to tnt before lighter is ignited, don't execute spray can equip qav
             {
                 pPlayer->weaponState = 3;
-                StartQAV(pPlayer, 16, -1, 0);
-                WeaponRaise(pPlayer);
+                startSwitchQav<preview>(pPlayer, 16);
+                raiseWeapon<preview>(pPlayer);
                 return;
             }
             break;
@@ -949,24 +1124,24 @@ void WeaponLower(PLAYER *pPlayer)
             if (pPlayer->input.newWeapon == kWeaponTNT)
             {
                 pPlayer->weaponState = 2;
-                StartQAV(pPlayer, 11, -1, 0);
+                startSwitchQav<preview>(pPlayer, 11);
                 return;
             }
             pPlayer->weaponState = 1;
             if (pPlayer->input.newWeapon == kWeaponSprayCan)
             {
-                StartQAV(pPlayer, 11, -1, 0);
+                startSwitchQav<preview>(pPlayer, 11);
                 pPlayer->input.newWeapon = kWeaponNone;
-                WeaponLower(pPlayer);
+                lowerWeapon<preview>(pPlayer);
             }
             else // use fixed qav animation for lowering spray can
-                StartQAV(pPlayer, !VanillaMode() && weaponQAV[kQAVCanDown2Fix] ? kQAVCanDown2Fix : 11, -1, 0);
+                startSwitchQav<preview>(pPlayer, !VanillaMode() && weaponQAV[kQAVCanDown2Fix] ? kQAVCanDown2Fix : 11);
             break;
         case 7: // throwing ignited alt fire spray (this happens when submerging underwater while holding down throw spray can)
             if (VanillaMode() || (pPlayer->input.newWeapon != kWeaponNone))
                 break;
             pPlayer->weaponState = 1;
-            StartQAV(pPlayer, 11, -1, 0);
+            startSwitchQav<preview>(pPlayer, 11);
             break;
         }
         break;
@@ -977,24 +1152,24 @@ void WeaponLower(PLAYER *pPlayer)
             if (!VanillaMode() && (pPlayer->input.newWeapon == kWeaponSprayCan)) // do not put away lighter if switched to spray can
             {
                 pPlayer->weaponState = 2;
-                StartQAV(pPlayer, 11, -1, 0);
-                WeaponRaise(pPlayer);
+                startSwitchQav<preview>(pPlayer, 11);
+                raiseWeapon<preview>(pPlayer);
                 return;
             }
-            StartQAV(pPlayer, 7, -1, 0);
+            startSwitchQav<preview>(pPlayer, 7);
             break;
         case 2:
-            WeaponRaise(pPlayer);
+            raiseWeapon<preview>(pPlayer);
             break;
         case 3:
             if (pPlayer->input.newWeapon == kWeaponSprayCan)
             {
                 pPlayer->weaponState = 2;
-                StartQAV(pPlayer, 17, -1, 0);
+                startSwitchQav<preview>(pPlayer, 17);
             }
             else
             {
-                StartQAV(pPlayer, 19, -1, 0);
+                startSwitchQav<preview>(pPlayer, 19);
             }
             break;
         default:
@@ -1005,7 +1180,7 @@ void WeaponLower(PLAYER *pPlayer)
         switch (prevState)
         {
         case 7:
-            StartQAV(pPlayer, 26, -1, 0);
+            startSwitchQav<preview>(pPlayer, 26);
             break;
         }
         break;
@@ -1013,51 +1188,51 @@ void WeaponLower(PLAYER *pPlayer)
         switch (prevState)
         {
         case 10:
-            StartQAV(pPlayer, 34, -1, 0);
+            startSwitchQav<preview>(pPlayer, 34);
             break;
         case 11:
-            StartQAV(pPlayer, 35, -1, 0);
+            startSwitchQav<preview>(pPlayer, 35);
             break;
         }
         break;
     case kWeaponShotgun:
         if (powerupCheck(pPlayer, kPwUpTwoGuns) && (VanillaMode() || (gInfiniteAmmo || CheckAmmo(pPlayer, 2, 4))))
-            StartQAV(pPlayer, 63, -1, 0);
+            startSwitchQav<preview>(pPlayer, 63);
         else
-            StartQAV(pPlayer, 58, -1, 0);
+            startSwitchQav<preview>(pPlayer, 58);
         break;
     case kWeaponTommy:
         if (powerupCheck(pPlayer, kPwUpTwoGuns) && pPlayer->weaponState == 1)
-            StartQAV(pPlayer, 72, -1, 0);
+            startSwitchQav<preview>(pPlayer, 72);
         else
-            StartQAV(pPlayer, 68, -1, 0);
+            startSwitchQav<preview>(pPlayer, 68);
         break;
     case kWeaponFlare:
         if (powerupCheck(pPlayer, kPwUpTwoGuns) && pPlayer->weaponState == 3)
-            StartQAV(pPlayer, 49, -1, 0);
+            startSwitchQav<preview>(pPlayer, 49);
         else
-            StartQAV(pPlayer, 44, -1, 0);
+            startSwitchQav<preview>(pPlayer, 44);
         break;
     case kWeaponVoodoo:
-        StartQAV(pPlayer, 109, -1, 0);
+        startSwitchQav<preview>(pPlayer, 109);
         break;
     case kWeaponTesla:
         if (checkAmmo2(pPlayer, 7, 10) && powerupCheck(pPlayer, kPwUpTwoGuns))
-            StartQAV(pPlayer, 88, -1, 0);
+            startSwitchQav<preview>(pPlayer, 88);
         else
-            StartQAV(pPlayer, 81, -1, 0);
+            startSwitchQav<preview>(pPlayer, 81);
         break;
     case kWeaponNapalm:
         if (powerupCheck(pPlayer, kPwUpTwoGuns) && (VanillaMode() || (gInfiniteAmmo || CheckAmmo(pPlayer, 4, 2))))
-            StartQAV(pPlayer, 124, -1, 0);
+            startSwitchQav<preview>(pPlayer, 124);
         else
-            StartQAV(pPlayer, 92, -1, 0);
+            startSwitchQav<preview>(pPlayer, 92);
         break;
     case kWeaponLifeLeech:
-        StartQAV(pPlayer, 119, -1, 0);
+        startSwitchQav<preview>(pPlayer, 119);
         break;
     case kWeaponBeast:
-        StartQAV(pPlayer, 99, -1, 0);
+        startSwitchQav<preview>(pPlayer, 99);
         break;
     }
     pPlayer->curWeapon = kWeaponNone;
@@ -1065,6 +1240,17 @@ void WeaponLower(PLAYER *pPlayer)
 
     if ((prevWeapon != kWeaponTNT && prevWeapon != kWeaponSprayCan) && !VanillaMode()) // reset weapon state after switching weapon (except when switching from tnt/spray)
         pPlayer->weaponState = 0;
+}
+}
+
+void WeaponRaise(PLAYER *pPlayer)
+{
+    raiseWeapon<false>(pPlayer);
+}
+
+void WeaponLower(PLAYER *pPlayer)
+{
+    lowerWeapon<false>(pPlayer);
 }
 
 void WeaponUpdateState(PLAYER *pPlayer)
@@ -2049,6 +2235,7 @@ int OrderPrev[] = { kWeaponRemoteTNT, kWeaponRemoteTNT, kWeaponPitchfork, kWeapo
 char WeaponFindNext(PLAYER *pPlayer, int *a2, char bDir)
 {
     int weapon = pPlayer->curWeapon;
+    int attempts = 0;
     do
     {
         if (bDir)
@@ -2068,7 +2255,9 @@ char WeaponFindNext(PLAYER *pPlayer, int *a2, char bDir)
                     break;
             }
         }
-    } while (weapon != pPlayer->curWeapon);
+    } while (weapon != pPlayer->curWeapon && ++attempts < kWeaponMax);
+    if (attempts == kWeaponMax)
+        weapon = pPlayer->curWeapon;
     if (weapon == pPlayer->curWeapon)
     {
         if (!weaponModes[weapon].at0 || !CheckAmmo(pPlayer, weaponModes[weapon].at4, 1))
@@ -2077,6 +2266,120 @@ char WeaponFindNext(PLAYER *pPlayer, int *a2, char bDir)
     if (a2)
         *a2 = 0;
     return weapon;
+}
+
+namespace
+{
+int cycleExplosives(PLAYER *player)
+{
+    const bool tnt = !player->isUnderwater && checkAmmo2(player, 5, 1);
+    const bool proxy = checkAmmo2(player, 10, 1);
+    const bool remote = checkAmmo2(player, 11, 1);
+    switch (player->curWeapon)
+    {
+    case kWeaponTNT: return proxy ? kWeaponProxyTNT : remote ? kWeaponRemoteTNT : kWeaponTNT;
+    case kWeaponProxyTNT: return remote ? kWeaponRemoteTNT : kWeaponTNT;
+    case kWeaponRemoteTNT: return !tnt && proxy ? kWeaponProxyTNT : kWeaponTNT;
+    default: return tnt ? kWeaponTNT : proxy ? kWeaponProxyTNT : remote ? kWeaponRemoteTNT : kWeaponTNT;
+    }
+}
+
+int nextSelectableWeapon(PLAYER *player, int weapon, bool forward)
+{
+    const int previous = player->curWeapon;
+    for (int i = 0; i < 3 && BannedUnderwater(weapon); ++i)
+    {
+        player->curWeapon = weapon;
+        weapon = WeaponFindNext(player, nullptr, forward);
+    }
+    player->curWeapon = previous;
+    return weapon;
+}
+
+void predictWeaponSwitch(PLAYER const &player, GINPUT const &input, uint32_t sequence)
+{
+    if (!input.newWeapon && !input.keyFlags.nextWeapon && !input.keyFlags.prevWeapon &&
+        !input.keyFlags.lastWeapon && !input.keyFlags.holsterWeapon)
+        return;
+#ifdef NOONE_EXTENSIONS
+    if (gModernMap && (player.pXSprite->sysData1 & kInputProcessNone)) return;
+#endif
+    auto &view = weaponSwitchView;
+    PLAYER preview = player;
+    if (view.requestedWeapon >= 0)
+    {
+        preview.curWeapon = view.requestedWeapon;
+        preview.weaponState = view.requestedState;
+        preview.weaponAmmo = weaponModes[preview.curWeapon].at4;
+    }
+    else if (predictedWeapon.weapon == preview.curWeapon)
+        preview.weaponState = predictedWeapon.state;
+    if (checkLitSprayOrTNT(&preview)) return;
+
+    const bool holster = input.keyFlags.holsterWeapon && netAllowHolsterWeapon();
+    int target = input.newWeapon;
+    if (holster)
+        target = kWeaponNone;
+    else if (!VanillaMode() && input.keyFlags.lastWeapon && preview.curWeapon != kWeaponNone &&
+             preview.curWeapon != preview.lastWeapon && WeaponIsEquipable(&preview, preview.lastWeapon))
+        target = preview.lastWeapon;
+    else if (input.keyFlags.nextWeapon || input.keyFlags.prevWeapon)
+    {
+        target = WeaponFindNext(&preview, nullptr, !input.keyFlags.prevWeapon);
+        if (preview.isUnderwater && !VanillaMode())
+            target = nextSelectableWeapon(&preview, target, input.keyFlags.nextWeapon);
+        if (VanillaMode() && target == kWeaponTNT)
+            target = cycleExplosives(&preview);
+    }
+    else if (target == kWeaponTNT)
+        target = cycleExplosives(&preview);
+
+    if (target == preview.curWeapon || (!holster && !WeaponIsEquipable(&preview, target))) return;
+
+    const bool continueAnimation = view.started && !view.animations.empty();
+    const bool alreadyLowering = continueAnimation && view.animations.front().phase != WeaponSwitchPhase::Raise;
+    WeaponSwitchAnimation lower{-1, WeaponSwitchPhase::Lower}, raise{-1, WeaponSwitchPhase::Raise};
+    preview.input.newWeapon = target;
+    preview.weaponQav = -1;
+    if (preview.curWeapon != kWeaponNone)
+        lowerWeapon<true>(&preview);
+    if (preview.curWeapon != target || target == kWeaponNone)
+    {
+        if (!alreadyLowering)
+        {
+            lower.qav = preview.weaponQav;
+            if (weaponSwitchPhase(preview, player.curWeapon) == WeaponSwitchPhase::LowerWithLighter)
+                lower.phase = WeaponSwitchPhase::LowerWithLighter;
+        }
+        if (target != kWeaponNone)
+        {
+            preview.input.newWeapon = target;
+            preview.weaponQav = -1;
+            raiseWeapon<true>(&preview);
+        }
+    }
+    if (target != kWeaponNone)
+        raise.qav = preview.weaponQav;
+
+    const auto playable = [](WeaponSwitchAnimation const &animation) {
+        return unsigned(animation.qav) < kQAVEnd && weaponQAV[animation.qav] && weaponQAV[animation.qav]->at10 > 0;
+    };
+    const bool playLower = playable(lower), playRaise = playable(raise);
+    if (!playLower && !playRaise && !alreadyLowering) return;
+
+    // A newer selection replaces phases that have not appeared yet.
+    if (continueAnimation)
+        view.animations.erase(view.animations.begin() + 1, view.animations.end());
+    else
+        view.animations.clear();
+    if (playLower) view.animations.push_back(lower);
+    if (playRaise) view.animations.push_back(raise);
+    view.requestedWeapon = target;
+    view.requestedState = preview.weaponState;
+    view.requestSequence = sequence;
+    view.requestedAt = timer120();
+    view.confirmedQav = -1;
+}
 }
 
 char WeaponFindLoaded(PLAYER *pPlayer, int *a2)
@@ -2497,58 +2800,15 @@ void WeaponProcess(PLAYER *pPlayer) {
     }
     if (pPlayer->input.newWeapon)
     {
-        if (pPlayer->isUnderwater && BannedUnderwater(pPlayer->input.newWeapon) && !checkLitSprayOrTNT(pPlayer) && !VanillaMode()) // skip banned weapons when underwater and using next/prev weapon key inputs
+        if (pPlayer->isUnderwater && BannedUnderwater(pPlayer->input.newWeapon) && !checkLitSprayOrTNT(pPlayer) && !VanillaMode() &&
+            (oldKeyFlags.nextWeapon || oldKeyFlags.prevWeapon))
         {
-            if (oldKeyFlags.nextWeapon || oldKeyFlags.prevWeapon) // if player switched weapons
-            {
-                char oldWeapon = pPlayer->curWeapon;
-                pPlayer->curWeapon = pPlayer->input.newWeapon; // set current banned weapon to curweapon so WeaponFindNext() can find the next weapon
-                for (int i = 0; i < 3; i++) // attempt to find a non-banned weapon
-                {
-                    pPlayer->curWeapon = WeaponFindNext(pPlayer, NULL, (char)(oldKeyFlags.nextWeapon == 1));
-                    if (!BannedUnderwater(pPlayer->curWeapon)) // if new weapon is not a banned weapon, set to new current weapon
-                    {
-                        pPlayer->input.newWeapon = pPlayer->curWeapon;
-                        pPlayer->weaponMode[pPlayer->input.newWeapon] = 0;
-                        break;
-                    }
-                }
-                pPlayer->curWeapon = oldWeapon;
-            }
+            pPlayer->input.newWeapon = nextSelectableWeapon(pPlayer, pPlayer->input.newWeapon, oldKeyFlags.nextWeapon != 0);
+            if (!BannedUnderwater(pPlayer->input.newWeapon))
+                pPlayer->weaponMode[pPlayer->input.newWeapon] = 0;
         }
-        if (bTNTRemoteProxyCycling && (pPlayer->input.newWeapon == kWeaponTNT))
-        {
-            if (pPlayer->curWeapon == kWeaponTNT)
-            {
-                if (checkAmmo2(pPlayer, 10, 1))
-                    pPlayer->input.newWeapon = kWeaponProxyTNT;
-                else if (checkAmmo2(pPlayer, 11, 1))
-                    pPlayer->input.newWeapon = kWeaponRemoteTNT;
-            }
-            else if (pPlayer->curWeapon == kWeaponProxyTNT)
-            {
-                if (checkAmmo2(pPlayer, 11, 1))
-                    pPlayer->input.newWeapon = kWeaponRemoteTNT;
-                else if (checkAmmo2(pPlayer, 5, 1) && pPlayer->isUnderwater == 0)
-                    pPlayer->input.newWeapon = kWeaponTNT;
-            }
-            else if (pPlayer->curWeapon == kWeaponRemoteTNT)
-            {
-                if (checkAmmo2(pPlayer, 5, 1) && pPlayer->isUnderwater == 0)
-                    pPlayer->input.newWeapon = kWeaponTNT;
-                else if (checkAmmo2(pPlayer, 10, 1))
-                    pPlayer->input.newWeapon = kWeaponProxyTNT;
-            }
-            else
-            {
-                if (checkAmmo2(pPlayer, 5, 1) && pPlayer->isUnderwater == 0)
-                    pPlayer->input.newWeapon = kWeaponTNT;
-                else if (checkAmmo2(pPlayer, 10, 1))
-                    pPlayer->input.newWeapon = kWeaponProxyTNT;
-                else if (checkAmmo2(pPlayer, 11, 1))
-                    pPlayer->input.newWeapon = kWeaponRemoteTNT;
-            }
-        }
+        if (bTNTRemoteProxyCycling && pPlayer->input.newWeapon == kWeaponTNT)
+            pPlayer->input.newWeapon = cycleExplosives(pPlayer);
         else if ((pPlayer->input.newWeapon == kWeaponSprayCan) && !VanillaMode())
         {
             if ((pPlayer->curWeapon == kWeaponSprayCan) && (pPlayer->weaponState == 2)) // fix spray can state glitch when switching from spray to tnt and back quickly

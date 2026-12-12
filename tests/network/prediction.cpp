@@ -70,8 +70,8 @@ vec3_t viewPredictionPosition() { return predicted; }
 vec2_t viewPredictionPendingLook() { return {0, 0}; }
 void viewPredictionApplyPendingLook(vec2_t) {}
 void viewPredictionSnap() { predictedOld = predicted; }
-void WeaponPredictReset(PLAYER const *) {}
-void WeaponPredictCommand(PLAYER *, GINPUT const &, bool replay)
+void WeaponPredictReset(PLAYER const *, uint32_t) {}
+void WeaponPredictCommand(PLAYER *, GINPUT const &, bool replay, uint32_t)
 {
     // Animation choices need to survive reconciliation; audio must only play
     // for live commands. Exercise the production helpers for both paths.

@@ -231,7 +231,7 @@ void predict(Command const &command, bool replay)
     // Recreate the same visual choices on every replay, independently of
     // one-shot sounds (which are deliberately not emitted during replay).
     commandCosmetics.seed(command.cosmeticSeed);
-    WeaponPredictCommand(gMe, command.input, replay);
+    WeaponPredictCommand(gMe, command.input, replay, command.sequence);
 }
 }
 
@@ -308,7 +308,10 @@ void netPredictSnapshot(uint32_t acknowledgedCommand, uint32_t serverTick, bool 
     bool const resetWorld = first || discontinuity || !beforeSnapshot || tickDelta == 0 || tickDelta > kTicsPerSec
         || presentationSnapshots.back().sectors.size() != size_t(numsectors) || presentationSnapshots.back().walls.size() != size_t(numwalls);
     // A correction of the local player cannot invalidate other players' history.
-    bool const resetLocal = resetWorld || !sameEntity(presentationSnapshots.back().entities[gMe->pSprite->index], entity(*gMe->pSprite));
+    Entity const local = entity(*gMe->pSprite);
+    Entity const &previousLocal = resetWorld ? local : presentationSnapshots.back().entities[gMe->pSprite->index];
+    bool const resetLocal = resetWorld || !sameEntity(previousLocal, local);
+    bool const resetWeapon = resetWorld || !sameSpriteIdentity(previousLocal, local);
     uint32_t const now = timerGetTicks();
     double timelineTick = 0;
     if (resetWorld)
@@ -351,7 +354,8 @@ void netPredictSnapshot(uint32_t acknowledgedCommand, uint32_t serverTick, bool 
     // current local interpolation interval. Keep its previous endpoint until
     // a fresh command (or a replay below) naturally replaces it.
     viewInitializePrediction(resetLocal);
-    WeaponPredictReset(gMe);
+    if (resetWeapon) WeaponPredictReset(nullptr);
+    WeaponPredictReset(gMe, acknowledgedCommand);
     if (!overflowed)
         for (auto const &command : commands) { predict(command, true); ++stats.replayedCommands; }
     if (!resetLocal)
