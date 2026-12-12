@@ -321,11 +321,12 @@ static void S_SetMusicIndex(unsigned int m)
     ud.music_level   = m % MAXLEVELS;
 }
 
-bool S_TryPlayLevelMusic(unsigned int m)
+bool S_TryPlayLevelMusic(unsigned int m, char const *musicfn)
 {
     if (RR)
         return 1;
-    char const * musicfn = g_mapInfo[m].musicfn;
+    if (musicfn == nullptr)
+        musicfn = g_mapInfo[m].musicfn;
 
     if (musicfn != NULL)
     {
@@ -339,9 +340,9 @@ bool S_TryPlayLevelMusic(unsigned int m)
     return true;
 }
 
-void S_PlayLevelMusicOrNothing(unsigned int m)
+void S_PlayLevelMusicOrNothing(unsigned int m, char const *musicfn)
 {
-    if (S_TryPlayLevelMusic(m))
+    if (S_TryPlayLevelMusic(m, musicfn))
     {
         S_StopMusic();
         S_SetMusicIndex(m);

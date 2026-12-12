@@ -161,6 +161,8 @@ bool Demo_OpenPlayer(const char *filename)
 
 void Demo_ClosePlayer()
 {
+    if (g_demoPlayer.active && DUKE && !REALITY)
+        S_StopMusic();
     g_demoPlayer.filename[0] = '\0';
     g_demoPlayer.closeRequested = g_demoPlayer.active;
 }
@@ -267,6 +269,33 @@ static void Demo_StopPlayer()
         g_demoPlayer.active = false;
     }
     g_demoPlayer.closeRequested = false;
+}
+
+static void Demo_PlayPlayerMusic()
+{
+    if (!DUKE || REALITY)
+        return;
+
+    int episode = ud.volume_number;
+    int level = ud.level_number;
+    if (!g_demo_legacy && unsigned(ud.music_episode) < MAXVOLUMES && unsigned(ud.music_level) < MAXLEVELS)
+    {
+        episode = ud.music_episode;
+        level = ud.music_level;
+    }
+
+    if (unsigned(episode) >= MAXVOLUMES || unsigned(level) >= MAXLEVELS)
+        return;
+
+    char levelName[BMAX_PATH];
+    char const *musicFile = nullptr;
+    // EDM restores the board from its snapshot, bypassing user-map music setup.
+    if (!g_demo_legacy && episode == 0 && level == 7 && ud.volume_number == 0 && ud.level_number == 7
+        && currentboardfilename[0]
+        && memchr(currentboardfilename, '\0', sizeof(currentboardfilename)))
+        musicFile = G_FindFilenameBasedMusic(levelName, currentboardfilename);
+
+    S_PlayLevelMusicOrNothing(episode * MAXLEVELS + level, musicFile);
 }
 
 
@@ -900,6 +929,7 @@ RECHECK:
 
         if (openingPlayer)
         {
+            Demo_PlayPlayerMusic();
             g_demo_paused = g_demo_rewind = 0;
             g_demoPlayer.speedPercent = 100;
             Demo_FinishWarp();
@@ -1110,6 +1140,8 @@ RECHECK:
 corrupt:
                             if (g_demoPlayer.active)
                             {
+                                if (DUKE && !REALITY)
+                                    S_StopMusic();
                                 g_demoPlayer.error = "The demo could not be played to completion.";
                                 OSD_Printf(OSD_ERROR "Demo player failed (code %d).\n", corruptcode);
                             }
