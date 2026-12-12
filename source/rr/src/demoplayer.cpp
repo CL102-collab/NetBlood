@@ -320,26 +320,62 @@ void panel(const Bounds &box, const ToolbarColors &colors)
 constexpr int labelOrientation = RS_AUTO | RS_NOCLIP | RS_TOPLEFT | ROTATESPRITE_FULL16;
 constexpr int labelFlags = TEXT_YCENTER | TEXT_YOFFSETZERO | TEXT_LITERALESCAPE;
 
-void label(const char *text, int x, int y, int align = TEXT_XCENTER, bool selected = false, bool disabled = false)
+void label(const char *text, int x, int y, int align = TEXT_XCENTER, bool selected = false, bool disabled = false,
+           int zoom = MF_Minifont.zoom)
 {
     auto const &font = MF_Minifont;
     int const palette = disabled ? font.pal_disabled : selected ? font.pal_selected : font.pal_deselected;
     int const shade = disabled ? font.shade_disabled + 12 : selected ? -8 : font.shade_deselected;
-    G_ScreenTextShadow(1 << 16, 1 << 16, font.tilenum, x << 16, y << 16, font.zoom, 0, 0, text, shade, palette,
+    G_ScreenTextShadow(1 << 16, 1 << 16, font.tilenum, x << 16, y << 16, zoom, 0, 0, text, shade, palette,
                        labelOrientation, 0, font.emptychar.x, font.emptychar.y, font.between.x, font.emptychar.y,
                        font.textflags | align | labelFlags, 0, 0, xdim - 1, ydim - 1);
 }
 
-void drawMessage(const char *message, const ToolbarColors &colors)
+int labelWidth(const std::string &text)
 {
-    std::string const text(message, std::min<size_t>(Bstrlen(message), 68));
     auto const &font = MF_Minifont;
     vec2_t const size = G_ScreenTextSize(font.tilenum, 0, 0, font.zoom, 0, text.c_str(), labelOrientation,
                                        font.emptychar.x, font.emptychar.y, font.between.x, font.emptychar.y,
-                                       font.textflags | labelFlags, 0, 0, xdim - 1, ydim - 1);
-    int const width = clamp(((size.x + 65535) >> 16) + 32, 132, 288);
-    panel({ 160 - width / 2, 84, width, 21 }, colors);
-    label(text.c_str(), 160, 94);
+                                       font.textflags | labelFlags | TEXT_XCENTER, 0, 0, xdim - 1, ydim - 1);
+    return (size.x + 65535) >> 16;
+}
+
+void drawMessage(const char *message, const ToolbarColors &colors)
+{
+    constexpr int maxWidth = 288, horizontalPadding = 32;
+    std::vector<std::string> lines;
+    std::string line;
+    for (auto p = message; *p; ++p)
+    {
+        line += *p == '\n' ? ' ' : *p;
+        if (labelWidth(line) <= maxWidth - horizontalPadding)
+            continue;
+
+        // Prefer a word boundary. Paths can contain a word wider than the panel.
+        size_t const space = line.rfind(' ');
+        size_t const end = space == std::string::npos ? line.size() - 1 : space;
+        lines.push_back(line.substr(0, end));
+        line.erase(0, end + (space != std::string::npos));
+    }
+    lines.push_back(line);
+
+    int width = 132;
+    for (auto const &text : lines)
+        width = std::max(width, labelWidth(text) + horizontalPadding);
+
+    // Keep multiline errors between the header and the playback controls.
+    constexpr int lineSpacing = 8;
+    int const gaps = int(lines.size()) - 1;
+    int const spacing = std::min(lineSpacing, 48 / std::max(1, gaps));
+    int const zoom = scale(MF_Minifont.zoom, spacing, lineSpacing);
+    int const extraHeight = gaps * spacing;
+    panel({ 160 - width / 2, 84 - extraHeight / 2, width, 21 + extraHeight }, colors);
+    int y = 94 - extraHeight / 2;
+    for (auto const &text : lines)
+    {
+        label(text.c_str(), 160, y, TEXT_XCENTER, false, false, zoom);
+        y += spacing;
+    }
 }
 
 void clockReadout(const Bounds &box, const char *text, const ToolbarColors &colors)
