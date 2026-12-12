@@ -23,7 +23,7 @@ import tempfile
 import time
 import zlib
 
-from fixtures import generate
+from fixtures import generate, room_map
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
@@ -269,14 +269,16 @@ def inspect_demo(path):
     data = path.read_bytes()
     require(len(data) >= 20 and data[:8] == b'RNPKDEM\x1a', 'packet demo header missing')
     version, size, checksum = struct.unpack_from('<III', data, 8)
-    require(version == 1 and 29 <= size <= 1052, 'invalid packet demo metadata bounds')
+    require(version == 2 and 29 <= size <= 1052, 'invalid packet demo metadata bounds')
     metadata = data[20:20 + size]
     require(zlib.crc32(metadata) == checksum, 'packet demo metadata checksum mismatch')
     protocol, rate, map_crc, content_crc, slot, name_size, reserved = struct.unpack_from('<7I', metadata)
-    require(protocol in (1, 2) and rate == 30 and slot < 16 and not reserved and name_size + 28 == size,
+    require(protocol == 2 and rate == 30 and slot < 16 and not reserved and name_size + 28 == size,
             'invalid packet demo metadata')
+    map_name = os.fsdecode(metadata[28:])
     offset, elapsed_before, tick_before = 20 + size, None, None
     packets = []
+    maps = {}
     while offset < len(data):
         require(offset + 24 <= len(data), 'truncated packet demo record')
         marker, length, elapsed, tick, crc = struct.unpack_from('<IIQII', data, offset)
@@ -301,7 +303,19 @@ def inspect_demo(path):
                 'invalid Rednukem envelope in demo')
         record = {'type': kind, 'generation': generation, 'tick': tick, 'elapsed_ticks': elapsed,
                   'sha256': hashlib.sha256(body).hexdigest()}
-        if kind == 7:
+        if kind == 4:
+            name_offset = 35  # Envelope, fixed Welcome fields, then the u16 name length.
+            require(length >= name_offset + 4, 'truncated recorded Welcome')
+            name_length, = struct.unpack_from('<H', body, name_offset - 2)
+            name_end = name_offset + name_length
+            require(0 < name_length <= 255 and length == name_end + 4, 'invalid recorded map identity')
+            name = os.fsdecode(body[name_offset:name_end])
+            crc, = struct.unpack_from('<I', body, name_end)
+            identity = {'name': name, 'crc': crc}
+            require(maps.setdefault(generation, identity) == identity, 'map identity changed within a generation')
+            record.update(map_name=name, map_crc=crc, local_slot=body[17])
+        elif kind == 7:
+            require(generation in maps, 'snapshot arrived before its recorded map identity')
             require(length >= 57, 'truncated recorded snapshot')
             sequence, baseline, ack = struct.unpack_from('<3I', body, 17)
             codec_magic, codec_version, flags, raw_size, base_size, state_hash, base_hash = struct.unpack_from('<7I', body, 29)
@@ -314,11 +328,20 @@ def inspect_demo(path):
     else:
         raise Failure('packet demo has no end marker')
     require(packets and packets[0]['type'] == 4, 'packet demo must begin with Welcome')
+    require(packets[0]['map_name'] == map_name and packets[0]['map_crc'] == map_crc and
+            packets[0]['local_slot'] == slot, 'initial Welcome differs from packet demo metadata')
     snapshots = [row for row in packets if row['type'] == 7]
     require(len(snapshots) >= 10, 'packet demo contains too few authoritative snapshots')
-    require(len({row['generation'] for row in packets}) >= 2, 'packet demo missed the map transition')
+    require(len(maps) >= 2, 'packet demo missed the map transition')
     return {'path': str(path), 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
-            'tick_rate': rate, 'local_slot': slot, 'packets': packets, 'last_snapshot': snapshots[-1]}
+            'format_version': version, 'tick_rate': rate, 'local_slot': slot, 'map_name': map_name,
+            'map_crc': map_crc, 'maps': maps, 'packets': packets, 'last_snapshot': snapshots[-1]}
+
+
+def expect_packet_map_mismatch(game, map_name, timeout):
+    game.wait(lambda text: any('Packet demo map CRC mismatch' in line and map_name in line.upper()
+                               for line in text.splitlines()), f'packet demo rejected changed {map_name}', timeout)
+    poll_status(game, lambda row: row['role'] == 'offline', 'failed packet demo returned offline', timeout)
 
 
 def check_handshakes(server, port, root):
@@ -452,6 +475,12 @@ def main():
                 installed['hash'] == final_snapshot['hash'],
                 'packet playback final authoritative snapshot differs from the recording')
         result['playback_snapshot'] = installed
+        ready_maps = replay.text().count('NET content ready map=')
+        (replay.path / 'RNET1.MAP').write_bytes(room_map(True))
+        replay.command_text(f'net_disconnect\nnet_playback "{demo}"')
+        expect_packet_map_mismatch(replay, 'RNET1.MAP', args.timeout)
+        require(replay.text().count('NET content ready map=') == ready_maps,
+                'playback loaded a different same-name initial map')
         replay.stop()
         for game in games:
             require(game.process.returncode == 0 and not game.forced, f'{game.name}: unclean shutdown')

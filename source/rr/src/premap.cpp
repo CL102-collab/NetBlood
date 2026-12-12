@@ -2444,11 +2444,15 @@ static int32_t G_LoadNetworkBoard(const char* filename,char flags,vec3_t* positi
         // A downloaded archive must not execute an embedded map-name.cfg.
         flags|=8;
     }
-    int32_t const result=engineLoadBoard(filename,flags,position,angle,sectorNumber);
-    if(result>=0&&rnet::server())
+    uint32_t mapCrc = 0;
+    bool const networkMap = rnet::active();
+    int32_t const result = engineLoadBoard(filename, flags, position, angle, sectorNumber, networkMap ? &mapCrc : nullptr);
+    if (result >= 0 && networkMap)
     {
-        rnet::mapLoaded(filename);
-        rnet::content::mapLoaded(flags&3);
+        if (!rnet::mapLoaded(filename, mapCrc))
+            return -3;
+        if (rnet::server())
+            rnet::content::mapLoaded(flags & 3);
     }
     return result;
 }

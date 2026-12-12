@@ -354,10 +354,10 @@ net_playback match.rnpd
 A dedicated server needs an active player's viewpoint when recording begins.
 Packet demos store accepted authoritative snapshots and presentation messages,
 including changing rosters and map transitions. Recording can start during a
-match. Playback uses the snapshot path, without rerunning gameplay or requiring
-a live server. Rednukem plays protocol 1 and 2 packet demos. Playback requires
-the matching game, addon, and maps because the recording does not embed their
-files.
+match. Playback uses the snapshot path without rerunning gameplay or requiring
+a live server. It verifies the recorded CRC of each map before applying its
+snapshots. Keep the matching game, addon, and maps available locally. Packet
+demos recorded before map CRC verification require a new recording.
 
 Legacy `.dmo` playback and the existing `.edm` input-demo recorder/player retain
 their offline paths.

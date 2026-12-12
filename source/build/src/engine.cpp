@@ -11113,7 +11113,8 @@ int32_t(*loadboard_replace)(const char *filename, char flags, vec3_t *dapos, int
 //          -2: invalid version
 //          -3: invalid number of sectors, walls or sprites
 //       <= -4: map-text error
-int32_t engineLoadBoard(const char *filename, char flags, vec3_t *dapos, int16_t *daang, int16_t *dacursectnum)
+int32_t engineLoadBoard(const char *filename, char flags, vec3_t *dapos, int16_t *daang, int16_t *dacursectnum,
+                        uint32_t *mapCrc)
 {
     if (loadboard_replace)
         return loadboard_replace(filename, flags, dapos, daang, dacursectnum);
@@ -11285,6 +11286,8 @@ skip_reading_mapbin:
     uint8_t *fullboard = (uint8_t*)Xmalloc(boardsize);
     if (kread_and_test(fil, fullboard, boardsize)) { Xfree(fullboard); goto error; }
     md4once(fullboard, boardsize, g_loadedMapHack.md4);
+    if (mapCrc)
+        *mapCrc = Bcrc32(fullboard, boardsize, 0);
     Xfree(fullboard);
 
     kclose(fil);

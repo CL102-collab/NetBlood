@@ -49,7 +49,7 @@ void setDedicated(bool) {}
 void setMaxPlayers(int) {}
 void queueMap(const std::string&, bool) { unavailable(); }
 std::string mapName() { return {}; }
-void mapLoaded(const char*) {}
+bool mapLoaded(const char*, uint32_t) { return true; }
 void contentReady(int) {}
 void fail(const std::string& reason) { OSD_Printf("NET error: %s\n",reason.c_str()); }
 void status() { unavailable(); }
