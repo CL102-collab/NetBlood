@@ -302,18 +302,24 @@ static void checkLocalCameraReconciliation()
 
 // Positions follow one constant velocity in server time. Snapshot arrivals
 // alternate between two-tick and one-tick intervals, as at the default rate.
-static void remoteSnapshot(uint32_t tick, uint32_t arrival, bool discontinuity = false)
+static void installRemoteSnapshot(uint32_t tick, uint32_t arrival, int wallX, int floorZ, bool discontinuity = false)
 {
     netPredictBeforeSnapshot();
     int const elapsed = int(tick - 1);
     sprite[1].x = elapsed * 100;
-    wall[0].x = elapsed * 100;
+    wall[0].x = wallX;
     sprite[1].ang = (-elapsed * 80) & 2047;
     gPlayer[1].zView = elapsed * 300;
     gPlayer[1].q16ang = fix16_from_int(sprite[1].ang);
-    sector[0].floorz = elapsed * 1000;
+    sector[0].floorz = floorZ;
     clockMs = arrival;
     netPredictSnapshot(0, tick, discontinuity);
+}
+
+static void remoteSnapshot(uint32_t tick, uint32_t arrival, bool discontinuity = false)
+{
+    int const elapsed = int(tick - 1);
+    installRemoteSnapshot(tick, arrival, elapsed * 100, elapsed * 1000, discontinuity);
 }
 
 struct RenderedWorld
@@ -438,6 +444,53 @@ static void checkBufferedRemotePresentation()
     check(sameViewTime(netPredictViewTime(), {0, 0}), "session reset discards the previous rendered command time");
 }
 
+static void checkFastGeometryPresentation()
+{
+    reset();
+    constexpr int wallStep = 2750, floorStep = 22000;
+    constexpr int wallJump = 10000, floorJump = 100000;
+    auto snapshot = [&](uint32_t tick, uint32_t arrival, bool afterJump = false)
+    {
+        int const elapsed = int(tick - 1);
+        installRemoteSnapshot(tick, arrival, elapsed * wallStep + (afterJump ? wallJump : 0),
+                              elapsed * floorStep + (afterJump ? floorJump : 0));
+    };
+    auto checkBufferedPosition = [&](RenderedWorld const &frame, bool afterJump = false)
+    {
+        auto expected = [&](int step, int jump)
+        {
+            return int(frame.time.tick - 1) * step + frame.time.fraction * step / 65536 + (afterJump ? jump : 0);
+        };
+        check(std::abs(frame.wallX - expected(wallStep, wallJump)) <= 1, "fast wall motion follows the buffered clock");
+        check(std::abs(frame.floorZ - expected(floorStep, floorJump)) <= 1, "fast floor motion follows the buffered clock");
+    };
+
+    // Each one- or two-tick displacement stays below the snap threshold,
+    // while the total distance across the render buffer can exceed it.
+    snapshot(3, 67);
+    snapshot(4, 100);
+    snapshot(6, 167);
+    snapshot(7, 200);
+    for (uint32_t frameTime : {200u, 220u, 240u})
+    {
+        clockMs = frameTime;
+        checkBufferedPosition(renderWorld());
+        check(wall[0].x == 6 * wallStep && sector[0].floorz == 6 * floorStep, "fast geometry restores the authoritative position");
+    }
+
+    snapshot(9, 267, true);
+    auto const snapped = renderWorld();
+    check(snapped.time.tick < 9 && snapped.wallX == wall[0].x && snapped.floorZ == sector[0].floorz,
+          "an abrupt geometry jump snaps before the buffered clock catches up");
+
+    snapshot(10, 300, true);
+    snapshot(12, 367, true);
+    clockMs = 390;
+    auto const resumed = renderWorld();
+    check(resumed.time.tick >= 9 && resumed.time.tick < 12, "render clock reaches the new geometry segment");
+    checkBufferedPosition(resumed, true);
+}
+
 static void checkRemoteDiscontinuities()
 {
     reset();
@@ -540,6 +593,7 @@ int main()
     checkPredictedCosmetics();
     checkLocalCameraReconciliation();
     checkBufferedRemotePresentation();
+    checkFastGeometryPresentation();
     checkPausedPacketDemoPresentation();
     checkRemoteDiscontinuities();
     checkObservedCameraCrossesSectors();

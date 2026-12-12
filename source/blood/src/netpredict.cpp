@@ -36,8 +36,17 @@ struct Entity
     int16_t angle, sector, status, type, owner, extra;
     uint32_t generation;
 };
-struct SectorPosition { int32_t ceiling, floor; int16_t ceilingSlope, floorSlope; };
-struct WallPosition { int32_t x, y; };
+struct SectorPosition
+{
+    int32_t ceiling, floor;
+    int16_t ceilingSlope, floorSlope;
+    uint32_t motionStartTick = 0;
+};
+struct WallPosition
+{
+    int32_t x, y;
+    uint32_t motionStartTick = 0;
+};
 struct PlayerView { int spriteIndex = -1; uint32_t motionStartTick = 0; NetPlayerView view{}; };
 struct PresentationSnapshot
 {
@@ -114,13 +123,34 @@ void captureWorld(uint32_t tick, double timelineTick)
     auto &frame = presentationSnapshots.back();
     frame.tick = tick;
     frame.timelineTick = timelineTick;
+    auto const *previous = presentationSnapshots.size() > 1 ? &presentationSnapshots[presentationSnapshots.size() - 2] : nullptr;
     for (int i = 0; i < kMaxSprites; ++i) frame.entities[i] = entity(sprite[i]);
     frame.sectors.resize(numsectors);
     frame.walls.resize(numwalls);
+    // Detect jumps between consecutive snapshots. The distance from the
+    // buffered render pose to the newest snapshot can span several steps.
     for (int i = 0; i < numsectors; ++i)
-        frame.sectors[i] = {sector[i].ceilingz, sector[i].floorz, sector[i].ceilingheinum, sector[i].floorheinum};
-    for (int i = 0; i < numwalls; ++i) frame.walls[i] = {wall[i].x, wall[i].y};
-    auto const *previous = presentationSnapshots.size() > 1 ? &presentationSnapshots[presentationSnapshots.size() - 2] : nullptr;
+    {
+        auto &pose = frame.sectors[i];
+        pose = {sector[i].ceilingz, sector[i].floorz, sector[i].ceilingheinum, sector[i].floorheinum, tick};
+        if (previous)
+        {
+            auto const &prior = previous->sectors[i];
+            if (klabs(int64_t(pose.ceiling) - prior.ceiling) < 65536 && klabs(int64_t(pose.floor) - prior.floor) < 65536)
+                pose.motionStartTick = prior.motionStartTick;
+        }
+    }
+    for (int i = 0; i < numwalls; ++i)
+    {
+        auto &pose = frame.walls[i];
+        pose = {wall[i].x, wall[i].y, tick};
+        if (previous)
+        {
+            auto const &prior = previous->walls[i];
+            if (klabs(int64_t(pose.x) - prior.x) < 8192 && klabs(int64_t(pose.y) - prior.y) < 8192)
+                pose.motionStartTick = prior.motionStartTick;
+        }
+    }
     for (int i = connecthead; i >= 0; i = connectpoint2[i])
     {
         auto const &p = gPlayer[i];
@@ -388,11 +418,9 @@ void netPredictBeginRender(bool useLatestSnapshot)
         auto &s = sector[i];
         auto const &from = renderFrom->sectors[i];
         auto const &to = renderTo->sectors[i];
-        // Large geometry changes (map effects/instant movers) snap. Assign
-        // only changed fields: Build's tracked fields invalidate renderer
-        // geometry caches on assignment, even if assigned their current value.
-        if (klabs(int64_t(from.ceiling) - s.ceilingz) >= 65536 || klabs(int64_t(from.floor) - s.floorz) >= 65536
-            || klabs(int64_t(to.ceiling) - from.ceiling) >= 65536 || klabs(int64_t(to.floor) - from.floor) >= 65536) continue;
+        // Keep the newest geometry after a jump until the buffered timeline
+        // reaches the new motion. Tracked writes invalidate renderer caches.
+        if (from.motionStartTick != newest.sectors[i].motionStartTick) continue;
         SectorPosition const next = {lerp(from.ceiling, to.ceiling, remoteFraction), lerp(from.floor, to.floor, remoteFraction),
             int16_t(lerp(from.ceilingSlope, to.ceilingSlope, remoteFraction)), int16_t(lerp(from.floorSlope, to.floorSlope, remoteFraction))};
         if (next.ceiling == s.ceilingz && next.floor == s.floorz && next.ceilingSlope == s.ceilingheinum && next.floorSlope == s.floorheinum) continue;
@@ -408,8 +436,7 @@ void netPredictBeginRender(bool useLatestSnapshot)
         auto &w = wall[i];
         auto const &from = renderFrom->walls[i];
         auto const &to = renderTo->walls[i];
-        if (klabs(int64_t(from.x) - w.x) >= 8192 || klabs(int64_t(from.y) - w.y) >= 8192
-            || klabs(int64_t(to.x) - from.x) >= 8192 || klabs(int64_t(to.y) - from.y) >= 8192) continue;
+        if (from.motionStartTick != newest.walls[i].motionStartTick) continue;
         WallPosition const next = {lerp(from.x, to.x, remoteFraction), lerp(from.y, to.y, remoteFraction)};
         if (next.x == w.x && next.y == w.y) continue;
         savedWalls[i] = {w.x, w.y};
