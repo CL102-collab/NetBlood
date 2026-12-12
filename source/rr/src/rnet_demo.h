@@ -12,7 +12,7 @@
 // would make playback depend on the network conditions of the original session.
 struct NetDemoInfo
 {
-    uint32_t protocolVersion = 1;
+    uint32_t protocolVersion = 0;
     uint32_t mapCrc = 0;
     uint32_t contentCrc = 0;
     uint32_t tickRate = 30;
@@ -20,7 +20,7 @@ struct NetDemoInfo
     std::string mapName;
 };
 
-constexpr uint32_t kNetDemoFormatVersion = 1;
+constexpr uint32_t kNetDemoFormatVersion = 2;  // Recorded Welcome messages include the loaded map CRC.
 constexpr uint32_t kNetDemoMaxPacketBytes = 16u * 1024u * 1024u + 4096u;
 
 bool netDemoStartRecording(const char *path, const NetDemoInfo &info, std::string &error);

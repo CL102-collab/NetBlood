@@ -14,7 +14,6 @@ namespace rnet
 namespace rules { struct HostSettings; }
 
 constexpr uint32_t Protocol = 2;
-constexpr uint32_t LegacyDemoProtocol = 1;
 constexpr unsigned TickRate = 30;
 constexpr size_t MaxMessage = 16u * 1024u * 1024u;
 enum Message : uint8_t
@@ -58,7 +57,7 @@ void setDedicated(bool value);
 void setMaxPlayers(int value);
 void queueMap(const std::string& map, bool restart = false);
 std::string mapName();
-void mapLoaded(const char* path);
+bool mapLoaded(const char* path, uint32_t crc);
 void contentReady(int player);
 void fail(const std::string& reason);
 void status();

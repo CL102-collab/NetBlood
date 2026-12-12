@@ -206,7 +206,7 @@ bool netDemoStartRecording(const char *path, const NetDemoInfo &info, std::strin
     Put32(metadata, info.contentCrc);
     Put32(metadata, uint32_t(info.localSlot));
     Put32(metadata, uint32_t(info.mapName.size()));
-    Put32(metadata, 0); // reserved, must remain zero for version 1
+    Put32(metadata, 0); // reserved
     metadata.insert(metadata.end(), info.mapName.begin(), info.mapName.end());
     std::vector<uint8_t> header(kMagic, kMagic + sizeof(kMagic));
     Put32(header, kNetDemoFormatVersion);
@@ -267,7 +267,7 @@ bool netDemoStartPlayback(const char *path, NetDemoInfo &info, std::string &erro
         || std::memcmp(header, kMagic, sizeof(kMagic)))
         Fail(gPlayback, "Not a packet demo or truncated header (use legacy playback for DEM/EDM files)");
     else if (Get32(header + 8) != kNetDemoFormatVersion)
-        Fail(gPlayback, "Unsupported packet demo format version");
+        Fail(gPlayback, "Unsupported packet demo format version. Record a new .rnpd with this build.");
     else
     {
         uint32_t const size = Get32(header + 12);

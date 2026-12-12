@@ -63,11 +63,12 @@ int capacity = MAXPLAYERS, local = 0, recordView = -1;
 int32_t packetCopies = 1, snapshotRate = 20;
 uint32_t generation = 0, serverTick = 0, snapshotSequence = 0, inputSequence = 0;
 uint32_t connectStart = 0, playbackStart = 0, lastApplied = 0;
-uint32_t playbackProtocol = Protocol;
+uint32_t loadedMapCrc = 0, playbackMapCrc = 0;
 double nextTick = 0, nextSnapshot = 0;
 uint32_t presentationTick = 0;
 double presentationTime = 0, presentationInterval = 0;
 std::string remote, pendingConnect, currentMap, pendingMap, lastError, pendingError, loadedMapPath;
+std::string playbackFirstMap;
 char serverPassword[sizeof(g_netPassword)] = {};
 std::string passwordRetryAddress;
 bool passwordPromptQueued = false, passwordWasIncorrect = false;
@@ -97,10 +98,11 @@ bool beginPlayback(const char* path, std::string& error, uint64_t* duration, Net
     if (active()) { error = "Disconnect before packet demo playback."; return false; }
     if (!supportedGame()) { error = "Packet demos require Duke Nukem 3D or Redneck Rampage game data."; return false; }
     if (!netDemoStartPlayback(path, info, error, duration)) { error = "NET playback error: " + error; return false; }
-    if (info.protocolVersion != Protocol && info.protocolVersion != LegacyDemoProtocol) {
+    if (info.protocolVersion != Protocol) {
         netDemoStopPlayback(); error = "Packet demo protocol mismatch"; return false;
     }
-    playbackProtocol = info.protocolVersion;
+    playbackMapCrc = info.mapCrc;
+    playbackFirstMap = info.mapName;
     isPlayback = true; playbackFinished = false; local = info.localSlot; playbackStart = timerGetTicks(); lastError.clear();
     return true;
 }
@@ -124,15 +126,15 @@ bool transmit(ENetPeer* p, uint8_t type, const std::vector<uint8_t>& body, bool 
 void remember(uint8_t type, const std::vector<uint8_t>& body, bool rebase = false) {
     if ((recordMapPending || (client() && recordWelcomePending)) && type != Welcome) return;
     if (netDemoIsRecording() && type < PresenceFirst && !(type >= ContentFirst && type < SocialFirst)) {
-        if (type == Welcome && client()) {
-            // Cache paths are local, generated identities. Recording their
-            // resolved name permits offline playback after disconnect/restart.
+        if (type == Welcome) {
             netwire::Reader in(body.data(), body.size()); netwire::Writer out;
             out.u8(in.u8()); out.u8(in.u8()); out.u32(in.u32()); out.u32(in.u32());
             out.u16(in.u16()); out.u16(in.u16()); out.u16(in.u16());
             std::string name = in.text(BMAX_PATH - 1);
             if (in.end()) {
-                out.text(content::resolveMap(name.c_str()), BMAX_PATH - 1);
+                // Preserve the verified local cache path for offline playback.
+                out.text(client() ? content::resolveMap(name.c_str()) : name.c_str(), BMAX_PATH - 1);
+                out.u32(loadedMapCrc);
                 netDemoRecordPacket(serverTick, envelope(type, out.data), rebase);
             }
         } else netDemoRecordPacket(serverTick, envelope(type, body), rebase);
@@ -383,9 +385,7 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
     uint8_t const type = head.u8();
     std::vector<uint8_t> body(bytes + HeaderSize, bytes + size);
     netwire::Reader in(body.data(), body.size());
-    if (playback()) {
-        if (protocol != playbackProtocol) return;
-    } else if (protocol != Protocol && type != Hello && type != Reject && type != Authenticate) return;
+    if (protocol != Protocol && (playback() || (type != Hello && type != Reject && type != Authenticate))) return;
     if (server()) {
         if (!validSlot(sender) || source != slots[sender].peer) return;
         auto& slot = slots[sender];
@@ -482,8 +482,16 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
         uint32_t const variant = in.u32(), script = in.u32();
         int const volume = in.u16(), level = in.u16(), skill = in.u16();
         std::string const name = in.text(BMAX_PATH - 1);
+        uint32_t const mapCrc = playback() ? in.u32() : 0;
         if (!in.end() || !validSlot(player) || maximum < 1 || maximum > MAXPLAYERS || player >= maximum || volume >= MAXVOLUMES || level >= MAXLEVELS || skill > 4 || name.empty()) { fail("Invalid server map announcement"); return; }
         if (variant != uint32_t(g_gameType)) { fail("Server requires a different Rednukem game edition. Select its matching base game data."); return; }
+        if (playback()) {
+            if (!haveWelcome && (mapCrc != playbackMapCrc || name != playbackFirstMap || player != local)) {
+                fail("Packet demo metadata does not match the first map announcement");
+                return;
+            }
+            playbackMapCrc = mapCrc;
+        }
         (void)script; // Resource manifest negotiates CON before loading state.
         bool const newMap = generation != map || currentMap != name;
         local = player; capacity = maximum; generation = map; serverTick = time;
@@ -684,7 +692,18 @@ std::string endpoint() { return remote; }
 ENetHost* host() { return g_netServer ? g_netServer : g_netClient; }
 ENetPeer* peer(int p) { return server() ? (validSlot(p) ? slots[p].peer : nullptr) : g_netClientPeer; }
 std::string mapName() { return currentMap; }
-void mapLoaded(const char* path) { if (server() && loading && path) loadedMapPath = path; }
+bool mapLoaded(const char* path, uint32_t crc) {
+    if (!loading) return true;
+    if (playback() && crc != playbackMapCrc) {
+        char checksums[64];
+        Bsnprintf(checksums, sizeof(checksums), " (expected %08" PRIx32 ", got %08" PRIx32 ")", playbackMapCrc, crc);
+        fail("Packet demo map CRC mismatch for " + std::string(path) + checksums);
+        return false;
+    }
+    if (server()) loadedMapPath = path;
+    loadedMapCrc = crc;
+    return true;
+}
 void setDedicated(bool value) { isDedicated = value; }
 void setMaxPlayers(int value) { capacity = std::max(1, std::min(MAXPLAYERS, value)); }
 void send(int p, uint8_t type, const std::vector<uint8_t>& data, bool reliable) {
@@ -810,7 +829,8 @@ static void resetSession(const std::string& reason, bool returnToMain) {
     }
     g_netServer = g_netClient = nullptr; g_netClientPeer = nullptr;
     running = loaded = isPlayback = haveWelcome = transportConnected = false;
-    playbackProtocol = Protocol;
+    loadedMapCrc = playbackMapCrc = 0;
+    playbackFirstMap.clear();
     demoControl = PlaybackControl{};
     mapQueued = contentLoadPending = playbackFinished = recordMapPending = false; welcomeBytes.clear(); recordView = -1; recordWelcomePending = false;
     for (auto& slot : slots) slot = Slot{};
@@ -920,7 +940,8 @@ void pump() {
         if (demoControl.state.active) pumpDemoTool();
         else {
             std::vector<uint8_t> packet; uint32_t time; unsigned budget = 128;
-            while (budget-- && netDemoNextPacket(timerGetTicks() - playbackStart, packet, time)) process(-1, packet.data(), packet.size());
+            while (pendingError.empty() && budget-- && netDemoNextPacket(timerGetTicks() - playbackStart, packet, time))
+                process(-1, packet.data(), packet.size());
         }
         if (playback() && !netDemoIsPlaying()) {
             if (!netDemoLastError().empty()) fail(netDemoLastError());
@@ -1062,7 +1083,9 @@ bool record(const char* path) {
     recordView = dedicated() ? -1 : local;
     if (dedicated()) for (int p = 0; p < MAXPLAYERS; ++p) if (playing(p)) { recordView = p; break; }
     if (recordView < 0) { OSD_Printf("Recording needs an active player's viewpoint.\n"); return false; }
-    NetDemoInfo info; info.protocolVersion = Protocol; info.tickRate = TickRate; info.localSlot = recordView; info.mapName = currentMap;
+    NetDemoInfo info; info.protocolVersion = Protocol; info.tickRate = TickRate; info.localSlot = recordView;
+    info.mapName = client() ? content::resolveMap(currentMap.c_str()) : currentMap;
+    info.mapCrc = loadedMapCrc;
     std::string error;
     if (!netDemoStartRecording(path, info, error)) { OSD_Printf("NET record error: %s\n", error.c_str()); return false; }
     remember(Welcome, server() ? welcome(recordView) : welcomeBytes);

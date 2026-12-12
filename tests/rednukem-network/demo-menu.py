@@ -14,10 +14,13 @@ import sys
 import tempfile
 import time
 import wave
+import zlib
 
 from PIL import Image, ImageChops
 
-from run import Game, Failure, ROOT, build_driver, generate, inspect_demo, poll_status, records, require
+from fixtures import room_map
+from run import (Game, Failure, ROOT, build_driver, expect_packet_map_mismatch, generate,
+                 inspect_demo, poll_status, records, require)
 
 
 KEY_ENTER = 40
@@ -428,6 +431,10 @@ def record_packet_demo(args, root, library, games):
     server.command_text('net_stoprecord')
     demo = server.path / 'recorded.rnpd'
     packet_info = inspect_demo(demo)
+    expected_maps = {name: zlib.crc32((root / 'fixture' / name).read_bytes())
+                     for name in ('RNET1.MAP', 'RNET2.MAP')}
+    recorded_maps = {Path(row['name']).name.upper(): row['crc'] for row in packet_info['maps'].values()}
+    require(recorded_maps == expected_maps, 'packet demo recorded the wrong map identities')
     server.stop()
     require(server.process.returncode == 0 and not server.forced, 'packet recorder did not exit cleanly')
     return demo, packet_info
@@ -548,6 +555,25 @@ def check_packet_demo(args, root, library, games, demo, packet_info, attract):
     require(viewer.process.returncode == 0 and not viewer.forced, 'packet viewer did not exit cleanly')
 
 
+def check_packet_seek_map_identity(args, root, library, games, demo):
+    viewer = open_in_player(args, root, library, games, demo, 'packet-changed-map')
+    viewer.wait(lambda text: 'NET content ready' in text, 'packet demo opened before map replacement', args.timeout)
+    tap(viewer, KEY_HOME)
+    status, at_start = packet_transport(viewer, args.timeout)
+    require(at_start['paused'] == '1' and at_start['position'] == '0' and
+            Path(status['map']).name.upper() == 'RNET1.MAP', 'expected a paused first map before testing seek')
+
+    ready_maps = viewer.text().count('NET content ready map=')
+    # This map is valid and the same size as RNET2.MAP, with different wall coordinates.
+    (viewer.path / 'RNET2.MAP').write_bytes(room_map())
+    click(viewer, 205, 143)  # Seek past the recorded transition while paused.
+    expect_packet_map_mismatch(viewer, 'RNET2.MAP', args.timeout)
+    require(viewer.text().count('NET content ready map=') == ready_maps,
+            'packet demo seek loaded a different same-name map')
+    viewer.stop()
+    require(viewer.process.returncode == 0 and not viewer.forced, 'packet viewer did not exit after map mismatch')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, default=ROOT / 'rednukem')
@@ -576,6 +602,7 @@ def main():
             result['audio'] = check_input_demo(args, root, library, games, input_demo)
             packet_demo, info = record_packet_demo(args, root, library, games)
             check_packet_demo(args, root, library, games, packet_demo, info, input_demo)
+            check_packet_seek_map_identity(args, root, library, games, packet_demo)
         result['passed'] = True
     except (Failure, OSError, subprocess.TimeoutExpired) as error:
         result['failures'].append(str(error))

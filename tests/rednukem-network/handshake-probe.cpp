@@ -33,7 +33,7 @@ int main(int argc, char** argv)
         uint8_t const type = message.u8();
         if (magic == 0x314d4e52 && protocol == rnet::Protocol && type == rnet::Hello)
         {
-            uint32_t const version = mode == "version" ? rnet::LegacyDemoProtocol : rnet::Protocol;
+            uint32_t const version = mode == "version" ? rnet::Protocol - 1 : rnet::Protocol;
             netwire::Writer reply;
             reply.u32(magic); reply.u32(version); reply.u32(map); reply.u32(tick); reply.u8(rnet::Authenticate);
             if (mode != "malformed")
