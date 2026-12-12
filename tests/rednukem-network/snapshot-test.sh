@@ -15,5 +15,6 @@ fi
     $(pkg-config --cflags sdl2) \
     -I"$repo/source/rr/src" -I"$repo/source/build/include" \
     -I"$repo/source/mact/include" -I"$repo/source/audiolib/include" -I"$repo/source/glad/include" \
-    "$repo/tests/rednukem-network/snapshot.cpp" ${LDFLAGS:-} -Wl,--gc-sections -o "$build_dir/snapshot-test"
+    "$repo/tests/rednukem-network/snapshot.cpp" "$repo/source/build/src/pragmas.cpp" \
+    ${LDFLAGS:-} -Wl,--gc-sections -o "$build_dir/snapshot-test"
 "$build_dir/snapshot-test"

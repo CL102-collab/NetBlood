@@ -520,8 +520,8 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
         bool const cinematic = rules::cinematicPlaying();
         uint32_t const tickSpan = time - presentationTick;
         double const interval = presentationTime > 0 && tickSpan <= TickRate ? tickSpan * 1000.0 / TickRate : 0;
-        bool const interpolateGeometry = interval > 0 && !demoControl.state.seeking;
-        if (!(cinematic ? validate(canonical, error) : apply(canonical, local, interpolateGeometry, error))) {
+        bool const interpolatePresentation = interval > 0 && !demoControl.state.seeking;
+        if (!(cinematic ? validate(canonical, error) : apply(canonical, local, interpolatePresentation, error))) {
             fail("Invalid server snapshot: " + error);
             return;
         }

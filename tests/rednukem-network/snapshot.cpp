@@ -6,6 +6,8 @@
 #include <cstdlib>
 
 int32_t APLAYER = 1405;
+int32_t PISTOL_WEAPON = PISTOL_WEAPON__STATIC;
+int32_t SHOTGUN_WEAPON = SHOTGUN_WEAPON__STATIC;
 int16_t numsectors, numwalls;
 sectortype sector[MAXSECTORS + M32_FIXME_SECTORS];
 walltype wall[MAXWALLS + M32_FIXME_WALLS];
@@ -137,6 +139,54 @@ void testGeometryInterpolation(rnet::World& w)
         requireLatestGeometry("display changed topology directly");
     }
 }
+
+void testWeaponInterpolation()
+{
+    initdivtables();
+    DukePlayer_t lowering{};
+    lowering.last_weapon = PISTOL_WEAPON;
+    lowering.curr_weapon = SHOTGUN_WEAPON;
+    lowering.weapon_pos = -6;
+    rnet::WeaponMotion const initial{rnet::weaponPose(lowering), 0};
+
+    auto bottom = lowering;
+    bottom.weapon_pos = WEAPON_POS_LOWER;
+    auto const drop = rnet::captureWeaponMotion(initial, lowering, bottom, true, 65536);
+    auto const midDrop = rnet::interpolateWeapon(drop, rnet::weaponPose(bottom), 32768);
+    require(midDrop.weapon == PISTOL_WEAPON && midDrop.drop == 58, "smooth skipped lowering poses with the old weapon");
+
+    auto raising = bottom;
+    raising.last_weapon = -1;
+    raising.weapon_pos = WEAPON_POS_RAISE - 1;
+    auto const handoff = rnet::captureWeaponMotion(drop, bottom, raising, true, 32768);
+    auto const raisePose = rnet::weaponPose(raising);
+    auto const handoffStart = rnet::interpolateWeapon(handoff, raisePose, 0);
+    require(handoffStart.weapon == midDrop.weapon && handoffStart.drop == midDrop.drop, "keep displayed offset on packet arrival");
+    auto const lastOld = rnet::interpolateWeapon(handoff, raisePose, 32767);
+    auto const firstNew = rnet::interpolateWeapon(handoff, raisePose, 32768);
+    require(lastOld.weapon == PISTOL_WEAPON && lastOld.drop == 99, "lower old weapon out of view before swapping");
+    require(firstNew.weapon == SHOTGUN_WEAPON && firstNew.drop == 100, "start raising new weapon from the bottom");
+    auto const midRaise = rnet::interpolateWeapon(handoff, raisePose, 49152);
+    require(midRaise.weapon == SHOTGUN_WEAPON && midRaise.drop == 91, "smooth raising after the handoff");
+
+    auto ready = raising;
+    ready.weapon_pos = 0;
+    auto const interrupted = rnet::captureWeaponMotion(handoff, raising, ready, true, 32767);
+    auto const continued = rnet::interpolateWeapon(interrupted, rnet::weaponPose(ready), 0);
+    require(continued.weapon == lastOld.weapon && continued.drop == lastOld.drop, "carry an unfinished handoff across another snapshot");
+
+    ready.kickback_pic = 1;
+    auto const firing = rnet::captureWeaponMotion(handoff, raising, ready, true, 32767);
+    auto const shot = rnet::interpolateWeapon(firing, rnet::weaponPose(ready), 0);
+    require(shot.weapon == SHOTGUN_WEAPON && shot.drop == 0, "show authoritative weapon immediately when firing");
+
+    bottom.last_weapon = -1;
+    rnet::WeaponMotion const holstered{rnet::weaponPose(bottom), 0};
+    raising.weapon_pos = WEAPON_POS_RAISE;
+    auto const unholster = rnet::captureWeaponMotion(holstered, bottom, raising, true, 65536);
+    auto const hidden = rnet::interpolateWeapon(unholster, rnet::weaponPose(raising), 32768);
+    require(hidden.weapon == SHOTGUN_WEAPON && hidden.drop == 90, "unholstering does not interpolate through a raised pose");
+}
 }
 
 int main()
@@ -220,5 +270,6 @@ int main()
     require(rnet::validate(encode(*w),error),"sector effector packed palette owner");
     w = world();
     testGeometryInterpolation(*w);
+    testWeaponInterpolation();
     printf("Rednukem canonical snapshots: %u assertions passed (%zu-byte fixture)\n",assertions,original.size());
 }

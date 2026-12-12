@@ -26,6 +26,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "rnet.h"
 #include "rnet_prediction.h"
 #include "rnet_rules.h"
+#include "rnet_snapshot.h"
 #include "rnet_social.h"
 #include "render_bounds.h"
 
@@ -2182,9 +2183,10 @@ void P_DisplayWeapon(bool firstPerson, bool thirdPerson)
     // A HUD added by the camera override must not advance Redneck's gameplay RNG.
     bool const addedWeaponView = overrideCamera && recordedCameraHidesWeapon;
 
+    auto const weaponView = rnet::weaponView(screenpeek);
     int weaponX       = (160) - 90;
     int weaponY       = klabs(pPlayer->look_ang) / 9;
-    int weaponYOffset = 80 - (pPlayer->weapon_pos * pPlayer->weapon_pos);
+    int weaponYOffset = 80 - weaponView.drop;
     int weaponShade   = (RR && pPlayer->cursectnum >= 0 && g_shadedSector[pPlayer->cursectnum]) ? 16 : (sprite[pPlayer->i].shade <= 24 ? sprite[pPlayer->i].shade : 24);
 
     int32_t weaponBits = 0;
@@ -2208,9 +2210,9 @@ void P_DisplayWeapon(bool firstPerson, bool thirdPerson)
     weaponYOffset -= (pPlayer->hard_landing << 3);
 
     if (WW2GI)
-        currentWeapon   = PWEAPON(screenpeek, (pPlayer->last_weapon >= 0) ? pPlayer->last_weapon : pPlayer->curr_weapon, WorksLike);
+        currentWeapon   = PWEAPON(screenpeek, weaponView.weapon, WorksLike);
     else
-        currentWeapon   = (pPlayer->last_weapon >= 0) ? pPlayer->last_weapon : pPlayer->curr_weapon;
+        currentWeapon   = weaponView.weapon;
     hudweap.gunposy     = weaponYOffset;
     hudweap.lookhoriz   = weaponY;
     hudweap.cur         = currentWeapon;
@@ -2375,7 +2377,7 @@ void P_DisplayWeapon(bool firstPerson, bool thirdPerson)
             case 1: break;
             case 2:
                 if ((unsigned)hudweap.cur < MAX_WEAPONS && hudweap.cur != KNEE_WEAPON)
-                    rotatesprite_win(160 << 16, (180 + (pPlayer->weapon_pos * pPlayer->weapon_pos)) << 16, divscale16(ud.statusbarscale, 100), 0,
+                    rotatesprite_win(160 << 16, (180 + weaponView.drop) << 16, divscale16(ud.statusbarscale, 100), 0,
                                         (!RR && hudweap.cur == GROW_WEAPON) ? GROWSPRITEICON : WeaponPickupSprites[hudweap.cur], 0,
                                         0, 2);
             default: goto enddisplayweapon;

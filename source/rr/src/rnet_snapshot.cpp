@@ -626,6 +626,63 @@ int32_t interpolateCoordinate(int32_t previous, int32_t current, int ratio)
     return int32_t(previous + (int64_t(current) - previous) * ratio / 65536);
 }
 
+struct WeaponMotion
+{
+    WeaponView start;
+    int handoffRatio;
+};
+
+WeaponMotion weaponMotion[MAXPLAYERS];
+
+WeaponView weaponPose(const DukePlayer_t& player)
+{
+    return { player.last_weapon >= 0 ? player.last_weapon : player.curr_weapon,
+             player.weapon_pos * player.weapon_pos };
+}
+
+WeaponView interpolateWeapon(const WeaponMotion& motion, WeaponView target, int ratio)
+{
+    if (ratio == 65536)
+        return target;
+    if (motion.handoffRatio == 0)
+        return { target.weapon, interpolateCoordinate(motion.start.drop, target.drop, ratio) };
+
+    constexpr int bottom = WEAPON_POS_RAISE * WEAPON_POS_RAISE;
+    if (ratio < motion.handoffRatio)
+        return { motion.start.weapon, interpolateCoordinate(motion.start.drop, bottom, divscale16(ratio, motion.handoffRatio)) };
+
+    ratio = divscale16(ratio - motion.handoffRatio, 65536 - motion.handoffRatio);
+    return { target.weapon, interpolateCoordinate(bottom, target.drop, ratio) };
+}
+
+WeaponMotion captureWeaponMotion(const WeaponMotion& motion, const DukePlayer_t& previous,
+                                 const DukePlayer_t& player, bool continuous, int ratio)
+{
+    WeaponView const target = weaponPose(player);
+    if (!continuous || player.kickback_pic != 0)
+        return { target, 0 };
+
+    WeaponView const start = interpolateWeapon(motion, weaponPose(previous), ratio);
+    if (start.weapon == target.weapon)
+        return { start, 0 };
+
+    // A normal switch lowers last_weapon to -9, swaps it out at +10, then
+    // raises curr_weapon toward zero. Keep the old art until it reaches the
+    // bottom, even if a snapshot skips over the actual swap tick.
+    bool const wasLowering = previous.last_weapon == start.weapon && previous.kickback_pic == 0
+        && previous.weapon_pos >= WEAPON_POS_LOWER && previous.weapon_pos < 0;
+    bool const pendingHandoff = motion.handoffRatio > 0 && start.weapon == motion.start.weapon;
+    if ((wasLowering || pendingHandoff) && previous.curr_weapon == player.curr_weapon
+        && player.last_weapon < 0 && player.weapon_pos >= 0 && player.weapon_pos <= WEAPON_POS_RAISE)
+    {
+        int const lowerTicks = wasLowering ? previous.weapon_pos - WEAPON_POS_LOWER + 1 : 1;
+        int const raiseTicks = WEAPON_POS_RAISE - player.weapon_pos;
+        return { start, divscale16(lowerTicks, lowerTicks + raiseTicks) };
+    }
+
+    return { target, 0 };
+}
+
 // Build maintains two intrusive lists; the wire has no list pointers. Rebuilding
 // each list once from validated membership makes cycles/duplicates impossible.
 void rebuildLists(const World& w)
@@ -649,6 +706,14 @@ void rebuildLists(const World& w)
     }
 }
 } // namespace
+
+WeaponView weaponView(int player)
+{
+    WeaponView const target = weaponPose(*g_player[player].ps);
+    if (client() && inGame() && !ud.pause_on)
+        return interpolateWeapon(weaponMotion[player], target, snapshotInterpolationFraction());
+    return target;
+}
 
 GeometryInterpolation::GeometryInterpolation(int ratio)
     : active(ratio < 65536 && (!sectorMotion.empty() || !wallMotion.empty()))
@@ -783,7 +848,7 @@ bool validate(const std::vector<uint8_t>& bytes, std::string& error)
     return decode(bytes,*world,error);
 }
 
-bool apply(const std::vector<uint8_t>& bytes, int localSlot, bool interpolateGeometry, std::string& error)
+bool apply(const std::vector<uint8_t>& bytes, int localSlot, bool interpolatePresentation, std::string& error)
 {
     std::unique_ptr<World> ptr(new World);
     World& w = *ptr;
@@ -806,7 +871,7 @@ bool apply(const std::vector<uint8_t>& bytes, int localSlot, bool interpolateGeo
     G_MaybeAllocPlayer(localSlot);
     DukePlayer_t local = *g_player[localSlot].ps;
     uint8_t const previousFog = g_fogType;
-    captureGeometryMotion(w, interpolateGeometry);
+    captureGeometryMotion(w, interpolatePresentation);
     numsectors = int16_t(w.sectorCount); numwalls = int16_t(w.wallCount);
     for (int i = 0; i < numsectors; ++i)
     {
@@ -891,6 +956,9 @@ bool apply(const std::vector<uint8_t>& bytes, int localSlot, bool interpolateGeo
             && klabs(int64_t(previous.pos.x) - player.pos.x) < 8192
             && klabs(int64_t(previous.pos.y) - player.pos.y) < 8192
             && klabs(int64_t(previous.pos.z) - player.pos.z) < 32768;
+        if (liveClient)
+            weaponMotion[i] = captureWeaponMotion(weaponMotion[i], previous, player,
+                                                 p.playing && continuous && interpolatePresentation, previousSnapshotRatio);
         if (i == localSlot)
             preservePredictionInterpolation = p.playing && continuous && previous.on_crane == player.on_crane;
         if (p.playing && (snapshotView || sameBody))
