@@ -6,6 +6,13 @@
 #include <cstdlib>
 
 int32_t APLAYER = 1405;
+int16_t numsectors, numwalls;
+sectortype sector[MAXSECTORS + M32_FIXME_SECTORS];
+walltype wall[MAXWALLS + M32_FIXME_WALLS];
+#ifdef USE_STRUCT_TRACKERS
+uint32_t sectorchanged[MAXSECTORS + M32_FIXME_SECTORS];
+uint32_t wallchanged[MAXWALLS + M32_FIXME_WALLS];
+#endif
 
 namespace
 {
@@ -59,6 +66,76 @@ void rejected(rnet::World& w,const char* why)
     std::string error;
     require(!rnet::validate(encode(w),error),why);
     require(!error.empty(),"rejections have diagnostics");
+}
+
+void testGeometryInterpolation(rnet::World& w)
+{
+    auto stageGeometry = [&w]()
+    {
+        numsectors = int16_t(w.sectorCount);
+        numwalls = int16_t(w.wallCount);
+        Bmemcpy(sector, w.sectors.data(), sizeof(usectortype)*numsectors);
+        Bmemcpy(wall, w.walls.data(), sizeof(uwalltype)*numwalls);
+    };
+    auto requireLatestGeometry = [&w](const char* description)
+    {
+        require(sector[0].ceilingz == w.sectors[0].ceilingz && sector[0].floorz == w.sectors[0].floorz &&
+                wall[0].x == w.walls[0].x && wall[0].y == w.walls[0].y, description);
+    };
+
+    stageGeometry();
+    w.sectors[0].ceilingz = 1024;
+    w.sectors[0].floorz = 20480;
+    w.walls[0].x = 800;
+    w.walls[0].y = -400;
+    w.walls[0].cstat = 1;
+    rnet::captureGeometryMotion(w, true);
+    stageGeometry();
+    requireLatestGeometry("snapshot geometry unchanged outside rendering");
+#ifdef USE_STRUCT_TRACKERS
+    auto const oldSectorRevision = sectorchanged[0];
+    auto const oldWallRevision = wallchanged[0];
+#endif
+    {
+        rnet::GeometryInterpolation geometry(32768);
+        require(sector[0].ceilingz == 512 && sector[0].floorz == 18432, "interpolate ceiling and floor heights");
+        require(wall[0].x == 400 && wall[0].y == -200 && wall[0].cstat == 1, "interpolate wall positions only");
+#ifdef USE_STRUCT_TRACKERS
+        require(sectorchanged[0] > oldSectorRevision && wallchanged[0] > oldWallRevision, "invalidate cached render geometry");
+#endif
+    }
+    requireLatestGeometry("restore snapshot geometry after rendering");
+
+    w.walls[0].x = INT32_MIN;
+    stageGeometry();
+    w.walls[0].x = INT32_MAX - 1;
+    rnet::captureGeometryMotion(w, true);
+    stageGeometry();
+    {
+        rnet::GeometryInterpolation geometry(32768);
+        require(wall[0].x == -1, "interpolate extreme coordinates without overflow");
+        geometry.restore();
+        requireLatestGeometry("restore snapshot geometry explicitly");
+    }
+
+    w.sectors[0].floorz += 1024;
+    rnet::captureGeometryMotion(w, false);
+    stageGeometry();
+    {
+        rnet::GeometryInterpolation geometry(32768);
+        requireLatestGeometry("display first snapshot directly");
+    }
+
+    w.sectors[0].floorz += 1024;
+    w.walls[0].x = 0;
+    for (int i = 0; i < w.wallCount; ++i)
+        w.walls[i].point2 = (i+w.wallCount-1)%w.wallCount;
+    rnet::captureGeometryMotion(w, true);
+    stageGeometry();
+    {
+        rnet::GeometryInterpolation geometry(32768);
+        requireLatestGeometry("display changed topology directly");
+    }
 }
 }
 
@@ -141,5 +218,7 @@ int main()
     w=world(); w->sprites[1].sectnum=0; w->sprites[1].statnum=STAT_EFFECTOR;
     w->sprites[1].owner=int16_t(0xf0f1);
     require(rnet::validate(encode(*w),error),"sector effector packed palette owner");
+    w = world();
+    testGeometryInterpolation(*w);
     printf("Rednukem canonical snapshots: %u assertions passed (%zu-byte fixture)\n",assertions,original.size());
 }
