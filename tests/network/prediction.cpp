@@ -112,6 +112,8 @@ static void reset(uint32_t ack = 0, int16_t sectors = 1)
     connectpoint2[0] = 1;
     sprite[0].index = 0; sprite[0].sectnum = 0; sprite[0].statnum = 6;
     sprite[1].index = 1; sprite[1].sectnum = 0; sprite[1].statnum = 6;
+    sprite[2].index = 2; sprite[2].sectnum = 0; sprite[2].statnum = kStatItem;
+    sprite[2].x = 128; sprite[2].z = -256;
     gMe = &gPlayer[0]; gMe->pSprite = &sprite[0]; gMe->pXSprite = &localXSprite;
     gPlayer[1].nSprite = 1;
     gPlayer[1].pSprite = &sprite[1];
@@ -312,6 +314,9 @@ static void installRemoteSnapshot(uint32_t tick, uint32_t arrival, int wallX, in
     gPlayer[1].zView = elapsed * 300;
     gPlayer[1].q16ang = fix16_from_int(sprite[1].ang);
     sector[0].floorz = floorZ;
+    sprite[2].x = wallX + 128;
+    sprite[2].z = floorZ - 256;
+    sprite[2].ang = sprite[1].ang;
     clockMs = arrival;
     netPredictSnapshot(0, tick, discontinuity);
 }
@@ -326,6 +331,7 @@ struct RenderedWorld
 {
     NetLagCompensationTime time;
     int spriteX, spriteAngle, wallX, floorZ;
+    int riderX, riderZ, riderAngle;
     NetPlayerView observerView;
     bool hasObserverView;
 };
@@ -338,10 +344,15 @@ static RenderedWorld renderWorld(bool useLatestSnapshot = false)
     render.ang = sprite[1].ang;
     render.sectnum = sprite[1].sectnum;
     netPredictInterpolateSprite(1, &render);
+    tspritetype rider = {};
+    rider.x = sprite[2].x;
+    rider.z = sprite[2].z;
+    rider.ang = sprite[2].ang;
+    netPredictInterpolateSprite(2, &rider);
     NetPlayerView observerView{};
     bool const hasObserverView = netPredictPlayerView(1, observerView);
     RenderedWorld const result = {netPredictViewTime(), render.x, render.ang, wall[0].x, sector[0].floorz,
-        observerView, hasObserverView};
+        rider.x, rider.z, rider.ang, observerView, hasObserverView};
     netPredictEndRender();
     return result;
 }
@@ -463,6 +474,9 @@ static void checkFastGeometryPresentation()
         };
         check(std::abs(frame.wallX - expected(wallStep, wallJump)) <= 1, "fast wall motion follows the buffered clock");
         check(std::abs(frame.floorZ - expected(floorStep, floorJump)) <= 1, "fast floor motion follows the buffered clock");
+        check(frame.riderX - frame.wallX == 128, "fast riders stay aligned with moving walls in the buffered view");
+        check(frame.riderZ - frame.floorZ == -256, "fast riders stay aligned with the moving floor in the buffered view");
+        check(frame.riderAngle == frame.spriteAngle, "rider facing uses the same buffered time as its position");
     };
 
     // Each one- or two-tick displacement stays below the snap threshold,
@@ -476,14 +490,22 @@ static void checkFastGeometryPresentation()
         clockMs = frameTime;
         checkBufferedPosition(renderWorld());
         check(wall[0].x == 6 * wallStep && sector[0].floorz == 6 * floorStep, "fast geometry restores the authoritative position");
+        check(sprite[2].x == wall[0].x + 128 && sprite[2].z == sector[0].floorz - 256,
+              "drawing a fast rider leaves its authoritative pose intact");
     }
 
     snapshot(9, 267, true);
     auto const snapped = renderWorld();
     check(snapped.time.tick < 9 && snapped.wallX == wall[0].x && snapped.floorZ == sector[0].floorz,
           "an abrupt geometry jump snaps before the buffered clock catches up");
+    check(snapped.riderX == sprite[2].x && snapped.riderZ == sprite[2].z,
+          "a discontinuous rider jump skips the old motion");
 
     snapshot(10, 300, true);
+    auto const catchingUp = renderWorld();
+    check(catchingUp.time.tick < 9 && catchingUp.wallX == snapped.wallX && catchingUp.floorZ == snapped.floorZ &&
+          catchingUp.riderX == snapped.riderX && catchingUp.riderZ == snapped.riderZ,
+          "geometry and rider hold the first post-jump pose while the clock catches up");
     snapshot(12, 367, true);
     clockMs = 390;
     auto const resumed = renderWorld();

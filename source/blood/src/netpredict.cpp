@@ -35,6 +35,7 @@ struct Entity
     int32_t x, y, z;
     int16_t angle, sector, status, type, owner, extra;
     uint32_t generation;
+    uint32_t motionStartTick = 0;
 };
 struct SectorPosition
 {
@@ -91,12 +92,18 @@ Entity entity(spritetype const &s)
 {
     return {s.x, s.y, s.z, s.ang, s.sectnum, s.statnum, s.type, s.owner, s.extra, netSnapshotSpriteGeneration(s.index)};
 }
-bool continuousMotion(Entity const &a, Entity const &b)
+bool sameSpriteIdentity(Entity const &a, Entity const &b)
 {
     return a.generation == b.generation && a.status == b.status && a.type == b.type && a.owner == b.owner &&
-        a.extra == b.extra &&
-        klabs(int64_t(a.x) - b.x) < 8192 && klabs(int64_t(a.y) - b.y) < 8192 &&
-        klabs(int64_t(a.z) - b.z) < 32768;
+        a.extra == b.extra;
+}
+bool continuousXY(Entity const &a, Entity const &b)
+{
+    return klabs(int64_t(a.x) - b.x) < 8192 && klabs(int64_t(a.y) - b.y) < 8192;
+}
+bool continuousMotion(Entity const &a, Entity const &b)
+{
+    return sameSpriteIdentity(a, b) && continuousXY(a, b) && klabs(int64_t(a.z) - b.z) < 32768;
 }
 bool sameEntity(Entity const &a, Entity const &b)
 {
@@ -111,6 +118,24 @@ bool continuousCameraMotion(Entity const &a, Entity const &b)
         (unsigned(a.sector) < unsigned(numsectors) && unsigned(b.sector) < unsigned(numsectors) &&
          sector[a.sector].type != kSectorTeleport && AreSectorsNeighbors(a.sector, b.sector)));
 }
+bool continuousSpriteMotion(PresentationSnapshot const &from, PresentationSnapshot const &to, int index)
+{
+    auto const &a = from.entities[index];
+    auto const &b = to.entities[index];
+    if (a.sector != b.sector || !sameSpriteIdentity(a, b) || !continuousXY(a, b))
+        return false;
+
+    int64_t const dz = int64_t(b.z) - a.z;
+    if (klabs(dz) < 32768) return true;
+    if (unsigned(b.sector) >= to.sectors.size()) return false;
+
+    // A rider can move farther than the sprite teleport threshold in one
+    // snapshot interval and still keep the same offset from its platform.
+    auto const &prior = from.sectors[b.sector];
+    auto const &current = to.sectors[b.sector];
+    return prior.motionStartTick == current.motionStartTick &&
+        (dz == int64_t(current.floor) - prior.floor || dz == int64_t(current.ceiling) - prior.ceiling);
+}
 bool localPlayerValid()
 {
     return gMe && gMe->pSprite && gMe->pXSprite &&
@@ -124,7 +149,6 @@ void captureWorld(uint32_t tick, double timelineTick)
     frame.tick = tick;
     frame.timelineTick = timelineTick;
     auto const *previous = presentationSnapshots.size() > 1 ? &presentationSnapshots[presentationSnapshots.size() - 2] : nullptr;
-    for (int i = 0; i < kMaxSprites; ++i) frame.entities[i] = entity(sprite[i]);
     frame.sectors.resize(numsectors);
     frame.walls.resize(numwalls);
     // Detect jumps between consecutive snapshots. The distance from the
@@ -151,6 +175,13 @@ void captureWorld(uint32_t tick, double timelineTick)
                 pose.motionStartTick = prior.motionStartTick;
         }
     }
+    for (int i = 0; i < kMaxSprites; ++i)
+    {
+        auto &pose = frame.entities[i];
+        pose = entity(sprite[i]);
+        pose.motionStartTick = previous && continuousSpriteMotion(*previous, frame, i)
+            ? previous->entities[i].motionStartTick : tick;
+    }
     for (int i = connecthead; i >= 0; i = connectpoint2[i])
     {
         auto const &p = gPlayer[i];
@@ -164,26 +195,30 @@ void captureWorld(uint32_t tick, double timelineTick)
             {p.bobWidth, p.bobHeight}, {p.swayWidth, p.swayHeight}, p.pSprite->sectnum}};
     }
 }
+template<typename ReadPose>
+RenderFrames motionRenderFrames(ReadPose pose)
+{
+    uint32_t const motionStart = pose(presentationSnapshots.back()).motionStartTick;
+    auto const sameMotion = [&](PresentationSnapshot const &frame) {
+        return pose(frame).motionStartTick == motionStart;
+    };
+    if (sameMotion(*renderTo)) return {sameMotion(*renderFrom) ? renderFrom : renderTo, renderTo};
+
+    // Let geometry and riders snap to the start of the new motion together,
+    // then hold there until the buffered clock reaches it.
+    auto first = presentationSnapshots.rbegin();
+    while (first + 1 != presentationSnapshots.rend() && sameMotion(*(first + 1))) ++first;
+    return {&*first, &*first};
+}
 RenderFrames entityRenderFrames(int index)
 {
     if (!netPredictActive() || !gViewInterpolate || !renderFrom || unsigned(index) >= kMaxSprites) return {};
-    auto const current = entity(sprite[index]);
-    auto const &a = renderFrom->entities[index];
-    auto const &b = renderTo->entities[index];
-    if (sameEntity(b, current)) return {sameEntity(a, b) ? renderFrom : renderTo, renderTo};
+    auto const &newest = presentationSnapshots.back().entities[index];
+    if (!sameEntity(newest, entity(sprite[index]))) return {};
 
-    // The engine renders from the current sprite's sector and identity. Hold
-    // the first compatible pose until the cursor reaches it after a snap.
-    auto const *first = &presentationSnapshots.back();
-    if (!sameEntity(first->entities[index], current)) return {};
-    for (auto it = presentationSnapshots.rbegin() + 1; it != presentationSnapshots.rend(); ++it)
-    {
-        auto const &candidate = it->entities[index];
-        if (it->timelineTick <= renderTo->timelineTick || !sameEntity(candidate, current)
-            || !sameEntity(candidate, first->entities[index])) break;
-        first = &*it;
-    }
-    return {first, first};
+    // Compare motion segments rather than the distance to the newest pose.
+    // Several continuous steps can span more than a single teleport threshold.
+    return motionRenderFrames([index](PresentationSnapshot const &frame) -> Entity const & { return frame.entities[index]; });
 }
 void predict(Command const &command, bool replay)
 {
@@ -416,11 +451,9 @@ void netPredictBeginRender(bool useLatestSnapshot)
     for (int i = 0; i < numsectors; ++i)
     {
         auto &s = sector[i];
-        auto const &from = renderFrom->sectors[i];
-        auto const &to = renderTo->sectors[i];
-        // Keep the newest geometry after a jump until the buffered timeline
-        // reaches the new motion. Tracked writes invalidate renderer caches.
-        if (from.motionStartTick != newest.sectors[i].motionStartTick) continue;
+        auto const frames = motionRenderFrames([i](PresentationSnapshot const &frame) -> SectorPosition const & { return frame.sectors[i]; });
+        auto const &from = frames.from->sectors[i];
+        auto const &to = frames.to->sectors[i];
         SectorPosition const next = {lerp(from.ceiling, to.ceiling, remoteFraction), lerp(from.floor, to.floor, remoteFraction),
             int16_t(lerp(from.ceilingSlope, to.ceilingSlope, remoteFraction)), int16_t(lerp(from.floorSlope, to.floorSlope, remoteFraction))};
         if (next.ceiling == s.ceilingz && next.floor == s.floorz && next.ceilingSlope == s.ceilingheinum && next.floorSlope == s.floorheinum) continue;
@@ -434,9 +467,9 @@ void netPredictBeginRender(bool useLatestSnapshot)
     for (int i = 0; i < numwalls; ++i)
     {
         auto &w = wall[i];
-        auto const &from = renderFrom->walls[i];
-        auto const &to = renderTo->walls[i];
-        if (from.motionStartTick != newest.walls[i].motionStartTick) continue;
+        auto const frames = motionRenderFrames([i](PresentationSnapshot const &frame) -> WallPosition const & { return frame.walls[i]; });
+        auto const &from = frames.from->walls[i];
+        auto const &to = frames.to->walls[i];
         WallPosition const next = {lerp(from.x, to.x, remoteFraction), lerp(from.y, to.y, remoteFraction)};
         if (next.x == w.x && next.y == w.y) continue;
         savedWalls[i] = {w.x, w.y};
