@@ -242,8 +242,8 @@ def record_packet(args, root, library, games):
     server = Game("packet-recorder", args, root, library, port, listen=True)
     games.append(server)
     server.wait(lambda text: "Level ready: map=" in text, "packet recording map", args.timeout)
-    server.command_text("net_record recorded.nbpd")
-    demo = server.path / "recorded.nbpd"
+    server.command_text("net_record recorded")
+    demo = server.path / "recorded.nbpk"
     require(demo.is_file(), "packet recorder did not create its demo")
     time.sleep(2)
     server.command_text("changelevel 1 2")

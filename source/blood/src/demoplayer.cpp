@@ -82,15 +82,10 @@ Camera nextCamera()
     return Camera((int(selectedCamera) + 1) % ARRAY_SIZE(cameraLabels));
 }
 
-bool packetFile(const char *extension)
-{
-    return extension && (!Bstrcasecmp(extension, ".nbpk") || !Bstrcasecmp(extension, ".nbpd"));
-}
-
 bool demoFile(const char *name)
 {
     auto const extension = Bstrrchr(name, '.');
-    return extension && (!Bstrcasecmp(extension, ".dem") || (packetFile(extension) && netCanPlayPacketDemos()));
+    return extension && (!Bstrcasecmp(extension, ".dem") || (netIsPacketDemoExtension(extension) && netCanPlayPacketDemos()));
 }
 
 void fileSelected()
@@ -150,7 +145,7 @@ void openPending()
     errorMessage.clear();
     focus = Open;
     selectedCamera = Camera::FirstPerson;
-    if (packetFile(Bstrrchr(path.c_str(), '.')))
+    if (netIsPacketDemoExtension(Bstrrchr(path.c_str(), '.')))
     {
         if (netOpenPacketDemo(path.c_str(), errorMessage))
             source = Source::Packet;

@@ -1091,8 +1091,15 @@ bool record(const char* path) {
     NetDemoInfo info; info.protocolVersion = Protocol; info.tickRate = TickRate; info.localSlot = recordView;
     info.mapName = client() ? content::resolveMap(currentMap.c_str()) : currentMap;
     info.mapCrc = loadedMapCrc;
+
+    std::string filename = path ? path : "";
+    auto const extension = Bstrrchr(filename.c_str(), '.');
+    if (!filename.empty() && filename.back() != '/' && filename.back() != '\\'
+        && (!extension || Bstrcasecmp(extension, ".rnpd")))
+        filename += ".rnpd";
+
     std::string error;
-    if (!netDemoStartRecording(path, info, error)) { OSD_Printf("NET record error: %s\n", error.c_str()); return false; }
+    if (!netDemoStartRecording(filename.c_str(), info, error)) { OSD_Printf("NET record error: %s\n", error.c_str()); return false; }
     remember(Welcome, server() ? welcome(recordView) : welcomeBytes);
     rememberState();
     if (server()) snapshots();
@@ -1103,7 +1110,7 @@ bool record(const char* path) {
             netwire::Writer out; out.u32(state.sequence); out.u32(0); out.u32(inputSequence); out.bytes(full.data(), full.size()); remember(Snapshot, out.data);
         }
     }
-    OSD_Printf("NET recording %s\n", path); return true;
+    OSD_Printf("NET recording %s\n", filename.c_str()); return true;
 }
 void stopRecord() { netDemoStopRecording(); OSD_Printf("NET recording stopped\n"); }
 bool play(const char* path) {
@@ -1154,8 +1161,9 @@ void setDemoSpeed(double speed)
         demoControl.state.speed = clamp(speed, 0.125, 8.0);
 }
 void registerCommands() {
-    for (const char* name : {"net_status", "net_disconnect", "net_record", "net_stoprecord", "net_playback"})
+    for (const char* name : {"net_status", "net_disconnect", "net_stoprecord", "net_playback"})
         OSD_RegisterFunction(name, name, command);
+    OSD_RegisterFunction("net_record", "net_record <path>: record a multiplayer demo (adds .rnpd if needed)", command);
     static osdcvardata_t vars[] = {
         {"net_packetcopies", "Total UDP datagrams per send (1-8, default 1)", (void*)&packetCopies, CVAR_INT, 1, 8},
         {"net_snapshotrate", "Server snapshots per second", (void*)&snapshotRate, CVAR_INT, 1, 30},

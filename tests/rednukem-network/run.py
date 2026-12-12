@@ -410,7 +410,7 @@ def main():
         require('NET snapshot tick=' not in first.console(),
                 'client snapshots leaked from the debug log to the console')
         poll_status(first, lambda row: row['state'] == 'playing', 'first authoritative snapshot', args.timeout)
-        first.command_text('net_record session.rnpd\nnet_status')
+        first.command_text('net_record session\nnet_status')
         first_state = first.status()
         poll_status(server, lambda row: int(row['tick']) >= int(first_state['tick']) + 60,
                     'time before delayed join', args.timeout)

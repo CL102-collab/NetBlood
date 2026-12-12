@@ -4700,6 +4700,13 @@ void netPrintStatus()
               host->totalReceivedPackets, host->totalReceivedData);
 #endif
 }
+static constexpr char kPacketDemoExtension[] = ".nbpk";
+
+bool netIsPacketDemoExtension(const char *extension)
+{
+    return extension && (!Bstrcasecmp(extension, kPacketDemoExtension) || !Bstrcasecmp(extension, ".nbpd"));
+}
+
 bool netStartPacketRecording(const char *path)
 {
     if (demoPlayback || (!netIsServer() && (!netIsClient() || !clientSnapshotReady)))
@@ -4720,8 +4727,13 @@ bool netStartPacketRecording(const char *path)
     info.tickRate        = 30;
     info.localSlot       = recordSlot;
     info.mapName         = gGameOptions.zLevelName;
+
+    std::string recordingPath = path ? path : "";
+    if (!recordingPath.empty() && recordingPath.back() != '/' && recordingPath.back() != '\\'
+        && !netIsPacketDemoExtension(Bstrrchr(recordingPath.c_str(), '.')))
+        recordingPath += kPacketDemoExtension;
     std::string error;
-    if (!netDemoStartRecording(path, info, error))
+    if (!netDemoStartRecording(recordingPath.c_str(), info, error))
     {
         LOG_F(ERROR, "NET demo: %s", error.c_str());
         return false;

@@ -1398,7 +1398,7 @@ int32_t registerosdcommands(void)
     OSD_RegisterFunction("vote_maps", "vote_maps: list the server's voting options and allowed maps", osdcmd_vote_maps);
     OSD_RegisterFunction("vote_status", "vote_status: show the active vote and its remaining time", osdcmd_vote_status);
     OSD_RegisterFunction("net_disconnect", "net_disconnect: leave the current session", osdcmd_net_disconnect);
-    OSD_RegisterFunction("net_record", "net_record <path>: record authoritative packets", osdcmd_net_record);
+    OSD_RegisterFunction("net_record", "net_record <path>: record authoritative packets (.nbpk by default)", osdcmd_net_record);
     OSD_RegisterFunction("net_stoprecord", "net_stoprecord: finish the packet demo", osdcmd_net_stoprecord);
     OSD_RegisterFunction("net_playback", "net_playback <path>: play an authoritative packet demo", osdcmd_net_playback);
     OSD_RegisterFunction("changelevel","changelevel <volume> <level>: warps to the given level", osdcmd_changelevel);

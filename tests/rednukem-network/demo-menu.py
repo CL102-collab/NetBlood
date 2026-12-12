@@ -421,7 +421,7 @@ def record_packet_demo(args, root, library, games):
     games.append(server)
     server.wait(lambda text: 'NET server role=listen' in text, 'packet demo listen server', args.timeout)
     poll_status(server, lambda row: row['state'] == 'playing', 'listen server ready', args.timeout)
-    server.command_text('net_record recorded.rnpd')
+    server.command_text('net_record recorded')
     server.wait(lambda text: 'NET recording recorded.rnpd' in text, 'packet recording', args.timeout)
     time.sleep(2)
     server.command_text('changelevel 1 2')

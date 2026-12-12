@@ -182,6 +182,7 @@ void netClientPump();
 void netDrawConnectionStatus();
 void netPrintStatus();
 void netDisconnect();
+bool netIsPacketDemoExtension(const char *extension);
 bool netStartPacketRecording(const char *path);
 void netStopPacketRecording();
 bool netStartPacketPlayback(const char *path);

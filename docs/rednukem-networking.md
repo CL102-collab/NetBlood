@@ -345,11 +345,14 @@ comma and period step backward and forward one tick.
 Record a live session from a client or host with:
 
 ```text
-net_record match.rnpd
+net_record match
 net_stoprecord
 net_disconnect
 net_playback match.rnpd
 ```
+
+`net_record match` saves `match.rnpd`. You can also supply the `.rnpd` suffix
+when recording. `net_playback` takes the full filename including the extension.
 
 A dedicated server needs an active player's viewpoint when recording begins.
 Packet demos store accepted authoritative snapshots and presentation messages,

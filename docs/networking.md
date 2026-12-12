@@ -605,14 +605,15 @@ Left and Right seek one second when the timeline is focused. Space toggles
 playback, Home and End go to the beginning and end, and comma and period
 step backward and forward one tick.
 
-Record the accepted server stream from a connected client or a host with:
+Record the accepted server stream from a connected client or a host. The game
+adds `.nbpk` unless the path already ends in `.nbpk` or `.nbpd`.
 
 ```text
-net_record match.nbpk
+net_record match
 net_stoprecord
 ```
 
-After disconnecting, play it with:
+After disconnecting, use the full filename for console playback.
 
 ```text
 net_playback match.nbpk
