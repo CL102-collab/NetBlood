@@ -866,6 +866,8 @@ bool apply(const std::vector<uint8_t>& bytes, int localSlot, bool interpolateGeo
     numyaxbunches = w.bunches;
     yax_update(w.bunches > 0 ? 2 : 1);
     bool const havePreviousSnapshot = inGame();
+    bool const liveClient = client();
+    int const previousSnapshotRatio = liveClient && !ud.pause_on ? snapshotInterpolationFraction() : 65536;
     bool preservePredictionInterpolation = false;
     int tail = -1, count = 0;
     connecthead = -1;
@@ -902,6 +904,14 @@ bool apply(const std::vector<uint8_t>& bytes, int localSlot, bool interpolateGeo
                 player.opyoff = prior.pyoff;
             if (wasPlaying)
                 player.orotscrnang = prior.rotscrnang;
+        }
+        if (p.playing && liveClient && i == localSlot)
+        {
+            // A snapshot can arrive before the last blend finishes. Start
+            // from the displayed offset so arriving packets cannot rewind it.
+            player.opyoff = preservePredictionInterpolation
+                ? previous.opyoff + mulscale16(previous.pyoff - previous.opyoff, previousSnapshotRatio)
+                : player.pyoff;
         }
         *g_player[i].inputBits = p.input;
         g_player[i].pcolor = p.color; g_player[i].pteam = p.team;

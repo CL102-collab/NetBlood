@@ -1345,7 +1345,9 @@ void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
     else
         smoothRatio = calc_smoothratio(totalclock, ototalclock);
 
-    bool const snapshotView = rnet::playback() || (rnet::client() && playerNum != myconnectindex);
+    // The local client predicts its position and pitch below. Roll and head
+    // bob come from the snapshots for every player, including the local one.
+    bool const snapshotView = rnet::playback() || rnet::client();
     int const cameraRatio = snapshotView && !ud.pause_on && pPlayer->on_crane < 0
         ? rnet::snapshotInterpolationFraction() : smoothRatio;
 
