@@ -709,7 +709,9 @@ void Net_DoPrediction(void)
         sectorLotag = 0;
     
     // calculates automatic view angle for playing without a mouse
-    if (pPlayer->aim_mode == 0 && myonground && sectorLotag != ST_2_UNDERWATER
+    // Live clients replay commands whose aim mode can differ from the local player state.
+    bool const aimMode = rnet::client() ? TEST_SYNC_KEY(playerBits, SK_AIMMODE) : pPlayer->aim_mode != 0;
+    if (!aimMode && myonground && sectorLotag != ST_2_UNDERWATER
         && (sector[mycursectnum].floorstat & 2))
     {
         vec2_t const adjustedPlayer = { mypos.x + (sintable[(fix16_to_int(myang) + 512) & 2047] >> 5),
