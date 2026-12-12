@@ -2381,10 +2381,9 @@ static void G_LoadMapHack(char *outbuf, const char *filename)
     }
 }
 
-// levnamebuf should have at least size BMAX_PATH
-void G_SetupFilenameBasedMusic(char *nameBuf, const char *fileName, int levelNum)
+// nameBuf should have at least size BMAX_PATH.
+char const *G_FindFilenameBasedMusic(char *nameBuf, const char *fileName)
 {
-    char *p;
     char const *exts[] = {
 #ifdef HAVE_FLAC
         "flac",
@@ -2395,31 +2394,42 @@ void G_SetupFilenameBasedMusic(char *nameBuf, const char *fileName, int levelNum
         "mid"
     };
 
-    Bstrncpy(nameBuf, fileName, BMAX_PATH);
+    Bstrncpyz(nameBuf, fileName, BMAX_PATH);
+
+    // Bcorrectfilename can normalize up to 64 components.
+    if (std::count_if(nameBuf, nameBuf + Bstrlen(nameBuf), [](char c) { return c == '/' || c == '\\'; }) >= 64)
+        return "dethtoll.mid";
 
     Bcorrectfilename(nameBuf, 0);
 
-    if (NULL == (p = Bstrrchr(nameBuf, '.')))
-    {
-        p = nameBuf + Bstrlen(nameBuf);
-        p[0] = '.';
-    }
+    char *suffix = Bstrrchr(nameBuf, '.');
+    if (suffix == nullptr)
+        suffix = nameBuf + Bstrlen(nameBuf);
+    size_t const capacity = BMAX_PATH - (suffix - nameBuf);
 
     for (auto & ext : exts)
     {
         int32_t kFile;
 
-        Bmemcpy(p+1, ext, Bstrlen(ext) + 1);
+        size_t const extensionLength = Bstrlen(ext) + 1;
+        if (extensionLength >= capacity)
+            continue;
+        *suffix = '.';
+        Bmemcpy(suffix + 1, ext, extensionLength);
 
         if ((kFile = kopen4loadfrommod(nameBuf, 0)) != -1)
         {
             kclose(kFile);
-            realloc_copy(&g_mapInfo[levelNum].musicfn, nameBuf);
-            return;
+            return nameBuf;
         }
     }
 
-    realloc_copy(&g_mapInfo[levelNum].musicfn, "dethtoll.mid");
+    return "dethtoll.mid";
+}
+
+void G_SetupFilenameBasedMusic(char *nameBuf, const char *fileName, int levelNum)
+{
+    realloc_copy(&g_mapInfo[levelNum].musicfn, G_FindFilenameBasedMusic(nameBuf, fileName));
 }
 
 static int32_t G_LoadNetworkBoard(const char* filename,char flags,vec3_t* position,int16_t* angle,int16_t* sectorNumber)

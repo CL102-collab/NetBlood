@@ -8,6 +8,7 @@
 #include "net.h"
 #include "cmdline.h"
 #include "screens.h"
+#include "sounds.h"
 #include "demo.h"
 #include "rnet.h"
 #include "rnet_snapshot.h"
@@ -831,6 +832,7 @@ void shutdown() { presence::shutdown(); disconnect(); content::shutdown(); initi
 static void resetDemoTool(const std::string& error)
 {
     bool const demoMenu = demoToolMenu();
+    S_StopMusic();
     resetSession(error, !demoMenu);
     demoControl.state.error = error;
     if (demoMenu) {

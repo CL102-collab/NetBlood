@@ -49,6 +49,7 @@ ELAPSED_TIME = (0.07, 0.69, 0.20, 0.742)
 SCOREBOARD_PANEL = (0.05, 0.40, 0.95, 0.60)
 STABLE_VIEW = 'hud_showmapname 0\ncl_viewbob 0\ncl_weaponsway 0\n'
 TITLE_HZ = 1000
+LEVEL_HZ = 700
 
 
 def tap(game, *keys):
@@ -116,7 +117,8 @@ def add_audio_fixture(directory):
     write_fixture_tone(directory / 'demo-tone.wav', 440, 3200)
     write_fixture_tone(directory / 'demo-title.wav', TITLE_HZ, 8000)
     with (directory / 'fixture.con').open('a') as con:
-        con.write('music 0 demo-title.wav\ndefinesound 100 demo-tone.wav 0 0 128 0 0\ndefine EVENT_FIRE 15\n'
+        con.write('music 0 demo-title.wav\nmusic 1 demo-level.wav\n'
+                  'definesound 100 demo-tone.wav 0 0 128 0 0\ndefine EVENT_FIRE 15\n'
                   'onevent EVENT_FIRE\nsound 100\nendevent\n')
 
 
@@ -143,8 +145,8 @@ def check_pcm(game, stage, *, start=0, audible, timeout=0):
     return {'samples': samples, 'above_silence': activity}
 
 
-def check_title_tone(viewer, stage, *, audible):
-    # Measure only the title frequency so in-demo effects do not count as music.
+def check_music_tones(viewer, stage, *, title, level):
+    # Measure both music frequencies so in-demo effects do not count as music.
     time.sleep(0.15)  # Drain the previous state's audio buffers.
     start = pcm_position(viewer)
     time.sleep(0.25)
@@ -154,41 +156,50 @@ def check_title_tone(viewer, stage, *, audible):
         data = capture.read(frames * 4)
     require(len(data) == frames * 4, f'{stage}: SDL did not provide enough music samples')
     left = struct.unpack(f'={frames * 2}h', data)[::2]
-    omega = 2 * math.pi * TITLE_HZ / 48000
-    sine = sum(value * math.sin(omega * i) for i, value in enumerate(left))
-    cosine = sum(value * math.cos(omega * i) for i, value in enumerate(left))
-    amplitude = 2 * math.hypot(sine, cosine) / frames
-    require(amplitude > 100 if audible else amplitude < 20,
-            f'{stage}: unexpected title theme amplitude {amplitude:.1f}')
-    return round(amplitude, 1)
+    amplitudes = {}
+    for theme, frequency, audible in (('title', TITLE_HZ, title), ('level', LEVEL_HZ, level)):
+        omega = 2 * math.pi * frequency / 48000
+        sine = sum(value * math.sin(omega * i) for i, value in enumerate(left))
+        cosine = sum(value * math.cos(omega * i) for i, value in enumerate(left))
+        amplitude = 2 * math.hypot(sine, cosine) / frames
+        # Brief effects can leak into a measured frequency without the theme playing.
+        require(amplitude > 100 if audible else amplitude < 75,
+                f'{stage}: unexpected {theme} theme amplitude {amplitude:.1f}')
+        amplitudes[theme] = round(amplitude, 1)
+    return amplitudes
 
 
-def check_title_music(args, root, library, games, demo):
-    viewer = Game('title-music-viewer', args, root, library, network_options=False, launch_arguments=[],
+def check_demo_music(args, root, library, games, demo):
+    # Only this viewer needs level music. The transport tests measure isolated effects.
+    music_root = root / 'music'
+    fixture = music_root / 'fixture'
+    shutil.copytree(root / 'fixture', fixture)
+    write_fixture_tone(fixture / 'demo-level.wav', LEVEL_HZ, 8000)
+    viewer = Game('music-viewer', args, music_root, library, network_options=False, launch_arguments=[],
                   capture_audio=True, startup_music=True)
     games.append(viewer)
     # Attract playback starts only after the logo screens finish.
     shutil.copyfile(demo, viewer.path / 'edemo001.edm')
     viewer.wait(lambda text: ' duration: ' in text, 'title after logo screens', max(args.timeout, 25))
     tap(viewer, KEY_ESCAPE)  # Open the main menu over the attract demo.
-    audio = {'title': check_title_tone(viewer, 'title before opening the demo player', audible=True)}
+    audio = {'title': check_music_tones(viewer, 'title before opening the demo player', title=True, level=False)}
 
     tap(viewer, KEY_HOME, KEY_DOWN, KEY_DOWN, KEY_ENTER)
-    audio['idle'] = check_title_tone(viewer, 'idle demo player', audible=False)
+    audio['idle'] = check_music_tones(viewer, 'idle demo player', title=False, level=False)
     tap(viewer, KEY_ENTER)
-    audio['browser'] = check_title_tone(viewer, 'demo browser', audible=False)
+    audio['browser'] = check_music_tones(viewer, 'demo browser', title=False, level=False)
     durations = viewer.text().count(' duration: ')
     click(viewer, 182, 49)
     viewer.wait(lambda text: text.count(' duration: ') > durations, 'input demo opened from browser', args.timeout)
-    audio['playing'] = check_title_tone(viewer, 'playing demo', audible=False)
+    audio['playing'] = check_music_tones(viewer, 'playing demo', title=False, level=True)
 
     click(viewer, *HIDE_UI)
-    audio['hidden'] = check_title_tone(viewer, 'hidden demo player', audible=False)
+    audio['hidden'] = check_music_tones(viewer, 'hidden demo player', title=False, level=True)
     tap(viewer, KEY_ESCAPE)
     click(viewer, *CLOSE)
-    audio['closed'] = check_title_tone(viewer, 'title after closing the demo player', audible=True)
+    audio['closed'] = check_music_tones(viewer, 'title after closing the demo player', title=True, level=False)
     viewer.stop()
-    require(viewer.process.returncode == 0 and not viewer.forced, 'title music viewer did not exit cleanly')
+    require(viewer.process.returncode == 0 and not viewer.forced, 'music viewer did not exit cleanly')
     return audio
 
 
@@ -543,6 +554,7 @@ def main():
     parser.add_argument('--assets', type=Path, required=True)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--timeout', type=float, default=30)
+    parser.add_argument('--music-only', action='store_true', help='check soundtrack transitions only')
     args = parser.parse_args()
     args.binary = args.binary.resolve()
     args.assets = args.assets.resolve()
@@ -559,10 +571,11 @@ def main():
     result = {'passed': False, 'failures': []}
     try:
         input_demo = record(args, root, library, games)
-        result['title_music'] = check_title_music(args, root, library, games, input_demo)
-        result['audio'] = check_input_demo(args, root, library, games, input_demo)
-        packet_demo, info = record_packet_demo(args, root, library, games)
-        check_packet_demo(args, root, library, games, packet_demo, info, input_demo)
+        result['music'] = check_demo_music(args, root, library, games, input_demo)
+        if not args.music_only:
+            result['audio'] = check_input_demo(args, root, library, games, input_demo)
+            packet_demo, info = record_packet_demo(args, root, library, games)
+            check_packet_demo(args, root, library, games, packet_demo, info, input_demo)
         result['passed'] = True
     except (Failure, OSError, subprocess.TimeoutExpired) as error:
         result['failures'].append(str(error))
