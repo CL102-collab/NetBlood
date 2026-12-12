@@ -122,6 +122,10 @@ interposer, starts the ordinary executable in isolated directories, and sends
 movement/fire key events and normal console commands. It does not inject game
 state, shortcut handshake messages, or replace the game's transport.
 
+Run `python3 tests/network/music-disconnect.py --assets /path/to/blood-1.21`
+to check that the client stops playing level music after a dedicated server
+shuts down. The test measures a generated track in the SDL audio output.
+
 The dedicated process starts without `DISPLAY`, `WAYLAND_DISPLAY`, or
 `XAUTHORITY`, and with deliberately invalid video/audio drivers. Device-creation
 interposers fail the test if it opens a window or an SDL audio device. Its clock

@@ -3524,10 +3524,18 @@ void netDeinitialize(void)
 }
 static void disconnectSession(bool resetMenu)
 {
+    bool const leavingClientMap = gNetMode == NETWORK_CLIENT && mapGeneration != 0;
     netStopPacketRecording();
     netDemoStopPlayback();
     demoPlayback = false;
     netDeinitialize();
+    if (leavingClientMap)
+    {
+        if (gGameStarted)
+            EndLevel();
+        sndStopSong();
+        gStartNewGame = false;
+    }
     netResetToSinglePlayer(resetMenu);
     gGameStarted = false;
     ready2send   = false;
@@ -3829,6 +3837,15 @@ void netClientPump()
         }
         if (clientContentPrompt && !clientTransportConnected)
             failContentCheck({}, "The server disconnected during the mod check. Reconnect to try again.");
+        if (gNetMode == NETWORK_CLIENT && mapGeneration && !clientTransportConnected)
+        {
+            // A disconnect event can arrive during level loading. Wait for the
+            // main-loop pump so loading cannot start another song after teardown.
+            disconnectSession(true);
+            if (!gDedicated)
+                gGameMenuMgr.Push(&menuMain, -1);
+            return;
+        }
         if (clientTransportConnected)
         {
             bool const expectingSnapshots = clientSnapshotReady && !gStartNewGame && !netIntermissionActive() && !netCinematicActive();

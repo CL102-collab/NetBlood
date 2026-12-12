@@ -57,7 +57,7 @@ def snapshot_hashes(text, server=False):
 
 class Game:
     def __init__(self, name, args, root, library, port=None, dedicated=False, playback=None, renderer=None, listen=False,
-                 initial_files=None, launch_map=None, launch_arguments=None, legacy_demos=False):
+                 initial_files=None, launch_map=None, launch_arguments=None, legacy_demos=False, capture_audio=False):
         self.name = name
         self.path = root / name
         self.path.mkdir()
@@ -91,6 +91,8 @@ class Game:
         environment = os.environ.copy()
         environment.update(SDL_AUDIODRIVER="dummy", NETWORK_TEST_EVENTS=str(self.fifo), NBLOOD_LOG_DEBUG="1",
                            LD_PRELOAD=str(library) + (":"+environment["LD_PRELOAD"] if environment.get("LD_PRELOAD") else ""))
+        if capture_audio:
+            environment["NETWORK_TEST_AUDIO_PCM"] = str(self.path / "audio.pcm")
         if name == "client-1":
             environment["NBLOOD_NET_VERIFY_SNAPSHOTS"] = "1"
         command = [str(args.binary), "-usecwd", "-nosetup", "-noautoload", "-quick"]

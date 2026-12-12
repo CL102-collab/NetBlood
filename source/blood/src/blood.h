@@ -85,6 +85,7 @@ void QuitGame(void);
 void ShutDown(void);
 void PreloadCache(void);
 void StartLevel(GAMEOPTIONS *gameOptions);
+void EndLevel(void);
 void ProcessFrame(void);
 void DemoPlayerResetTitleWorld();
 void ScanINIFiles(void);
