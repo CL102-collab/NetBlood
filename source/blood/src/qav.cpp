@@ -21,6 +21,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 */
 //-------------------------------------------------------------------------
 #include "build.h"
+#include "baselayer.h"
 #include "compat.h"
 #include "common_game.h"
 #include "cosmeticrandom.h"
@@ -42,10 +43,11 @@ int qavRegisterClient(void(*pClient)(int, void *))
     return nClients++;
 }
 
-static void DrawFrame(int x, int y, TILE_FRAME *pTile, int stat, int shade, int palnum, int uniqid = 0)
+static void DrawFrame(int x, int y, TILE_FRAME const &tile, int stat, int shade, int palnum, int uniqid,
+                      bool useSpriteHistory, vec4<int64_t> const &offset)
 {
-    stat |= pTile->stat;
-    int angle = pTile->angle;
+    stat |= tile.stat;
+    int angle = tile.angle;
     int olduniqid = guniqhudid;
     if (stat & 0x100)
     {
@@ -57,36 +59,62 @@ static void DrawFrame(int x, int y, TILE_FRAME *pTile, int stat, int shade, int 
     if (stat & kQavOrientationLeft)
         stat |= 256;
 
-    if (!(stat & kQavOrientationQ16))
-    {
-        x <<= 16;
-        y <<= 16;
-    }
+    const int64_t originScale = (stat & kQavOrientationQ16) ? 1 : 65536;
+    const int32_t sx = int32_t(x * originScale + int64_t(tile.x) * 65536 + offset.x);
+    const int32_t sy = int32_t(y * originScale + int64_t(tile.y) * 65536 + offset.y);
 
     if (stat & RS_LERP)
         guniqhudid = uniqid;
     else
         guniqhudid = 0;
 
+    // Keep the HUD model ID when this pose has already been interpolated.
+    if (!useSpriteHistory)
+    {
+        stat &= ~RS_LERP;
+        angle = int((angle + offset.a) & 2047);
+    }
     stat &= ~(kQavOrientationLeft | kQavOrientationQ16);
     if (palnum <= 0)
-        palnum = pTile->palnum;
-    rotatesprite(x + (pTile->x << 16), y + (pTile->y << 16), pTile->z, angle,
-                 pTile->picnum, ClipRange(pTile->shade + shade, -128, 127), palnum, stat,
+        palnum = tile.palnum;
+    rotatesprite(sx, sy, int(tile.z + offset.z), angle,
+                 tile.picnum, ClipRange(tile.shade + shade, -128, 127), palnum, stat,
                  windowxy1.x, windowxy1.y, windowxy2.x, windowxy2.y);
     guniqhudid = olduniqid;
 }
 
-void QAV::Draw(int ticks, int stat, int shade, int palnum, int uniqid)
+void QAV::Draw(int ticks, int stat, int shade, int palnum, int uniqid, int subtick)
 {
     dassert(ticksPerFrame > 0);
-    int nFrame = ticks / ticksPerFrame;
+    const int nFrame = ticks / ticksPerFrame;
     dassert(nFrame >= 0 && nFrame < nFrames);
-    FRAMEINFO *pFrame = &frames[nFrame];
+    auto const &frame = frames[nFrame];
+    const bool useSpriteHistory = subtick < 0;
+    // Independently timed QAVs blend adjacent authored poses using their own
+    // playback time. Input commands and snapshots can arrive between poses.
+    const int fraction = !useSpriteHistory && (stat & RS_LERP) && r_rotatespriteinterp && nFrame + 1 < nFrames
+        ? int(((ticks % ticksPerFrame) * 65536LL + subtick) / ticksPerFrame) : 0;
     for (int i = 0; i < 8; i++)
     {
-        if (pFrame->tiles[i].picnum > 0)
-            DrawFrame(x, y, &pFrame->tiles[i], stat, shade, palnum, uniqid + i);
+        auto const &tile = frame.tiles[i];
+        if (tile.picnum <= 0) continue;
+
+        vec4<int64_t> offset{};
+        if (fraction)
+        {
+            auto const &next = frames[nFrame + 1].tiles[i];
+            const int angleDelta = ((next.angle - tile.angle + 1024) & 2047) - 1024;
+            // Art and orientation changes can be cuts between unrelated poses.
+            if (next.picnum == tile.picnum && !((next.stat ^ tile.stat) & ~RS_TRANS_MASK) && angleDelta != -1024)
+            {
+                offset.x = (int64_t(next.x) - tile.x) * fraction;
+                offset.y = (int64_t(next.y) - tile.y) * fraction;
+                offset.z = ((int64_t(next.z) - tile.z) * fraction) >> 16;
+                if (!((stat | tile.stat) & RS_NOANGLERP))
+                    offset.a = mulscale16(angleDelta, fraction);
+            }
+        }
+        DrawFrame(x, y, tile, stat, shade, palnum, uniqid + i, useSpriteHistory, offset);
     }
 }
 

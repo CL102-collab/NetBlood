@@ -1,4 +1,4 @@
-// Production QAV playback with an inert audio sink; no game assets required.
+// Production QAV drawing and playback with inert graphics and audio sinks.
 // SPDX-License-Identifier: GPL-2.0-only
 #include "build.h"
 #include "qav.h"
@@ -10,6 +10,8 @@
 #include <vector>
 
 spritetype sprite[MAXSPRITES];
+vec2_t windowxy1, windowxy2;
+int32_t guniqhudid, r_rotatespriteinterp = 1;
 uint32_t wrandomseed = 1;
 int32_t randomseed = 1;
 bool bVanilla = false;
@@ -19,6 +21,10 @@ unsigned tests = 0, callbacks = 0;
 int lastCallback = 0;
 void* lastCallbackData = nullptr;
 std::vector<int> sounds;
+struct DrawnTile
+{
+    int x, y, zoom, angle, picnum, flags, hudId;
+} drawnTile;
 
 void check(bool condition, const char* expression, int line)
 {
@@ -131,10 +137,53 @@ void unvariedSounds(int registeredCallback)
         }
     }
 }
+
+void timedPoses()
+{
+    struct
+    {
+        QAV qav;
+        FRAMEINFO second;
+    } animation{};
+    auto &qav = animation.qav;
+    qav.nFrames = 2;
+    qav.ticksPerFrame = 5;
+    qav.frames[0].tiles[0] = {100, 4, 20, 65536, 0, 0, 0, 2040};
+    auto &next = animation.second.tiles[0];
+    next = {100, 12, 40, 131072, 0, 0, 0, 8};
+
+    qav.Draw(2, RS_LERP, 0, 0, W_WEAPON_START, 32768);
+    CHECK(drawnTile.x == 8 * 65536 && drawnTile.y == 30 * 65536);
+    CHECK(drawnTile.zoom == 98304 && drawnTile.angle == 0);
+    CHECK(!(drawnTile.flags & RS_LERP) && drawnTile.hudId == W_WEAPON_START);
+    qav.Draw(5, RS_LERP, 0, 0, W_WEAPON_START, 0);
+    CHECK(drawnTile.y == 40 * 65536 && drawnTile.angle == 8);
+
+    next.picnum = 101;
+    qav.Draw(2, RS_LERP, 0, 0, W_WEAPON_START, 32768);
+    CHECK(drawnTile.picnum == 100 && drawnTile.y == 20 * 65536);
+    next.picnum = 100;
+
+    r_rotatespriteinterp = 0;
+    qav.Draw(2, RS_LERP, 0, 0, W_WEAPON_START, 32768);
+    CHECK(drawnTile.y == 20 * 65536);
+    r_rotatespriteinterp = 1;
+    qav.Draw(2, RS_LERP, 0, 0, W_WEAPON_START);
+    CHECK(drawnTile.y == 20 * 65536 && (drawnTile.flags & RS_LERP));
+
+    qav.frames[0].tiles[0].y = -20000;
+    next.y = 20000;
+    qav.Draw(3, RS_LERP, 0, 0, W_WEAPON_START, 49152);
+    CHECK(drawnTile.y == 10000 * 65536);
+}
 }
 
-// The production Play implementation and actual RNGs are linked below. These
-// replace only audio output; rendering and resource loading are section-GCed.
+// Replace the final graphics and audio calls. Resource loading is section-GCed.
+void rotatesprite_(int32_t x, int32_t y, int32_t zoom, int16_t angle, int16_t picnum,
+                   int8_t, char, int32_t flags, uint8_t, uint8_t, int32_t, int32_t, int32_t, int32_t)
+{
+    drawnTile = {x, y, zoom, angle, picnum, flags, guniqhudid};
+}
 void QAV::PlaySound(int sound) { sounds.push_back(sound); }
 void QAV::PlaySound3D(spritetype*, int sound, int, int) { sounds.push_back(sound); }
 void sfxKill3DSound(spritetype*, int, int) {}
@@ -147,5 +196,6 @@ int main()
     menuSounds();
     gameplaySounds(registeredCallback);
     unvariedSounds(registeredCallback);
-    std::printf("QAV cosmetic RNG isolation: %u checks passed\n", tests);
+    timedPoses();
+    std::printf("QAV rendering and cosmetic RNG: %u checks passed\n", tests);
 }

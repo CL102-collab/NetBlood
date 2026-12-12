@@ -1,5 +1,5 @@
 #!/bin/sh
-# Real QAV playback and RNGs, with an inert audio sink and no game assets.
+# Real QAV drawing, playback and RNGs with inert graphics and audio sinks.
 set -eu
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 build_dir=$(mktemp -d "${TMPDIR:-/tmp}/netblood-qav-cosmetic-test.XXXXXX")

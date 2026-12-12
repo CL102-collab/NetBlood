@@ -284,8 +284,8 @@ struct WeaponSwitchAnimation
 struct WeaponSwitchView
 {
     std::deque<WeaponSwitchAnimation> animations;
-    uint32_t startedAt = 0;
-    uint32_t requestedAt = 0, requestSequence = 0;
+    double startedAt = 0, requestedAt = 0;
+    uint32_t requestSequence = 0;
     int lastWeapon = kWeaponNone, lastQav = -1;
     int requestedWeapon = -1, requestedState = 0;
     int confirmedQav = -1;
@@ -378,15 +378,15 @@ void observeWeaponSwitch(PLAYER const *player, uint32_t acknowledged)
     view.lastQav = qav;
 }
 
-void drawWeaponSwitchFrame(int &qav, int &ticks)
+void drawWeaponSwitchFrame(int &qav, int &ticks, int &subtick)
 {
     auto &view = weaponSwitchView;
     if (view.animations.empty()) return;
 
     // Snapshot reconciliation can replay more ticks than the entire QAV lasts.
     // Start each transition on its first draw and use local time thereafter.
-    const uint32_t now = timer120();
-    if (view.requestedWeapon >= 0 && now - view.requestedAt > 5 * kTicRate)
+    const double now = timerGetFractionalTicks();
+    if (view.requestedWeapon >= 0 && now - view.requestedAt > 5000)
     {
         view.requestedWeapon = -1;
         view.animations.clear();
@@ -397,11 +397,12 @@ void drawWeaponSwitchFrame(int &qav, int &ticks)
     {
         const auto &animation = view.animations.front();
         const int duration = weaponQAV[animation.qav]->at10;
-        const uint32_t elapsed = now - view.startedAt;
-        if (elapsed < unsigned(duration))
+        const double elapsed = (now - view.startedAt) * (kTicRate / 1000.0);
+        if (elapsed < duration)
         {
             qav = animation.qav;
             ticks = int(elapsed);
+            subtick = int((elapsed - ticks) * 65536);
             return;
         }
         if (view.animations.size() == 1 && (qav == animation.qav ||
@@ -413,6 +414,7 @@ void drawWeaponSwitchFrame(int &qav, int &ticks)
             {
                 qav = animation.qav;
                 ticks = duration - 1;
+                subtick = 0;
             }
             return;
         }
@@ -425,6 +427,7 @@ void drawWeaponSwitchFrame(int &qav, int &ticks)
         view.started = true;
         qav = view.animations.front().qav;
         ticks = 0;
+        subtick = 0;
     }
 }
 
@@ -643,13 +646,13 @@ void WeaponDraw(PLAYER *pPlayer, int a2, int x, int y, int a5)
 {
     dassert(pPlayer != NULL);
     int qav = pPlayer->weaponQav, timer = pPlayer->weaponTimer, state = pPlayer->weaponState;
-    int ticks = -1;
+    int ticks = -1, subtick = -1;
     if (netPredictActive() && pPlayer == gMe && predictedWeapon.valid)
     {
         qav = predictedWeapon.qav;
         timer = predictedWeapon.timer;
         state = predictedWeapon.state;
-        drawWeaponSwitchFrame(qav, ticks);
+        drawWeaponSwitchFrame(qav, ticks, subtick);
         if (ticks < 0 && predictedWeapon.weapon == kWeaponNone && timer <= 0)
             return;
     }
@@ -676,7 +679,7 @@ void WeaponDraw(PLAYER *pPlayer, int a2, int x, int y, int a5)
         a2 = -128;
         flags |= 1;
     }
-    pQAV->Draw(ticks, flags, a2, a5, W_WEAPON_START);
+    pQAV->Draw(ticks, flags, a2, a5, W_WEAPON_START, subtick);
 }
 
 void WeaponPlay(PLAYER *pPlayer)
@@ -2377,7 +2380,7 @@ void predictWeaponSwitch(PLAYER const &player, GINPUT const &input, uint32_t seq
     view.requestedWeapon = target;
     view.requestedState = preview.weaponState;
     view.requestSequence = sequence;
-    view.requestedAt = timer120();
+    view.requestedAt = timerGetFractionalTicks();
     view.confirmedQav = -1;
 }
 }
