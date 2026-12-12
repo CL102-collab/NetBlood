@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <vector>
 
 namespace demoPlayer
 {
@@ -260,32 +261,118 @@ palette_t uiColor(uint8_t r, uint8_t g, uint8_t b)
     return { r, g, b, uint8_t(paletteGetClosestColor(r, g, b)) };
 }
 
+struct ToolbarColors
+{
+    palette_t shadow = uiColor(18, 22, 24);
+    palette_t bevel = uiColor(59, 68, 72);
+    palette_t steel = uiColor(116, 133, 140);
+    palette_t brass = uiColor(176, 120, 55);
+    palette_t amber = uiColor(255, 195, 91);
+};
+
 void outline(const Bounds &box, palette_t color)
 {
-    int const right = box.x + box.w, bottom = box.y + box.h;
+    int const right = box.x + box.w - 1, bottom = box.y + box.h - 1;
     line(box.x, box.y, right, box.y, color);
     line(right, box.y, right, bottom, color);
     line(right, bottom, box.x, bottom, color);
     line(box.x, bottom, box.x, box.y, color);
 }
 
-void backdrop(const Bounds &box)
+void surface(const Bounds &box, int translucency)
 {
-    vec2_t const top = screenPoint(box.x, box.y), bottom = screenPoint(box.x + box.w, box.y + box.h);
-    rotatesprite_(160 << 16, 100 << 16, 65536, 0, MENUSCREEN, 36, 0, RS_AUTO | RS_NOCLIP | RS_NOMASK,
-                  0, 0, top.x >> 12, top.y >> 12, (bottom.x >> 12) - 1, (bottom.y >> 12) - 1);
+    // Use the same shaded tile as Duke's file selector, clipped in screen
+    // pixels so the fill follows the frame and mouse bounds at any aspect ratio.
+    constexpr int tile = 0;
+    if (tilesiz[tile].x <= 0 || tilesiz[tile].y <= 0)
+        return;
+
+    vec2_t const top = screenPoint(box.x, box.y);
+    vec2_t const bottom = screenPoint(box.x + box.w, box.y + box.h);
+    int const left = top.x >> 12, right = bottom.x >> 12;
+    int const upper = top.y >> 12, lower = bottom.y >> 12;
+    int const zoom = std::max(divscale16(right - left + 1, tilesiz[tile].x),
+                              divscale16(lower - upper + 1, tilesiz[tile].y));
+    rotatesprite_(left * 65536, upper * 65536, zoom, 0, tile, 127, ud.shadow_pal,
+                  RS_NOCLIP | RS_TOPLEFT | translucency, 0, 0, left, upper, right - 1, lower - 1);
 }
+
+void panel(const Bounds &box, const ToolbarColors &colors)
+{
+    surface(box, RS_TRANS1);
+    outline(box, colors.shadow);
+    outline({ box.x + 1, box.y + 1, box.w - 2, box.h - 2 }, colors.bevel);
+
+    int const left = box.x + 3, right = box.x + box.w - 4;
+    int const top = box.y + 3, bottom = box.y + box.h - 4;
+    line(left, top + 6, left, top + 2, colors.steel);
+    line(left, top + 2, left + 2, top, colors.steel);
+    line(left + 2, top, left + 17, top, colors.brass);
+    line(right, top + 6, right, top + 2, colors.steel);
+    line(right, top + 2, right - 2, top, colors.steel);
+    line(right - 2, top, right - 17, top, colors.brass);
+    line(left, bottom - 4, left, bottom, colors.steel);
+    line(left, bottom, left + 9, bottom, colors.steel);
+    line(right, bottom - 4, right, bottom, colors.steel);
+    line(right, bottom, right - 9, bottom, colors.steel);
+}
+
+constexpr int labelOrientation = RS_AUTO | RS_NOCLIP | RS_TOPLEFT | ROTATESPRITE_FULL16;
+constexpr int labelFlags = TEXT_YCENTER | TEXT_YOFFSETZERO | TEXT_LITERALESCAPE;
 
 void label(const char *text, int x, int y, int align = TEXT_XCENTER, bool selected = false, bool disabled = false)
 {
     auto const &font = MF_Minifont;
     int const palette = disabled ? font.pal_disabled : selected ? font.pal_selected : font.pal_deselected;
-    int const shade = disabled ? font.shade_disabled + 12 : font.shade_deselected;
-    G_ScreenText(font.tilenum, x << 16, y << 16, font.zoom, 0, 0, text, shade, palette,
-                 RS_AUTO | RS_NOCLIP | RS_TOPLEFT | ROTATESPRITE_FULL16, 0,
-                 font.emptychar.x, font.emptychar.y, font.between.x, font.emptychar.y,
-                 font.textflags | align | TEXT_YCENTER | TEXT_YOFFSETZERO | TEXT_LITERALESCAPE,
-                 0, 0, xdim - 1, ydim - 1);
+    int const shade = disabled ? font.shade_disabled + 12 : selected ? -8 : font.shade_deselected;
+    G_ScreenTextShadow(1 << 16, 1 << 16, font.tilenum, x << 16, y << 16, font.zoom, 0, 0, text, shade, palette,
+                       labelOrientation, 0, font.emptychar.x, font.emptychar.y, font.between.x, font.emptychar.y,
+                       font.textflags | align | labelFlags, 0, 0, xdim - 1, ydim - 1);
+}
+
+void drawMessage(const char *message, const ToolbarColors &colors)
+{
+    std::string const text(message, std::min<size_t>(Bstrlen(message), 68));
+    auto const &font = MF_Minifont;
+    vec2_t const size = G_ScreenTextSize(font.tilenum, 0, 0, font.zoom, 0, text.c_str(), labelOrientation,
+                                       font.emptychar.x, font.emptychar.y, font.between.x, font.emptychar.y,
+                                       font.textflags | labelFlags, 0, 0, xdim - 1, ydim - 1);
+    int const width = clamp(((size.x + 65535) >> 16) + 32, 132, 288);
+    panel({ 160 - width / 2, 84, width, 21 }, colors);
+    label(text.c_str(), 160, 94);
+}
+
+void clockReadout(const Bounds &box, const char *text, const ToolbarColors &colors)
+{
+    surface(box, 0);
+    outline(box, colors.bevel);
+    label(text, box.center(), box.y + box.h / 2);
+}
+
+void drawTimeline(const Bounds &box, const Playback &state, bool selected, const ToolbarColors &colors)
+{
+    int const start = box.x + 3, end = box.x + box.w - 4, y = box.y + box.h / 2;
+    Bounds const channel { start - 1, y - 2, end - start + 3, 5 };
+    surface(channel, 0);
+    outline(channel, colors.bevel);
+
+    for (int i = 0; i <= 4; ++i)
+    {
+        int const tick = start + (end - start) * i / 4;
+        line(tick, y + 3, tick, y + 5, colors.steel);
+    }
+
+    if (selected)
+        outline(box, colors.amber);
+    if (!state.duration)
+        return;
+
+    int const thumb = start + int(double(end - start) * state.position / state.duration);
+    line(start, y, thumb, y, colors.brass);
+    line(start, y + 1, thumb, y + 1, colors.brass);
+    line(thumb - 1, y - 3, thumb - 1, y + 4, colors.brass);
+    line(thumb, y - 4, thumb, y + 5, colors.amber);
+    line(thumb + 1, y - 3, thumb + 1, y + 4, colors.brass);
 }
 
 void formatTime(char (&out)[32], uint64_t ticks, uint32_t rate)
@@ -456,16 +543,30 @@ void input()
 
 void draw()
 {
+    // The toolbar covers the full screen even when the 3D view is reduced.
+    // Give its line art the same clip as the RS_NOCLIP sprites.
+    vec4_t const oldClip { wx1, wy1, wx2, wy2 };
+    auto const oldUpper = startumost, oldLower = startdmost;
+    std::vector<int16_t> upper, lower;
+    if (wx1 != 0 || wy1 != 0 || wx2 != (xdim << 12) || wy2 != (ydim << 12))
+    {
+        upper.resize(xdim, 0);
+        lower.resize(xdim, ydim);
+        wx1 = wy1 = 0;
+        wx2 = xdim << 12;
+        wy2 = ydim << 12;
+        startumost = upper.data();
+        startdmost = lower.data();
+    }
+
     Playback const state = playback();
-    palette_t const border = uiColor(115, 105, 92);
-    palette_t const accent = uiColor(247, 185, 87);
-    palette_t const shaded = uiColor(65, 60, 53);
+    ToolbarColors const colors;
     Bounds constexpr header { 16, 8, 288, 49 }, footer { 16, 129, 288, 68 };
-    backdrop(header);
-    backdrop(footer);
-    outline(header, border);
-    outline(footer, border);
-    menutext_center(21, "Play Demo");
+    panel(header, colors);
+    panel(footer, colors);
+    line(24, 34, 296, 34, colors.bevel);
+    line(24, 173, 296, 173, colors.bevel);
+    menutext_center(27, "Play Demo");
 
     if (!filename.empty())
         label(filename.c_str(), 160, 43);
@@ -480,20 +581,15 @@ void draw()
     if (!message && !state.duration)
         message = filename.empty() ? "Open a demo to start." : state.active ? "No recorded ticks." : "Opening demo...";
     if (message)
-    {
-        std::string const shortened(message, std::min<size_t>(Bstrlen(message), 68));
-        backdrop({ 16, 81, 288, 25 });
-        label(shortened.c_str(), 160, 94);
-    }
+        drawMessage(message, colors);
 
     char elapsed[32], remaining[32];
     uint32_t const tickRate = state.tickRate ? state.tickRate : REALGAMETICSPERSEC;
-    uint64_t const position = std::min(state.position, state.duration);
-    formatTime(elapsed, position, tickRate);
-    formatTime(remaining, state.duration - position, tickRate);
-    int const timelineY = buttons[Timeline].bounds.y + buttons[Timeline].bounds.h / 2;
-    label(elapsed, 24, timelineY, 0);
-    label(remaining, 296, timelineY, TEXT_XRIGHT);
+    formatTime(elapsed, state.position, tickRate);
+    formatTime(remaining, state.duration - state.position, tickRate);
+    Bounds const &timeline = buttons[Timeline].bounds;
+    clockReadout({ 22, timeline.y, 43, timeline.h }, elapsed, colors);
+    clockReadout({ 255, timeline.y, 43, timeline.h }, remaining, colors);
     label("Speed", 24, 185, 0);
 
     vec2_t mouse;
@@ -505,30 +601,33 @@ void draw()
         bool const disabled = !enabled(i, state);
         bool const selected = !disabled && (i == focus || (hovering && box.contains(mouse)));
         bool const current = !disabled && i >= FirstSpeed && state.speed == button.speed;
-        palette_t const color = selected || current ? accent : disabled ? shaded : border;
-        if (i != Timeline)
+        if (i == Timeline)
         {
-            outline(box, color);
-            const char *text = button.label;
-            if (i == TogglePlayback)
-                text = isPlaying(state) ? "Pause" : "Play";
-            else if (i == ToggleCamera)
-                text = cameraLabels[int(nextCamera())];
-            label(text, box.center(), box.y + box.h / 2, TEXT_XCENTER, selected || current, disabled);
+            drawTimeline(box, state, selected, colors);
             continue;
         }
 
-        int const start = box.x + 2, end = box.x + box.w - 2, y = box.y + box.h / 2;
-        int const thumb = state.duration ? start + int(double(end - start) * position / state.duration) : start;
-        if (selected)
-            outline(box, color);
-        line(start, y, end, y, color);
         if (!disabled)
-        {
-            line(start, y, thumb, y, accent);
-            line(start, y + 1, thumb, y + 1, accent);
-            line(thumb, y - 4, thumb, y + 5, accent);
-        }
+            surface(box, selected || current ? RS_TRANS1 : RS_TRANS_MASK);
+        palette_t const edge = disabled ? colors.bevel : selected ? colors.amber
+                             : current || i == TogglePlayback ? colors.brass : colors.steel;
+        outline(box, edge);
+        if (current)
+            line(box.x + 4, box.y + box.h - 3, box.x + box.w - 4, box.y + box.h - 3, colors.amber);
+
+        const char *text = button.label;
+        if (i == TogglePlayback)
+            text = isPlaying(state) ? "Pause" : "Play";
+        else if (i == ToggleCamera)
+            text = cameraLabels[int(nextCamera())];
+        label(text, box.center(), box.y + box.h / 2, TEXT_XCENTER, selected || current, disabled);
     }
+
+    wx1 = oldClip.x;
+    wy1 = oldClip.y;
+    wx2 = oldClip.z;
+    wy2 = oldClip.w;
+    startumost = oldUpper;
+    startdmost = oldLower;
 }
 }
