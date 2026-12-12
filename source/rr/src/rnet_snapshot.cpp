@@ -568,6 +568,63 @@ bool decode(const std::vector<uint8_t>& bytes, World& world, std::string& error)
     return check(world,error);
 }
 
+struct SectorMotion
+{
+    int index;
+    int32_t previousFloorZ, previousCeilingZ, floorZ, ceilingZ;
+};
+
+struct WallMotion
+{
+    int index;
+    vec2_t previous, current;
+};
+
+std::vector<SectorMotion> sectorMotion;
+std::vector<WallMotion> wallMotion;
+
+bool sameGeometryTopology(const World& w)
+{
+    if (w.sectorCount != numsectors || w.wallCount != numwalls)
+        return false;
+    for (int i = 0; i < numsectors; ++i)
+        if (sector[i].wallptr != w.sectors[i].wallptr || sector[i].wallnum != w.sectors[i].wallnum)
+            return false;
+    for (int i = 0; i < numwalls; ++i)
+        if (wall[i].point2 != w.walls[i].point2 || wall[i].nextwall != w.walls[i].nextwall
+            || wall[i].nextsector != w.walls[i].nextsector)
+            return false;
+    return true;
+}
+
+void captureGeometryMotion(const World& w, bool continuous)
+{
+    sectorMotion.clear();
+    wallMotion.clear();
+    if (!continuous || !sameGeometryTopology(w))
+        return;
+
+    for (int i = 0; i < numsectors; ++i)
+    {
+        auto const& next = w.sectors[i];
+        auto const& previous = sector[i];
+        if (next.floorz != previous.floorz || next.ceilingz != previous.ceilingz)
+            sectorMotion.push_back({ i, previous.floorz, previous.ceilingz, next.floorz, next.ceilingz });
+    }
+    for (int i = 0; i < numwalls; ++i)
+    {
+        auto const& next = w.walls[i];
+        auto const& previous = wall[i];
+        if (next.x != previous.x || next.y != previous.y)
+            wallMotion.push_back({ i, { previous.x, previous.y }, { next.x, next.y } });
+    }
+}
+
+int32_t interpolateCoordinate(int32_t previous, int32_t current, int ratio)
+{
+    return int32_t(previous + (int64_t(current) - previous) * ratio / 65536);
+}
+
 // Build maintains two intrusive lists; the wire has no list pointers. Rebuilding
 // each list once from validated membership makes cycles/duplicates impossible.
 void rebuildLists(const World& w)
@@ -591,6 +648,51 @@ void rebuildLists(const World& w)
     }
 }
 } // namespace
+
+GeometryInterpolation::GeometryInterpolation(int ratio)
+    : active(ratio < 65536 && (!sectorMotion.empty() || !wallMotion.empty()))
+{
+    if (!active)
+        return;
+
+    // Assign through the tracked fields so renderers invalidate cached geometry.
+    for (auto const& motion : sectorMotion)
+    {
+        auto& current = sector[motion.index];
+        current.floorz = interpolateCoordinate(motion.previousFloorZ, motion.floorZ, ratio);
+        current.ceilingz = interpolateCoordinate(motion.previousCeilingZ, motion.ceilingZ, ratio);
+    }
+    for (auto const& motion : wallMotion)
+    {
+        auto& current = wall[motion.index];
+        current.x = interpolateCoordinate(motion.previous.x, motion.current.x, ratio);
+        current.y = interpolateCoordinate(motion.previous.y, motion.current.y, ratio);
+    }
+}
+
+GeometryInterpolation::~GeometryInterpolation()
+{
+    restore();
+}
+
+void GeometryInterpolation::restore()
+{
+    if (!active)
+        return;
+    for (auto const& motion : sectorMotion)
+    {
+        auto& current = sector[motion.index];
+        current.floorz = motion.floorZ;
+        current.ceilingz = motion.ceilingZ;
+    }
+    for (auto const& motion : wallMotion)
+    {
+        auto& current = wall[motion.index];
+        current.x = motion.current.x;
+        current.y = motion.current.y;
+    }
+    active = false;
+}
 
 bool capture(std::vector<uint8_t>& bytes, std::string& error)
 {
@@ -680,7 +782,7 @@ bool validate(const std::vector<uint8_t>& bytes, std::string& error)
     return decode(bytes,*world,error);
 }
 
-bool apply(const std::vector<uint8_t>& bytes, int localSlot, std::string& error)
+bool apply(const std::vector<uint8_t>& bytes, int localSlot, bool interpolateGeometry, std::string& error)
 {
     std::unique_ptr<World> ptr(new World);
     World& w = *ptr;
@@ -703,6 +805,7 @@ bool apply(const std::vector<uint8_t>& bytes, int localSlot, std::string& error)
     G_MaybeAllocPlayer(localSlot);
     DukePlayer_t local = *g_player[localSlot].ps;
     uint8_t const previousFog = g_fogType;
+    captureGeometryMotion(w, interpolateGeometry);
     numsectors = int16_t(w.sectorCount); numwalls = int16_t(w.wallCount);
     for (int i = 0; i < numsectors; ++i)
     {

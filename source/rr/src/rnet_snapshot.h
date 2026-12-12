@@ -10,6 +10,22 @@ namespace rnet
 // program. A client must load matching content before applying a snapshot.
 bool capture(std::vector<uint8_t>& bytes, std::string& error);
 bool validate(const std::vector<uint8_t>& bytes, std::string& error);
-bool apply(const std::vector<uint8_t>& bytes, int localSlot, std::string& error);
+bool apply(const std::vector<uint8_t>& bytes, int localSlot, bool interpolateGeometry, std::string& error);
 void resetPrediction();
+
+// Temporarily use snapshot geometry for drawing. Gameplay and prediction
+// continue to use the latest authoritative coordinates.
+class GeometryInterpolation
+{
+public:
+    explicit GeometryInterpolation(int ratio);
+    ~GeometryInterpolation();
+    GeometryInterpolation(const GeometryInterpolation&) = delete;
+    GeometryInterpolation& operator=(const GeometryInterpolation&) = delete;
+
+    void restore();
+
+private:
+    bool active;
+};
 }

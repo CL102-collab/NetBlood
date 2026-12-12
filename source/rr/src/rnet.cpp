@@ -518,12 +518,17 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
         // validate and acknowledge baselines so reliable hot-join delivery
         // cannot stall until the next map.
         bool const cinematic = rules::cinematicPlaying();
-        if (!(cinematic ? validate(canonical, error) : apply(canonical, local, error))) { fail("Invalid server snapshot: " + error); return; }
+        uint32_t const tickSpan = time - presentationTick;
+        double const interval = presentationTime > 0 && tickSpan <= TickRate ? tickSpan * 1000.0 / TickRate : 0;
+        bool const interpolateGeometry = interval > 0 && !demoControl.state.seeking;
+        if (!(cinematic ? validate(canonical, error) : apply(canonical, local, interpolateGeometry, error))) {
+            fail("Invalid server snapshot: " + error);
+            return;
+        }
         if (cinematic) {
             presentationTime = presentationInterval = 0;
         } else {
-            uint32_t const tickSpan = time - presentationTick;
-            presentationInterval = presentationTime > 0 && tickSpan <= TickRate ? tickSpan * 1000.0 / TickRate : 0;
+            presentationInterval = interval;
             presentationTime = timerGetFractionalTicks();
             presentationTick = time;
         }
