@@ -668,12 +668,12 @@ void console() {
 #endif
 }
 int command(osdcmdptr_t p) {
-    std::string const name = p->name;
-    if (name == "net_status") status();
-    else if (name == "net_disconnect") disconnect();
-    else if (name == "net_stoprecord") stopRecord();
-    else if (name == "net_record" && p->numparms == 1) record(p->parms[0]);
-    else if (name == "net_playback" && p->numparms == 1) play(p->parms[0]);
+    char const* const name = p->name;
+    if (!Bstrcasecmp(name, "net_status")) status();
+    else if (!Bstrcasecmp(name, "net_disconnect")) disconnect();
+    else if (!Bstrcasecmp(name, "net_stoprecord")) stopRecord();
+    else if (!Bstrcasecmp(name, "net_record") && p->numparms == 1) record(p->parms[0]);
+    else if (!Bstrcasecmp(name, "net_playback") && p->numparms == 1) play(p->parms[0]);
     else return OSDCMD_SHOWHELP;
     return OSDCMD_OK;
 }
