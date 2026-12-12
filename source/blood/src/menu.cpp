@@ -234,7 +234,7 @@ CGameMenuItemTitle itemMainTitle(gGameTitle, 1, 160, 20, 2038);
 CGameMenuItemChain itemMain1("NEW GAME", 1, 0, 45, 320, 1, &menuEpisode, -1, NULL, 0);
 //CGameMenuItemChain itemMain2("PLAY ONLINE", 1, 0, 65, 320, 1, &menuPlayOnline, -1, NULL, 0);
 CGameMenuItemChain itemMain2("MULTIPLAYER", 1, 0, 62, 320, 1, &menuNetwork, -1, NULL, 0);
-CGameMenuItemChain itemMainPlayDemo("PLAY DEMO", 1, 0, 79, 320, 1, BloodDemoPlayer::menu(), -1, nullptr, 0);
+CGameMenuItemChain itemMainPlayDemo("OPEN DEMO", 1, 0, 79, 320, 1, BloodDemoPlayer::menu(), -1, nullptr, 0);
 CGameMenuItemChain itemMain3("OPTIONS", 1, 0, 96, 320, 1, &menuOptions, -1, NULL, 0);
 CGameMenuItemChain itemMain4("LOAD GAME", 1, 0, 113, 320, 1, &menuLoadGame, -1, NULL, 0);
 CGameMenuItemChain itemMain5("HELP", 1, 0, 130, 320, 1, &menuOrder, -1, NULL, 0);
