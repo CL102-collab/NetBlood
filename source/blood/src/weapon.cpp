@@ -484,6 +484,9 @@ void WeaponDraw(PLAYER *pPlayer, int a2, int x, int y, int a5)
     int qav = pPlayer->weaponQav, timer = pPlayer->weaponTimer, state = pPlayer->weaponState;
     if (netPredictActive() && pPlayer == gMe && predictedWeapon.valid)
     {
+        // A finished lowering animation has no idle frames while the client waits for the next weapon.
+        if (predictedWeapon.weapon == kWeaponNone && predictedWeapon.timer <= 0)
+            return;
         qav = predictedWeapon.qav;
         timer = predictedWeapon.timer;
         state = predictedWeapon.state;
