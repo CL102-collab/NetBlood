@@ -57,7 +57,7 @@ and weapon behavior. Editions with custom map support offer **User Map** under
 Episode. **More Rules** includes monster behavior, difficulty, item and inventory
 respawns, keys, **Auto Aim**, **Allow Auto Aim Override**, and **Time Limit Minutes**
 (0, 5, 10, 15, 20, 30, or 60).
-Co-op offers **Number of Lives** (0–10, default 3). Competitive modes offer
+Co-op offers **Number of Lives** (0–99, default 3). Competitive modes offer
 **Score Limit** (0, 10, 25, 50, or 100). A limit of 0 is unlimited. Set a password
 if needed, then select **Start Game**. Use **End Game** to stop hosting and
 return to the title menu.

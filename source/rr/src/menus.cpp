@@ -1751,7 +1751,7 @@ static MenuString_t MEO_NETLISTEN_PORT = MAKE_MENUSTRING( MenuHostPort, &MF_Blue
 static MenuEntry_t ME_NETLISTEN_PORT = MAKE_MENUENTRY( "Port", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_PORT, String );
 static MenuRangeInt32_t MEO_NETLISTEN_DIFFICULTY = MAKE_MENURANGE( &MenuHostRules.difficulty, &MF_Bluefont, 0, 4, 0, 5, DisplayTypeInteger );
 static MenuEntry_t ME_NETLISTEN_DIFFICULTY = MAKE_MENUENTRY( "Difficulty", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_DIFFICULTY, RangeInt32 );
-static MenuRangeInt32_t MEO_NETLISTEN_LIVES = MAKE_MENURANGE( &MenuHostRules.lifeLimit, &MF_Bluefont, 0, 10, 0, 11, DisplayTypeInteger );
+static MenuRangeInt32_t MEO_NETLISTEN_LIVES = MAKE_MENURANGE( &MenuHostRules.lifeLimit, &MF_Bluefont, 0, 99, 0, 100, DisplayTypeInteger );
 static MenuRangeInt32_t MEO_NETLISTEN_SCORE = MAKE_MENURANGE( &MenuHostScoreLimitIndex, &MF_Bluefont,
     0, ARRAY_SIZE(MenuHostScoreLimits) - 1, 0, ARRAY_SIZE(MenuHostScoreLimits), DisplayTypeInteger, MenuHostScoreLimits );
 static MenuFont_t MF_NetListenLongLabel;
