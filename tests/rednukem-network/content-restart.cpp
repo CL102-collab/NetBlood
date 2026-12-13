@@ -24,6 +24,7 @@ void check(bool result, char const* expression, int line)
 #define CHECK(x) check(bool(x), #x, __LINE__)
 std::string const host = "201:f044:ca34:9cc9:2946:ad06:6f2d:5c4e";
 std::string const password = "a space \" quote \\ $(touch password-executed)";
+std::string const passwordlessProfileName = "Restart test without a password";
 std::string activatedRoot;
 std::string previousAddonRoot;
 rnetaddon::Profile activated;
@@ -82,7 +83,9 @@ int main(int argc, char** raw)
         CHECK(contains(arguments, "-g")); CHECK(contains(arguments, "data.pk3"));
         CHECK(contains(arguments, cwd() + "/addon $(touch path-executed)"));
         CHECK(contains(arguments, "-connect")); CHECK(contains(arguments, "[" + host + "]:23514"));
-        CHECK(contains(arguments, "-password")); CHECK(contains(arguments, password));
+        bool const passwordless = activated.name == passwordlessProfileName;
+        CHECK(contains(arguments, "-password") == !passwordless);
+        CHECK(contains(arguments, password) == !passwordless);
         CHECK(contains(arguments, "-nologo"));
         CHECK(contains(arguments, "-nosetup"));
         CHECK(contains(arguments, "-noautoload"));
@@ -102,7 +105,8 @@ int main(int argc, char** raw)
             rnetaddon::identity(profile()), profile(), cwd(), error));
         CHECK(error.find("still incompatible") != std::string::npos);
         CHECK(!rnetAddonRestartPending());
-        std::printf("Addon restarted process: %u checks passed\n", checks);
+        std::printf("Addon restarted process (%s): %u checks passed\n",
+            passwordless ? "without password" : "with password", checks);
         return 0;
     }
 
@@ -182,22 +186,29 @@ int main(int argc, char** raw)
     CHECK(WIFEXITED(failureStatus) && WEXITSTATUS(failureStatus) == 0);
 #endif
     std::vector<std::string> const localDiscordArguments = {"-discord-disabled"};
-    CHECK(rnetAddonRestartRequest(resources, host, 23514, password, identity, addon, directory, error,
-        &localDiscordArguments));
-    CHECK(rnetAddonRestartPending());
-    CHECK(!rnetAddonRestartReady()); // The UI gets a real display interval.
-    CHECK(!rnetAddonRestartRequest(resources, host, 23514, password, identity, addon, directory, error));
-    pid_t const child = fork();
-    CHECK(child >= 0);
-    if (!child)
+    for (bool const passwordless : {false, true})
     {
-        // The game also may change working directory while shutting down.
-        CHECK(chdir("/") == 0);
-        if (!rnetAddonRestartLaunch(error)) { std::fprintf(stderr, "%s\n", error.c_str()); return 1; }
-        return 1; // execv must replace this process.
+        pid_t const child = fork();
+        CHECK(child >= 0);
+        if (!child)
+        {
+            auto restartProfile = addon;
+            if (passwordless) restartProfile.name = passwordlessProfileName;
+            std::string const restartPassword = passwordless ? std::string() : password;
+            CHECK(rnetAddonRestartRequest(resources, host, 23514, restartPassword, identity, restartProfile,
+                directory, error, &localDiscordArguments));
+            CHECK(rnetAddonRestartPending());
+            CHECK(!rnetAddonRestartReady()); // The UI gets a real display interval.
+            CHECK(!rnetAddonRestartRequest(resources, host, 23514, restartPassword, identity, restartProfile,
+                directory, error));
+            // The game also may change working directory while shutting down.
+            CHECK(chdir("/") == 0);
+            if (!rnetAddonRestartLaunch(error)) { std::fprintf(stderr, "%s\n", error.c_str()); return 1; }
+            return 1; // execv must replace this process.
+        }
+        int status;
+        CHECK(waitpid(child, &status, 0) == child);
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
     }
-    int status;
-    CHECK(waitpid(child, &status, 0) == child);
-    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
     std::printf("Addon restart parent: %u checks passed\n", checks);
 }

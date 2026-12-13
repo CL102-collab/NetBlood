@@ -512,8 +512,11 @@ bool rnetAddonRestartRequest(std::vector<std::string> const& resourceArguments,
     arguments.push_back("-nologo");
     arguments.push_back("-connect");
     arguments.push_back(authority + ":" + std::to_string(endpoint.port));
-    arguments.push_back("-password");
-    arguments.push_back(password);
+    if (!password.empty())
+    {
+        arguments.push_back("-password");
+        arguments.push_back(password);
+    }
     if (arguments.size() > maxArguments) return fail(error, "Too many addon activation options.");
     for (auto const& argument : arguments)
         if (!cleanString(argument)) return fail(error, "An addon activation option exceeds the restart handoff limit.");
