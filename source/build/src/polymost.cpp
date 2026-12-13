@@ -7567,6 +7567,7 @@ static void polymost_drawalls(int32_t const bunch)
                 }
 
                 globalpicnum = (nextsectnum < 0) ? wal->picnum : wal->overpicnum;
+                if ((unsigned)globalpicnum >= MAXTILES) globalpicnum = 0;
 
                 globalshade = wal->shade;
                 globalpal = wal->pal;

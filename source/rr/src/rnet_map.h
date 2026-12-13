@@ -80,7 +80,9 @@ inline bool validateMap(const std::vector<uint8_t>& bytes, std::string& error)
         else if (nextWall >= 0 && (owner[nextWall] != nextSector
             || signedWord(wallStart + size_t(nextWall)*32+10) != int(i)))
             return fail("Map portal is not reciprocal");
-        if (word(p+16) >= 30720 || word(p+18) >= 30720) return fail("Map wall tile is invalid");
+        const unsigned overlay = word(p+18);
+        if (word(p+16) >= 30720 || (overlay != UINT16_MAX && overlay >= 30720))
+            return fail("Map wall tile is invalid");
         if(version==9)for(unsigned cf=0;cf<2;++cf)if(word(p+14)&(1024u<<cf))
         {
             int const link=signedWord(p+26+cf*4);

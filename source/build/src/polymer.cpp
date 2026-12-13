@@ -3361,8 +3361,8 @@ static void         polymer_updatewall(int16_t wallnum)
     tileUpdatePicnum(&wallpicnum, wallnum+16384);
 
     walloverpicnum = wal->overpicnum;
-    if (walloverpicnum>=0)
-        tileUpdatePicnum(&walloverpicnum, wallnum+16384);
+    if ((unsigned)walloverpicnum >= MAXTILES) walloverpicnum = 0;
+    tileUpdatePicnum(&walloverpicnum, wallnum+16384);
 
     if (nwallnum >= 0 && nwallnum < numwalls)
     {
