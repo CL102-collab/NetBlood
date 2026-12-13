@@ -69,7 +69,7 @@ h1 {
 
 .screenshots {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 15rem));
+  grid-template-columns: repeat(3, minmax(0, 15rem));
   gap: .75rem;
   margin: 1rem 0 2.5rem;
 }
