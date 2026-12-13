@@ -1,0 +1,50 @@
+---
+name: Mirror to GitLab
+
+'on':
+  schedule:
+    - cron: '17 */4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-to-gitlab
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Mirror branches and tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITLAB_PROJECT: ${{ vars.GITLAB_PROJECT }}
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$GITLAB_PROJECT" || -z "$GITLAB_TOKEN" ]]; then
+            echo '::error::Set the GITLAB_PROJECT Actions variable and the GITLAB_TOKEN Actions secret.'
+            exit 1
+          fi
+
+          export GIT_TERMINAL_PROMPT=0
+          export GIT_ASKPASS="$RUNNER_TEMP/git-askpass"
+          cat > "$GIT_ASKPASS" <<'EOF'
+          #!/usr/bin/env bash
+          printf '%s\n' "$MIRROR_TOKEN"
+          EOF
+          chmod 700 "$GIT_ASKPASS"
+
+          MIRROR_TOKEN="$GH_TOKEN" git clone --bare \
+            "https://x-access-token@github.com/${GITHUB_REPOSITORY}.git" \
+            mirror.git
+
+          MIRROR_TOKEN="$GITLAB_TOKEN" git -C mirror.git push --atomic \
+            "https://oauth2@gitlab.com/${GITLAB_PROJECT}.git" \
+            'refs/heads/*:refs/heads/*' \
+            'refs/tags/*:refs/tags/*'

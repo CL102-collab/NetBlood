@@ -12,6 +12,7 @@ workflows:
         - 'github/gh-actions-lock@5fa07d19c267d19e29f4341f10fdf7f516375038'
         - 'vmactions/freebsd-vm@c46abacb49f09938ca4e1702d15d836285d694cc'
         - 'vmactions/netbsd-vm@c8a0d7ddb84619a7a8cc4e652efa7950b3fd9f92'
+    '.github/workflows/mirror-to-gitlab.yml': []
     '.github/workflows/pages.yml':
         - 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262'
         - 'actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b'
