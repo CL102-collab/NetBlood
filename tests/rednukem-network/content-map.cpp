@@ -126,10 +126,13 @@ int main(int argc,char** argv)
     Bytes noOverlay = b;
     word(noOverlay,64+18,65535);
     assert(rnet::content::validateMap(noOverlay,error));
+    Bytes staleSpriteSector = b;
+    word(staleSpriteSector,194+24,1023);
+    assert(rnet::content::validateMap(staleSpriteSector,error));
     for(size_t n=0;n<b.size();++n)
     {Bytes truncated(b.begin(),b.begin()+n);assert(!rnet::content::validateMap(truncated,error));}
     for(auto field:std::vector<std::pair<size_t,unsigned>>{{0,6},{18,1},{20,1025},{24,0},{62,8193},
-        {64+8,4},{64+10,0},{64+12,0},{64+16,30720},{64+18,65534},{192,4097},{194+24,1},{194+26,1024}})
+        {64+8,4},{64+10,0},{64+12,0},{64+16,30720},{64+18,65534},{192,4097},{194+24,1024},{194+24,65535},{194+26,1024}})
     {Bytes changed=b;word(changed,field.first,field.second);assert(!rnet::content::validateMap(changed,error));}
     Bytes trailing=b;trailing.push_back(0);assert(!rnet::content::validateMap(trailing,error));
     trailing.push_back(0);

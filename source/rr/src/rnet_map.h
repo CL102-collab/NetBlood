@@ -102,7 +102,9 @@ inline bool validateMap(const std::vector<uint8_t>& bytes, std::string& error)
     for (unsigned i=0; i<sprites; ++i)
     {
         size_t const p = spriteStart + size_t(i)*44;
-        if (word(p+14) >= 30720 || signedWord(p+24) < 0 || word(p+24) >= sectors
+        // The loader relocates or removes sprites with stale sector numbers
+        // before inserting them into the sprite lists.
+        if (word(p+14) >= 30720 || word(p+24) >= maxSectors
             || signedWord(p+26) < 0 || word(p+26) >= 1024)
             return fail("Map sprite tile, sector, or status is invalid");
     }
