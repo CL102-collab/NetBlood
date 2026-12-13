@@ -72,13 +72,17 @@ Start a headless server with hot-join and server-owned gameplay rules:
 
 ```sh
 ./nblood -dedicated -port 23513 -gametype bloodbath -maxplayers 8 \
-  -timelimit 15 -scorelimit 30 -autoaim off -autoaimoverride on \
+  -timelimit 15 -scorelimit 30 -autoaim off \
   -weaponsstay permanent -itemsstay markers -monsters none -maplist rotation.txt
 ```
 
 Put one map name per line in `rotation.txt` on the game's search path; the list
 repeats. For cooperative episode play, use `-gametype coop -episode 1
 -difficulty 2 -losekeys off` instead of the score limit and map list.
+
+Dedicated servers default to `-autoaim unset`, which lets players choose their
+own Auto Aim mode. Use `-autoaim off|on|hitscan` to set the same mode for every
+player.
 
 `-weaponsstay` accepts `norespawn`, `permanent` (default), `respawn`, or
 `markers`; `-itemsstay` accepts `norespawn` (default), `respawn`, or `markers`.

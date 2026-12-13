@@ -881,6 +881,10 @@ int32_t CONFIG_ReadSetup(void)
     SCRIPT_GetNumber(ud.config.scripthandle, "Misc", "Executions",&ud.executions);
     SCRIPT_GetNumber(ud.config.scripthandle, "Network", "Lagometer", &gNetLagometer);
     gNetLagometer = !!gNetLagometer;
+    // An addon restart skips executable settings scripts.
+    int32_t savedAutoAim = 0;
+    if (!SCRIPT_GetNumber(ud.config.scripthandle, "Controls", "AutoAim", &savedAutoAim) && unsigned(savedAutoAim) <= 3)
+        ud.config.AutoAim = savedAutoAim;
 
 #ifdef _WIN32
     SCRIPT_GetNumber(ud.config.scripthandle, "Updates", "CheckForUpdates", &ud.config.CheckForUpdates);
@@ -959,6 +963,7 @@ void CONFIG_WriteSetup(uint32_t flags)
 
     SCRIPT_PutNumber(ud.config.scripthandle, "Misc", "Executions",ud.executions,FALSE,FALSE);
     SCRIPT_PutNumber(ud.config.scripthandle, "Network", "Lagometer", gNetLagometer, FALSE, FALSE);
+    SCRIPT_PutNumber(ud.config.scripthandle, "Controls", "AutoAim", clamp(ud.config.AutoAim, 0, 3), FALSE, FALSE);
 
     SCRIPT_PutNumber(ud.config.scripthandle, "Setup","ConfigVersion",BYTEVERSION_EDUKE32,FALSE,FALSE);
     SCRIPT_PutNumber(ud.config.scripthandle, "Setup", "ForceSetup", ud.setup.forcesetup, FALSE, FALSE);

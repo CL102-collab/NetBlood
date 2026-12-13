@@ -573,8 +573,7 @@ static MenuOptionSet_t MEOS_GAMESETUP_AIM_AUTO_DN64 = MAKE_MENUOPTIONSET( MEOSN_
 static MenuOption_t MEO_GAMESETUP_AIM_AUTO_DN64 = MAKE_MENUOPTION( &MF_Redfont, &MEOS_GAMESETUP_AIM_AUTO_DN64, &ud.config.AutoAim );
 static MenuEntry_t ME_GAMESETUP_AIM_AUTO_DN64 = MAKE_MENUENTRY( "Auto aim:", &MF_Redfont, &MEF_BigOptionsRt, &MEO_GAMESETUP_AIM_AUTO_DN64, Option );
 
-static char const *MEOSN_GAMESETUP_AIM_AUTO_NETWORK[] = { "Never", "Always", "Hitscan only", "Extra wide", "Use Server Setting" };
-static constexpr int32_t kAutoAimUseServerSetting = ARRAY_SSIZE(MEOSN_GAMESETUP_AIM_AUTO_NETWORK) - 1;
+static char const *MEOSN_GAMESETUP_AIM_AUTO_NETWORK[] = { "Never", "Always", "Hitscan only", "Extra wide" };
 static MenuOptionSet_t MEOS_GAMESETUP_AIM_AUTO_NETWORK = MAKE_MENUOPTIONSET( MEOSN_GAMESETUP_AIM_AUTO_NETWORK, nullptr, 0x2 );
 static MenuOption_t MEO_GAMESETUP_AIM_AUTO_NETWORK = MAKE_MENUOPTION( &MF_Bluefont, &MEOS_GAMESETUP_AIM_AUTO_NETWORK, nullptr );
 
@@ -1755,8 +1754,6 @@ static MenuRangeInt32_t MEO_NETLISTEN_LIVES = MAKE_MENURANGE( &MenuHostRules.lif
 static MenuRangeInt32_t MEO_NETLISTEN_SCORE = MAKE_MENURANGE( &MenuHostScoreLimitIndex, &MF_Bluefont,
     0, ARRAY_SIZE(MenuHostScoreLimits) - 1, 0, ARRAY_SIZE(MenuHostScoreLimits), DisplayTypeInteger, MenuHostScoreLimits );
 static MenuFont_t MF_NetListenLongLabel;
-static MenuOption_t MEO_NETLISTEN_AUTOAIM_OVERRIDE = MAKE_MENUOPTION( &MF_Bluefont, &MEOS_OffOn, &MenuHostRules.allowAutoAimOverride );
-static MenuEntry_t ME_NETLISTEN_AUTOAIM_OVERRIDE = MAKE_MENUENTRY( "Allow Auto Aim Override", &MF_NetListenLongLabel, &MEF_BigOptionsRt, &MEO_NETLISTEN_AUTOAIM_OVERRIDE, Option );
 static MenuEntry_t ME_NETLISTEN_LIMIT = MAKE_MENUENTRY( "Number of Lives", &MF_NetListenLongLabel, &MEF_BigOptionsRt, &MEO_NETLISTEN_LIVES, RangeInt32 );
 static MenuRangeInt32_t MEO_NETLISTEN_TIME = MAKE_MENURANGE( &MenuHostTimeLimitIndex, &MF_Bluefont,
     0, ARRAY_SIZE(MenuHostTimeLimits) - 1, 0, ARRAY_SIZE(MenuHostTimeLimits), DisplayTypeInteger, MenuHostTimeLimits );
@@ -1788,7 +1785,6 @@ static MenuEntry_t *MEL_NETLISTENRULES[] = {
     &ME_NETLISTEN_INVENTORY,
     &ME_NETLISTEN_KEYS,
     &ME_NETLISTEN_AUTOAIM,
-    &ME_NETLISTEN_AUTOAIM_OVERRIDE,
     &ME_NETLISTEN_LIMIT,
     &ME_NETLISTEN_TIME,
 };
@@ -4886,10 +4882,7 @@ static int32_t Menu_EntryOptionModify(MenuEntry_t *entry, int32_t newOption)
     DukePlayer_t *ps = g_player[myconnectindex].ps;
 
     if (entry->entry == &MEO_GAMESETUP_AIM_AUTO_NETWORK)
-    {
-        int const mode = newOption == kAutoAimUseServerSetting ? -1 : newOption;
-        return rnet::rules::setLocalAutoAimOverride(mode) ? 0 : -1;
-    }
+        return rnet::rules::setLocalAutoAimPreference(newOption) ? 0 : -1;
 
     if (entry == &ME_GAMESETUP_DEMOREC)
     {
@@ -5240,12 +5233,7 @@ This is polled when the menu code is populating the screen but for some reason d
 static int32_t Menu_EntryOptionSource(MenuEntry_t *entry, int32_t currentValue)
 {
     if (entry->entry == &MEO_GAMESETUP_AIM_AUTO_NETWORK)
-    {
-        if (!rnet::rules::canOverrideAutoAim())
-            return rnet::rules::localAutoAim();
-        int const mode = rnet::rules::localAutoAimOverride();
-        return mode < 0 ? kAutoAimUseServerSetting : mode;
-    }
+        return rnet::rules::localAutoAim();
     if (entry == &ME_GAMESETUP_WEAPSWITCH_PICKUP)
         return (ud.weaponswitch & 1) ? ((ud.weaponswitch & 4) ? 2 : 1) : 0;
     else if (entry == &ME_SOUND_DUKETALK)
@@ -9227,7 +9215,7 @@ void M_DisplayMenus(void)
         m_mousedownpos = m_mousepos;
 
     bool const networkAutoAim = rnet::active();
-    bool const autoAimLocked = networkAutoAim && !rnet::rules::canOverrideAutoAim();
+    bool const autoAimLocked = networkAutoAim && !rnet::rules::canSetLocalAutoAimPreference();
     ME_GAMESETUP_AIM_AUTO.entry = networkAutoAim ? &MEO_GAMESETUP_AIM_AUTO_NETWORK : &MEO_GAMESETUP_AIM_AUTO;
     ME_GAMESETUP_AIM_AUTO_DN64.entry = networkAutoAim ? &MEO_GAMESETUP_AIM_AUTO_NETWORK : &MEO_GAMESETUP_AIM_AUTO_DN64;
     MenuEntry_DisableOnCondition(&ME_GAMESETUP_AIM_AUTO, autoAimLocked);

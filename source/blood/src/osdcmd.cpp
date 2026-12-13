@@ -1170,34 +1170,25 @@ static int osdcmd_cvar_set_multi(osdcmdptr_t parm)
     if (!sessionAutoAim || Bstrcasecmp(parm->name, "cl_autoaim"))
         return osdcmd_cvar_set_game(parm);
 
-    bool const canOverride = netCanOverrideAutoAim();
-    if (!parm->numparms)
+    if (netCanSetLocalAutoAim())
     {
-        const char* status = "controlled by server";
-        if (canOverride)
-            status = netLocalAutoAimOverride() < 0 ? "using server setting" : "client override selected";
-        OSD_Printf("cl_autoaim %d (%s)\n", netLocalAutoAim(), status);
-        return OSDCMD_OK;
-    }
-
-    if (canOverride)
-    {
-        const char* const value = parm->parms[0];
-        bool const useServerSetting = !Bstrcasecmp(value, "default");
-        bool const validMode = value[0] >= '0' && value[0] <= '3' && !value[1];
-        if (parm->numparms != 1 || (!useServerSetting && !validMode))
+        if (!parm->numparms)
+            OSD_Printf("cl_autoaim %d (player preference)\n", netLocalAutoAim());
+        else
         {
-            OSD_Printf("cl_autoaim: expected 0, 1, 2, 3 or default.\n");
-            return OSDCMD_OK;
-        }
-        if (netSetLocalAutoAimOverride(useServerSetting ? -1 : value[0] - '0'))
-        {
-            OSD_Printf("cl_autoaim: requested %s\n", useServerSetting ? "server setting" : value);
-            return OSDCMD_OK;
+            const char* const value = parm->parms[0];
+            if (parm->numparms != 1 || value[0] < '0' || value[0] > '3' || value[1])
+                OSD_Printf("cl_autoaim: expected 0, 1, 2 or 3.\n");
+            else if (!netSetLocalAutoAim(value[0] - '0'))
+                OSD_Printf("cl_autoaim: could not send player preference.\n");
         }
     }
-
-    OSD_Printf("cl_autoaim: controlled by server; disconnect before changing it.\n");
+    else if (gDedicated && netServerSettings().autoAim == kNetAutoAimUnset)
+        OSD_Printf("cl_autoaim: each player selects their own mode.\n");
+    else if (parm->numparms)
+        OSD_Printf("cl_autoaim: controlled by server; disconnect before changing it.\n");
+    else
+        OSD_Printf("cl_autoaim %d (controlled by server)\n", netLocalAutoAim());
     return OSDCMD_OK;
 }
 
@@ -1211,7 +1202,7 @@ int32_t registerosdcommands(void)
         { "crosshair", "enable/disable crosshair", (void *)&gAimReticle, CVAR_BOOL, 0, 1 },
         { "crosshairscale", "crosshair size (50 = original size)", (void *)&gCrosshairScale, CVAR_INT, 10, 100 },
 
-        { "cl_autoaim", "weapon autoaim mode (0-3); use default for the server setting when overrides are allowed", (void *)&gAutoAim, CVAR_INT|CVAR_MULTI, 0, 3 },
+        { "cl_autoaim", "weapon autoaim mode (0-3)", (void *)&gAutoAim, CVAR_INT|CVAR_MULTI, 0, 3 },
 //        { "cl_automsg", "enable/disable automatically sending messages to all players", (void *)&ud.automsg, CVAR_BOOL, 0, 1 },
         { "cl_autorun", "enable/disable autorun", (void *)&gAutoRun, CVAR_BOOL, 0, 1 },
 //

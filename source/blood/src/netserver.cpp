@@ -330,10 +330,9 @@ void netServerParseOption(const char* name, const char* value)
     else if (!std::strcmp(name, "scorelimit")) settings.scoreLimit = number(name, value, 0, INT_MAX);
     else if (!std::strcmp(name, "autoaim"))
     {
-        static const char* const names[] = { "off", "on", "hitscan" };
-        settings.autoAim = mode(name, value, names, 3, "on, off or hitscan");
+        static const char* const names[] = { "unset", "off", "on", "hitscan" };
+        settings.autoAim = kNetAutoAimUnset + mode(name, value, names, 4, "unset, off, on or hitscan");
     }
-    else if (!std::strcmp(name, "autoaimoverride")) settings.allowAutoAimOverride = toggle(name, value);
     else if (!std::strcmp(name, "weaponsstay"))
     {
         static const char* const names[] = { "norespawn", "permanent", "respawn", "markers" };
@@ -443,10 +442,13 @@ void netServerApplySettings()
     gGameOptions.nMonsterSettings = settings.monsterSettings;
     gGameOptions.bFriendlyFire = settings.friendlyFire;
     gGameOptions.bPlayerKeys = settings.loseKeys ? LOSTONDEATH : KEPTONRESPAWN;
-    gAutoAim = settings.autoAim;
+    const bool forceAutoAim = settings.autoAim != kNetAutoAimUnset;
+    if (forceAutoAim)
+        gAutoAim = settings.autoAim;
     for (int p = 0; p < kMaxPlayers; ++p)
     {
-        gProfile[p].nAutoAim = settings.autoAim;
+        if (forceAutoAim)
+            gProfile[p].nAutoAim = settings.autoAim;
         gProfile[p].skill = settings.gameType == kGameTypeCoop ? settings.difficulty : 2;
     }
 }

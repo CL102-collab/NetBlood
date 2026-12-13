@@ -26,7 +26,7 @@ import zipfile
 from cinematics import focus_window, free_port
 from password import tap, type_text
 from relay import Relay
-from run import Failure, build_driver, require
+from run import Failure, build_driver, records, require
 from scoreboard import Game as BaseGame
 
 
@@ -46,6 +46,9 @@ class RestartLog:
 
     def text(self):
         return self.console()
+
+    def engine_log(self):
+        return super().text()
 
     def wait(self, predicate, description, timeout=60):
         deadline = time.monotonic() + timeout
@@ -178,7 +181,7 @@ def main():
                   fixtures={name: dict(size=len(data), md5=hashlib.md5(data).hexdigest())
                             for name, data in files.items()}, phases={}, failures=[])
     games, relays, peers = [], [], []
-    environment = os.environ.copy()
+    environment = dict(os.environ, NBLOOD_LOG_DEBUG="1")
     for name in ("HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
         directory = root / name.lower()
         directory.mkdir()
@@ -207,7 +210,7 @@ def main():
         return game
 
     def joined(game, restart=True, after=0, expected_starts=None):
-        game.wait(lambda text: "NET client map loaded " in text[after:] and "NET client slot=" in text[after:],
+        game.wait(lambda text: "NET client map loaded " in text[after:] and "NET client slot=" in game.engine_log(),
                   "authoritative gameplay after addon activation", args.timeout)
         text = game.text()
         require("NET content verified" in text, f"{game.name}: joined without asset validation")
@@ -222,8 +225,11 @@ def main():
         # A surviving original PID establishes actual exec/reconnect, not an
         # unrelated process left behind by a launcher that happened to exit 0.
         require(game.process.poll() is None, f"{game.name}: original process did not survive restart")
+        status_offset = len(game.text())
         game.command_text("net_status")
-        require("NET status role=client" in game.text(), f"{game.name}: autoexec console binding was not preserved")
+        state = game.text()[status_offset:]
+        require("NET status role=client" in state, f"{game.name}: autoexec console binding was not preserved")
+        return state
 
     def phase(name, data):
         result["phases"][name] = data
@@ -282,11 +288,25 @@ def main():
         corrupt = bytearray(corrupt_files[corrupt_name])
         corrupt[len(corrupt) // 2] ^= 0x80
         corrupt_files[corrupt_name] = bytes(corrupt)
+        saved_aim = 3
+        corrupt_files["network_cvars.cfg"] = f"cl_autoaim {saved_aim}\n".encode()
         repaired = client("corrupted-cache", port, corrupt_files)
-        joined(repaired)
+        client_state = joined(repaired)
         require(download_started(repaired), "corrupted cached addon was accepted without repair")
         package = verify_package(repaired, files)
-        phase("corrupted-cache-repaired", dict(cache=str(package)))
+        slot = records(repaired.engine_log(), "NET client slot=")[-1]["slot"]
+        host_offset = len(host.text())
+        host.command_text("net_status")
+        modes = {}
+        for game, state in ((host, host.text()[host_offset:]), (repaired, client_state)):
+            rules = records(state, "NET rules ")
+            require(rules and rules[-1].get("autoaim") == "unset",
+                    f"{game.name}: expected player-selected Auto Aim after addon restart")
+            players = [row for row in records(state, "NET player ") if row.get("slot") == slot]
+            require(len(players) == 1 and players[0].get("autoaim") == str(saved_aim),
+                    f"{game.name}: addon restart lost the saved Auto Aim preference: {players}")
+            modes[game.name] = int(players[0]["autoaim"])
+        phase("corrupted-cache-repaired", dict(cache=str(package), autoaim=modes))
         repaired.stop()
 
         wrong = dict(installed_files)

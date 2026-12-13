@@ -1398,7 +1398,6 @@ SWITCH switches[] = {
     { "password", 63, 1 },
     { "itemsstay", 64, 1 },
     { "monsters", 65, 1 },
-    { "autoaimoverride", 66, 1 },
     { NULL, 0, 0 }
 };
 
@@ -1442,8 +1441,7 @@ void PrintHelp(void)
         "-maxplayers [n]\tPlayer limit; Range:1..16; Default:8\n"
         "-timelimit [min]\tMinutes per map; 0 means unlimited (default)\n"
         "-scorelimit [n]\tFrag/team score limit; 0 means unlimited (default)\n"
-        "-autoaim on|off|hitscan\tSet the server's autoaim mode; Default:off\n"
-        "-autoaimoverride on|off\tAllow clients to change their own autoaim; Default:off\n"
+        "-autoaim unset|off|on|hitscan\tSet the server's autoaim mode; Default:unset (player choice)\n"
         "-weaponsstay [mode]\tnorespawn|permanent|respawn|markers; Default:permanent\n"
         "-itemsstay [mode]\tnorespawn|respawn|markers; Default:norespawn\n"
         "-monsters [mode]\tnone|spawn|respawn; Default:spawn in coop, none otherwise\n"
@@ -1814,9 +1812,9 @@ void ParseOptions(void)
             if (OptArgc < 1) ThrowError("Missing argument for -password");
             netParsePasswordOption(OptArgv[0]);
             break;
-        case 64: case 65: case 66:
+        case 64: case 65:
         {
-            static const char* names[] = { "itemsstay", "monsters", "autoaimoverride" };
+            static const char* names[] = { "itemsstay", "monsters" };
             const char* name = names[option - 64];
             if (OptArgc < 1) ThrowError("Missing argument for -%s", name);
             netServerParseOption(name, OptArgv[0]);

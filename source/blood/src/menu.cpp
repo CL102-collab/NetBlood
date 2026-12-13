@@ -357,9 +357,8 @@ CGameMenuItemZCycle itemNetStart9("PLAYER KEYS:", 3, 66, 130, 180, 0, 0, zPlayer
 CGameMenuItemZBool itemNetStart10("V1.0x WEAPONS BALANCE:", 3, 66, 140, 180, false, 0, NULL, NULL);
 static const char* zNetAutoAimStrings[] = { "OFF", "ON", "HITSCAN ONLY" };
 static CGameMenuItemZCycle itemNetStartAutoAim("AUTO AIM:", 3, 66, 150, 180, 0, nullptr, zNetAutoAimStrings, ARRAY_SSIZE(zNetAutoAimStrings), 0);
-static CGameMenuItemZBool itemNetStartAllowAutoAimOverride("ALLOW AUTO AIM OVERRIDE:", 3, 66, 160, 180, false, nullptr, nullptr, nullptr);
-CGameMenuItemChain itemNetStart11("USER MAP", 3, 66, 170, 180, 0, &menuMultiUserMaps, 0, NULL, 0);
-CGameMenuItemChain itemNetStart12("START GAME", 1, 66, 180, 280, 0, 0, -1, StartNetGame, 0);
+CGameMenuItemChain itemNetStart11("USER MAP", 3, 66, 160, 180, 0, &menuMultiUserMaps, 0, NULL, 0);
+CGameMenuItemChain itemNetStart12("START GAME", 1, 66, 175, 280, 0, 0, -1, StartNetGame, 0);
 
 CGameMenuItemText itemLoadingText("LOADING...", 1, 160, 100, 1);
 
@@ -450,10 +449,8 @@ const char *pzAutoAimStrings[] = {
     "NEVER",
     "ALWAYS",
     "HITSCAN ONLY",
-    "PITCHFORK ONLY",
-    "USE SERVER SETTING"
+    "PITCHFORK ONLY"
 };
-static constexpr int kAutoAimServerSettingIndex = ARRAY_SSIZE(pzAutoAimStrings) - 1;
 
 const char *pzWeaponSwitchStrings[] = {
     "NEVER",
@@ -1205,7 +1202,6 @@ void SetupNetStartMenu(void)
     menuNetStart.Add(&itemNetStart9, false);
     menuNetStart.Add(&itemNetStart10, false);
     menuNetStart.Add(&itemNetStartAutoAim, false);
-    menuNetStart.Add(&itemNetStartAllowAutoAimOverride, false);
     menuNetStart.Add(&itemNetStart11, false);
     menuNetStart.Add(&itemNetStart12, false);
     menuMultiUserMaps.Add(&itemNetStartUserMapTitle, true);
@@ -1832,15 +1828,12 @@ void UpdateNetworkMenus(void)
     itemNetworkHost.bEnable = itemNetworkHostHost.bEnable = !client;
     CGameMenuItem *const serverSettings[] = { &itemNetStart1, &itemNetStart2, &itemNetStart3, &itemNetStart4,
         &itemNetStart5, &itemNetStart6, &itemNetStart7, &itemNetStart8, &itemNetStart9, &itemNetStart10,
-        &itemNetStartAutoAim, &itemNetStartAllowAutoAimOverride, &itemNetStart11, &itemNetStart12 };
+        &itemNetStartAutoAim, &itemNetStart11, &itemNetStart12 };
     for (auto *item : serverSettings)
         item->bEnable = !client;
     UpdateNetStartLives(&itemNetStart1);
-    bool const canOverrideAutoAim = netCanOverrideAutoAim();
-    itemOptionsGameCycleAutoAim.bEnable = canOverrideAutoAim || !netIsLive();
-    itemOptionsGameCycleAutoAim.m_nItems = canOverrideAutoAim ? ARRAY_SSIZE(pzAutoAimStrings) : kAutoAimServerSettingIndex;
-    int const autoAim = canOverrideAutoAim ? netLocalAutoAimOverride() : netLocalAutoAim();
-    itemOptionsGameCycleAutoAim.m_nFocus = autoAim < 0 ? kAutoAimServerSettingIndex : autoAim;
+    itemOptionsGameCycleAutoAim.bEnable = !netIsLive() || netCanSetLocalAutoAim();
+    itemOptionsGameCycleAutoAim.m_nFocus = netLocalAutoAim();
     itemOptionsGameBoolWeaponsV10X.bEnable = itemOptionsGameBoolVanillaMode.bEnable = !netIsLive();
     itemOptionsGameBoolWeaponsV10X.at20 = client ? gGameOptions.weaponsV10x : gWeaponsV10x;
     itemOptionsGameBoolVanillaMode.at20 = netIsLive() ? false : gVanilla;
@@ -2026,11 +2019,10 @@ void SetAutoAim(CGameMenuItemZCycle *pItem)
 {
     if (netIsLive())
     {
-        int const mode = pItem->m_nFocus == kAutoAimServerSettingIndex ? -1 : pItem->m_nFocus;
-        if (netSetLocalAutoAimOverride(mode))
+        if (netSetLocalAutoAim(pItem->m_nFocus))
             return;
         pItem->m_nFocus = netLocalAutoAim();
-        viewSetMessage("Auto aim is controlled by the server");
+        viewSetMessage(netCanSetLocalAutoAim() ? "Could not change Auto Aim" : "Auto aim is controlled by the server");
         return;
     }
     gAutoAim = pItem->m_nFocus;
@@ -3002,7 +2994,6 @@ void NetworkHostGame(CGameMenuItemChain *pItem)
     if (netIsServer())
     {
         itemNetStartAutoAim.SetTextIndex(0);
-        itemNetStartAllowAutoAimOverride.at20 = false;
         gGameMenuMgr.Push(&menuNetStart, 1);
     }
 }
@@ -3289,7 +3280,7 @@ void StartNetGame(CGameMenuItemChain *pItem)
 
     gGameOptions.nGameType = gPacketStartGame.gameType;
     gGameOptions.uGameFlags = kGameFlagNone;
-    netBroadcastNewGame(itemNetStartLives.nValue, itemNetStartAutoAim.m_nFocus, itemNetStartAllowAutoAimOverride.at20);
+    netBroadcastNewGame(itemNetStartLives.nValue, itemNetStartAutoAim.m_nFocus);
     gStartNewGame = 1;
     gGameMenuMgr.Deactivate();
 }

@@ -6,15 +6,15 @@
 #include <vector>
 
 // Dedicated rules live outside GAMEOPTIONS to preserve the legacy demo layout.
+constexpr int kNetAutoAimUnset = -1;
 struct NetServerSettings
 {
     int gameType = 1;
     int maxPlayers = 8;
-    int autoAim = 0;
+    int autoAim = kNetAutoAimUnset;
     int weaponSettings = 1; // No respawn, permanent, respawn, respawn with markers.
     int itemSettings = 0; // No respawn, respawn, respawn with markers.
     int monsterSettings = -1; // None, spawn, respawn; -1 selects the game-type default.
-    bool allowAutoAimOverride = false;
     bool friendlyFire = false;
     bool holsterWeapon = false; // Bloodbath only.
     bool chaseView = false; // Bloodbath only.

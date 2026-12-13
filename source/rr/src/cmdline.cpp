@@ -53,8 +53,7 @@ void G_ShowParameterHelp(void)
         "-port [1-65535]\tMultiplayer UDP port (default 23513)\n"
         "-password [text]\tRequire or supply the server password\n"
         "-gametype [mode]\tServer mode: coop, deathmatch, or teams\n"
-        "-autoaim off|on|hitscan\tSet the server's auto aim mode (default off)\n"
-        "-autoaimoverride on|off\tAllow clients to change their own auto aim (default off)\n"
+        "-autoaim unset|off|on|hitscan\tSet the server's auto aim mode (dedicated default: unset)\n"
         "-maprotation [list]\tComma-separated server map rotation\n"
         "-stunserver [value]\tPublic endpoint discovery: auto, off, or host:port\n"
         "-register-uri\tRegister rednukem:// links for this OS user\n"
@@ -581,8 +580,12 @@ void G_CheckCommandLine(int32_t argc, char const * const * argv)
                 switch (Btolower(*c))
                 {
                 case 'a':
-                    ud.playerai = 1;
-                    initprintf("Other player AI.\n");
+                    if (c[1] == '\0')
+                    {
+                        ud.playerai = 1;
+                        initprintf("Other player AI.\n");
+                    }
+                    else ignored_short_opt = 1;
                     break;
                 case 'c':
                     c++;

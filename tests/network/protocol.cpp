@@ -65,7 +65,7 @@ void framing()
         CHECK(netwire::decode(bad.data(), bad.size(), decoded, body, version));
     }
     header.type = 0; CHECK(netwire::encode(header, payload).empty());
-    static_assert(netwire::Profile == 10 && netwire::Event == 11 && netwire::RequestMap == 12 && netwire::MapData == 13,
+    static_assert(netwire::AutoAimPreference == 10 && netwire::Event == 11 && netwire::RequestMap == 12 && netwire::MapData == 13,
                   "Existing packet and demo message IDs must not change");
     static_assert(netwire::VoteRequest == 16 && netwire::VoteStatus == 17 && netwire::VoteOptions == 18,
                   "Map-vote messages append to existing message IDs");
@@ -115,11 +115,10 @@ void serverRules()
     rules.rotationIndex = 255; rules.rotationCount = 256;
     rules.mapVoteEnabled = 1;
     rules.coopLives = 255;
-    rules.allowAutoAimOverride = 1;
     netwire::Writer writer; netwire::writeServerRules(writer, rules);
     const std::vector<uint8_t> expected = {
         0x60,0x27,0,0, 0xff,0xff,0xff,0x7f, 16,0,0,0, 3,0,0,0,
-        0xff,0,0,0, 0,1,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0, 0xff,0,0,0, 1,0,0,0};
+        0xff,0,0,0, 0,1,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0, 0xff,0,0,0, 0,0,0,0};
     CHECK(writer.data == expected && writer.data.size() == netwire::ServerRulesBytes);
     netwire::Reader reader(writer.data.data(), writer.data.size());
     netwire::ServerRules decoded;
@@ -127,10 +126,16 @@ void serverRules()
     netwire::Writer rewritten; netwire::writeServerRules(rewritten, decoded);
     CHECK(rewritten.data == expected);
     netwire::Reader legacy(expected.data(), netwire::LegacyServerRulesBytes);
-    CHECK(netwire::readServerRules(legacy, decoded, true) && legacy.end() && decoded.allowAutoAimOverride == 0);
-    auto legacyExpected = expected; field(legacyExpected, netwire::LegacyServerRulesBytes, 0);
+    CHECK(netwire::readServerRules(legacy, decoded, true) && legacy.end());
     rewritten.data.clear(); netwire::writeServerRules(rewritten, decoded);
-    CHECK(rewritten.data == legacyExpected);
+    CHECK(rewritten.data == expected);
+    auto oldRules = expected; field(oldRules, netwire::LegacyServerRulesBytes, 1);
+    netwire::Reader previous(oldRules.data(), oldRules.size());
+    CHECK(netwire::readServerRules(previous, decoded) && previous.end() && decoded.usePlayerAutoAim);
+    rewritten.data.clear(); netwire::writeServerRules(rewritten, decoded);
+    CHECK(rewritten.data == oldRules);
+    netwire::Reader oldLegacy(expected.data(), netwire::LegacyServerRulesBytes);
+    CHECK(netwire::readServerRules(oldLegacy, decoded, true) && oldLegacy.end() && !decoded.usePlayerAutoAim);
     // Rejected packets must leave the previously authoritative rules intact.
     for (size_t length = 0; length < expected.size(); ++length) {
         netwire::Reader truncated(expected.data(), length);
@@ -161,43 +166,39 @@ void serverRules()
             rules = netwire::ServerRules(); rules.maxPlayers = cap; rules.autoAim = aim; rules.mapVoteEnabled = enabled;
             rules.allowHolsterWeapon = holster; rules.allowChaseView = chase;
             rules.coopLives = lives;
-            rules.allowAutoAimOverride = enabled == 0;
+            rules.usePlayerAutoAim = enabled == 0;
             writer.data.clear(); netwire::writeServerRules(writer, rules);
             netwire::Reader minimal(writer.data.data(), writer.data.size());
             CHECK(netwire::readServerRules(minimal, decoded) && minimal.end());
             CHECK(decoded.maxPlayers == cap && decoded.autoAim == aim && decoded.mapVoteEnabled == enabled &&
                   decoded.allowHolsterWeapon == holster && decoded.allowChaseView == chase &&
-                  decoded.coopLives == lives && decoded.allowAutoAimOverride == (enabled == 0) &&
+                  decoded.coopLives == lives && decoded.usePlayerAutoAim == (enabled == 0) &&
                   !decoded.timeLimitMinutes && !decoded.scoreLimit);
         }
     std::puts("PASS: authoritative server rules, exact wire bytes, bounds, truncation and unchanged rejected output");
 }
-void autoAimOverride()
+void autoAimPreferences()
 {
-    for (int mode : {-1, 0, 1, 2, 3}) {
+    for (uint8_t mode : {0, 1, 2, 3, 255}) {
         netwire::Writer writer;
-        netwire::writeAutoAimOverride(writer, 0x78563412, mode);
-        std::vector<uint8_t> const expected = {0x12, 0x34, 0x56, 0x78, uint8_t(mode == -1 ? 255 : mode)};
+        netwire::writeAutoAimPreference(writer, 0x78563412, mode);
+        std::vector<uint8_t> const expected = {0x12, 0x34, 0x56, 0x78, mode};
         CHECK(writer.data == expected);
         netwire::Reader reader(writer.data.data(), writer.data.size());
         uint32_t generation = 0;
-        int decodedMode = -2;
-        CHECK(netwire::readAutoAimOverride(reader, generation, decodedMode));
-        CHECK(generation == 0x78563412 && decodedMode == mode);
+        uint8_t decoded = 4;
+        CHECK(netwire::readAutoAimPreference(reader, generation, decoded));
+        CHECK(generation == 0x78563412 && decoded == mode);
     }
 
-    auto rejects = [](const std::vector<uint8_t>& bytes) {
-        uint32_t generation = 42;
-        int mode = 3;
+    for (auto const& bytes : std::vector<std::vector<uint8_t>>{
+             {1, 0, 0, 0}, {1, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0}, {1, 0, 0, 0, 4}}) {
         netwire::Reader reader(bytes.data(), bytes.size());
-        CHECK(!netwire::readAutoAimOverride(reader, generation, mode));
+        uint32_t generation = 42;
+        uint8_t mode = 3;
+        CHECK(!netwire::readAutoAimPreference(reader, generation, mode));
         CHECK(generation == 42 && mode == 3);
-    };
-    rejects({1, 0, 0, 0});
-    rejects({1, 0, 0, 0, 0, 0});
-    rejects({0, 0, 0, 0, 0});
-    rejects({1, 0, 0, 0, 4});
-    rejects({1, 0, 0, 0, 254});
+    }
 }
 template<class Payload>
 void voteRoundtrip(const Payload& source,
@@ -637,6 +638,6 @@ void malformedCorpus()
 }
 int main()
 {
-    framing(); serverRules(); autoAimOverride(); mapVotes(); commands(); commandTimes(); mapTransfer(); snapshots(); malformedCorpus();
+    framing(); serverRules(); autoAimPreferences(); mapVotes(); commands(); commandTimes(); mapTransfer(); snapshots(); malformedCorpus();
     std::printf("PASS: network codecs (%u assertions)\n", checks);
 }

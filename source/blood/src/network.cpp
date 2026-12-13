@@ -185,7 +185,7 @@ struct ClientSlot
     uint8_t               differentArtGroups = 0;
     std::shared_ptr<MapWindow> mapWindow;
     bool                  admitted = false, active = false, ready = false, pendingReady = false, pendingDrop = false, pendingLoops = false;
-    int                   autoAimOverride = -1;
+    uint8_t               autoAimPreference = 1;
     netwire::CommandQueue commands;
     GINPUT                lastInput     = {};
     uint32_t              lastInputTime = 0;
@@ -208,7 +208,6 @@ struct CoopReconnect { std::string identity; netcoop::LifeState lives; bool down
 std::deque<CoopReconnect>     coopReconnects;
 int                          listenCoopLives = 0;
 int                          listenAutoAim = 0;
-bool                         listenAllowAutoAimOverride = false;
 uint64_t                     nextJoinOrder = 0;
 netscoreboard::State          scoreboard;
 netintermission::State        intermission;
@@ -282,7 +281,6 @@ ClientSnapshotInfo           lastClientSnapshot;
 Bytes                        serverMapBytes, clientMapBytes;
 GAMEOPTIONS                  clientMapOptions = {};
 netwire::ServerRules          clientServerRules;
-int                          clientAutoAimOverride = -1;
 netvote::Vote                 mapVote;
 NetServerVoteAction           voteAction = NetServerVoteAction::Restart;
 size_t                       voteMapIndex = 0;
@@ -675,11 +673,11 @@ bool sendTo(ENetPeer *peer, uint32_t type, const Bytes &body, bool reliable = tr
     sentMessages++;
     return true;
 }
-bool sendAutoAimOverride(int mode)
+bool sendAutoAimPreference(uint8_t mode)
 {
     netwire::Writer writer;
-    netwire::writeAutoAimOverride(writer, clientSlotGeneration, mode);
-    return sendTo(serverPeer, netwire::Profile, writer.data);
+    netwire::writeAutoAimPreference(writer, clientSlotGeneration, mode);
+    return sendTo(serverPeer, netwire::AutoAimPreference, writer.data);
 }
 void sendReject(ENetPeer *peer, const char *why)
 {
@@ -1018,14 +1016,10 @@ int serverAutoAim()
 {
     return gDedicated ? netServerSettings().autoAim : listenAutoAim;
 }
-bool serverAllowsAutoAimOverride()
-{
-    return gDedicated ? netServerSettings().allowAutoAimOverride : listenAllowAutoAimOverride;
-}
 int serverPlayerAutoAim(int player)
 {
-    int const mode = slots[player].autoAimOverride;
-    return mode >= 0 && serverAllowsAutoAimOverride() ? mode : serverAutoAim();
+    int const mode = serverAutoAim();
+    return mode == kNetAutoAimUnset ? slots[player].autoAimPreference : mode;
 }
 int serverPlayerSkill()
 {
@@ -1104,8 +1098,9 @@ netwire::ServerRules serverRules()
 {
     netwire::ServerRules rules;
     rules.maxPlayers = gInitialNetPlayers;
-    rules.autoAim = serverAutoAim();
-    rules.allowAutoAimOverride = serverAllowsAutoAimOverride();
+    int const aim = serverAutoAim();
+    rules.usePlayerAutoAim = aim == kNetAutoAimUnset;
+    rules.autoAim = rules.usePlayerAutoAim ? 1 : aim;
     rules.mapVoteEnabled = netServerSettings().mapVoteEnabled;
     rules.coopLives = netCoopLifeLimit();
     if (gDedicated)
@@ -2323,7 +2318,6 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay, const Byt
         clientSlotGeneration = slotGeneration;
         clientMapCRC         = crc;
         clientServerRules    = rules;
-        if (!rules.allowAutoAimOverride) clientAutoAimOverride = -1;
         clientVote = {};
         clientVoteOptions = {};
         scoreboard = {};
@@ -2704,8 +2698,8 @@ void serverReceive(ENetPeer *peer, const uint8_t *data, size_t size)
         c.authenticated = true;
         Bstrncpyz(gProfile[slot].name, name.c_str(), MAXPLAYERNAME);
         ensureServerPlayerName(slot);
-        // A profile is not an authority to override server gameplay rules.
-        gProfile[slot].nAutoAim      = serverAutoAim();
+        c.autoAimPreference = uint8_t(aim);
+        gProfile[slot].nAutoAim      = serverPlayerAutoAim(slot);
         gProfile[slot].nWeaponSwitch = weapon;
         gProfile[slot].skill         = serverPlayerSkill();
         // Rejoining with the same endpoint/name retains the recent cooldown.
@@ -2881,17 +2875,18 @@ void serverReceive(ENetPeer *peer, const uint8_t *data, size_t size)
         c.pendingReady = true;
         sendPublicEndpoint(peer);
     }
-    else if (h.type == netwire::Profile)
+    else if (h.type == netwire::AutoAimPreference)
     {
-        if (!serverAllowsAutoAimOverride() || (!c.ready && !c.pendingReady)) return;
+        if (serverAutoAim() != kNetAutoAimUnset || (!c.ready && !c.pendingReady)) return;
         uint32_t generation;
-        int mode;
-        if (!netwire::readAutoAimOverride(r, generation, mode) || generation != c.generation)
+        uint8_t mode;
+        if (!netwire::readAutoAimPreference(r, generation, mode) || generation != c.generation)
         {
             ++malformedMessages;
             return;
         }
-        c.autoAimOverride = mode;
+        if (mode != UINT8_MAX)
+            c.autoAimPreference = mode;
     }
     else if (h.type == netwire::CinematicDone)
     {
@@ -3049,23 +3044,19 @@ bool netIsDemoPlayback()
 int netLocalAutoAim()
 {
     if (netIsServer()) return serverAutoAim();
-    if (netIsClient()) return gProfile[myconnectindex].nAutoAim;
+    if (netIsClient() && !netCanSetLocalAutoAim()) return gProfile[myconnectindex].nAutoAim;
     return gAutoAim;
 }
-bool netCanOverrideAutoAim()
+bool netCanSetLocalAutoAim()
 {
     return netIsClient() && !demoPlayback && clientSnapshotReady && clientTransportConnected
-        && clientServerRules.allowAutoAimOverride;
+        && clientServerRules.usePlayerAutoAim;
 }
-int netLocalAutoAimOverride()
-{
-    return clientAutoAimOverride;
-}
-bool netSetLocalAutoAimOverride(int mode)
+bool netSetLocalAutoAim(int mode)
 {
 #ifndef NETCODE_DISABLE
-    if (!netCanOverrideAutoAim() || mode < -1 || mode > 3 || !sendAutoAimOverride(mode)) return false;
-    clientAutoAimOverride = mode;
+    if (!netCanSetLocalAutoAim() || mode < 0 || mode > 3 || !sendAutoAimPreference(uint8_t(mode))) return false;
+    gAutoAim = mode;
     return true;
 #else
     UNREFERENCED_PARAMETER(mode);
@@ -3533,7 +3524,6 @@ void netDeinitialize(void)
     coopReconnects.clear();
     listenCoopLives = 0;
     listenAutoAim = 0;
-    listenAllowAutoAimOverride = false;
     netMapClear();
     Bytes().swap(serverMapBytes);
     Bytes().swap(clientMapBytes);
@@ -3556,7 +3546,6 @@ void netDeinitialize(void)
     clientVersionError.clear();
     clientPasswordError.clear();
     clientServerRules = {};
-    clientAutoAimOverride = -1;
     mapVote.cancel();
     voteState = netwire::VoteState::Idle;
     voteId = voteCaller = voteHeartbeat = 0;
@@ -4234,9 +4223,9 @@ void netOnLevelStarted()
             w.u32(clientSlotGeneration);
             w.u32(gGameOptions.uMapCRC);
             sendTo(serverPeer, netwire::Ready, w.data);
-            // Resend the session preference after changing maps, including a
-            // reset request that may have crossed the map bootstrap in flight.
-            if (clientServerRules.allowAutoAimOverride) sendAutoAimOverride(clientAutoAimOverride);
+            // Repeat the saved choice if a map change crossed the previous request.
+            if (clientServerRules.usePlayerAutoAim)
+                sendAutoAimPreference(uint8_t(ClipRange(gAutoAim, 0, 3)));
         }
 #endif
         LOG_F(INFO, "NET client map loaded slot=%d generation=%u", myconnectindex, mapGeneration);
@@ -4494,7 +4483,7 @@ void netPrepareCurrentMapSettings()
     netServerApplySettings();
     configureStart(gGameOptions);
 }
-void netBroadcastNewGame(int coopLives, int autoAim, bool allowAutoAimOverride)
+void netBroadcastNewGame(int coopLives, int autoAim)
 {
     if (!netIsServer())
         return;
@@ -4507,9 +4496,6 @@ void netBroadcastNewGame(int coopLives, int autoAim, bool allowAutoAimOverride)
     }
     listenCoopLives = ClipRange(coopLives, 0, 255);
     listenAutoAim = ClipRange(autoAim, 0, 2);
-    listenAllowAutoAimOverride = allowAutoAimOverride;
-    if (!allowAutoAimOverride)
-        for (auto& client : slots) client.autoAimOverride = -1;
     gGameOptions.nGameType   = settings.gameType;
     gGameOptions.nEpisode    = settings.episodeId;
     gGameOptions.nLevel      = settings.levelId;
@@ -4811,8 +4797,13 @@ void netPrintStatus()
     if (netIsLive())
     {
         auto const rules = netIsServer() ? serverRules() : clientServerRules;
-        LOG_F(INFO, "NET rules gametype=%d timelimit=%u scorelimit=%u maxplayers=%u autoaim=%u autoaim_override=%u weaponsstay=%d difficulty=%d losekeys=%d episode=%d level=%d rotation_index=%u rotation_count=%u mapvote=%u friendly_fire=%d holster_weapon=%d chase_view=%d coop_lives=%d weapon_mode=%d item_mode=%d monster_mode=%d",
-              int(gGameOptions.nGameType), rules.timeLimitMinutes, rules.scoreLimit, rules.maxPlayers, rules.autoAim, rules.allowAutoAimOverride,
+        char aim[16];
+        if (rules.usePlayerAutoAim)
+            Bstrcpy(aim, "unset");
+        else
+            Bsnprintf(aim, sizeof(aim), "%u", rules.autoAim);
+        LOG_F(INFO, "NET rules gametype=%d timelimit=%u scorelimit=%u maxplayers=%u autoaim=%s weaponsstay=%d difficulty=%d losekeys=%d episode=%d level=%d rotation_index=%u rotation_count=%u mapvote=%u friendly_fire=%d holster_weapon=%d chase_view=%d coop_lives=%d weapon_mode=%d item_mode=%d monster_mode=%d",
+              int(gGameOptions.nGameType), rules.timeLimitMinutes, rules.scoreLimit, rules.maxPlayers, aim,
               int(gGameOptions.nWeaponSettings == 1), int(gGameOptions.nDifficulty), int(gGameOptions.bPlayerKeys == LOSTONDEATH),
               gGameOptions.nEpisode + 1, gGameOptions.nLevel + 1, rules.rotationIndex, rules.rotationCount, rules.mapVoteEnabled,
               int(gGameOptions.bFriendlyFire), int(netAllowHolsterWeapon()), int(netAllowChaseView()), netCoopLifeLimit(),

@@ -53,8 +53,8 @@ server options, defaults, and allowed combinations.
 # Co-op with six lives per player for each level (default: four).
 ./nblood -dedicated -gametype coop -lives 6
 
-# Dedicated team server with teammate damage and client autoaim overrides.
-./nblood -dedicated -gametype teams -friendlyfire on -autoaimoverride on -port 23513
+# Dedicated team server with teammate damage.
+./nblood -dedicated -gametype teams -friendlyfire on -port 23513
 
 # Dedicated Bloodbath server allowing holstering and chase view.
 ./nblood -dedicated -gametype bloodbath -holsterweapon on -chaseview on
@@ -75,15 +75,12 @@ device, leaves all player slots available, and continues running after everyone
 disconnects. A joining client loads the map and receives a complete snapshot
 before entering play while the server continues running.
 
-Auto Aim defaults to **Off** in multiplayer. Listen hosts can select **Off**,
-**On**, or **Hitscan Only** and set **Allow Auto Aim Override** on the
-multiplayer setup screen before choosing **Start Game**. Dedicated servers use
-`-autoaim off|on|hitscan` and `-autoaimoverride on|off`. Overrides are off by
-default. Clients start with the server's mode and, when allowed, can change
-their own mode in **Options → Game Setup → Auto Aim** or with `cl_autoaim`.
-Choose **Use Server Setting** or enter `cl_autoaim default` to follow the server's
-mode again. Map changes and restarts keep each connected player's choice.
-Reconnecting starts with the server's mode.
+Dedicated servers default to `-autoaim unset`. Each player starts with their
+saved Auto Aim preference and can change it during play in
+**Options → Game Setup → Auto Aim** or with `cl_autoaim 0` to turn it off. Use
+`-autoaim off|on|hitscan` to set the same mode for every player.
+Listen hosts choose **Off** (default), **On**, or **Hitscan Only** for all players
+on the multiplayer setup screen before choosing **Start Game**.
 
 Add `-password "crypt key"` to a dedicated or graphical server launch to require a
 password. On a running graphical host, use `password "crypt key"` in the
@@ -419,8 +416,7 @@ before the server starts listening.
 | --- | --- |
 | `-timelimit MINUTES` | 0–10080 minutes per map. `0` (default) means unlimited. |
 | `-scorelimit N` | 0–2147483647. `0` (default) means unlimited. A nonzero limit requires Bloodbath (individual frags) or teams (team score). |
-| `-autoaim MODE` | `off` (default), `on`, or `hitscan` (Hitscan Only). Used by every player unless they are allowed to override it and choose a different mode. |
-| `-autoaimoverride on\|off` | Default `off`. With `on`, clients can choose their own Auto Aim mode or follow the server mode. |
+| `-autoaim MODE` | `unset` (default) lets each player choose their own mode. `off`, `on`, and `hitscan` (Hitscan Only) set one mode for all players. |
 | `-weaponsstay MODE` | `norespawn`, `permanent` (default), `respawn`, or `markers`. |
 | `-itemsstay MODE` | `norespawn` (default), `respawn`, or `markers`. |
 | `-monsters MODE`, `-nodudes` | `none`, `spawn`, or `respawn`. Defaults to `spawn` in co-op and `none` in Bloodbath or teams. `-nodudes` takes no value and selects `none`. The last of the two flags wins. |

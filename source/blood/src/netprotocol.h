@@ -31,7 +31,7 @@ enum Type : uint32_t
     Chat,
     Taunt,
     Reject,
-    Profile, // An admitted client's personal autoaim override.
+    AutoAimPreference,
     Event,
     RequestMap,
     MapData,
@@ -254,7 +254,7 @@ struct ServerRules
     uint32_t allowHolsterWeapon = 1, allowChaseView = 1;
     // Zero means unlimited; only dedicated cooperative servers set a limit.
     uint32_t coopLives = 0;
-    uint32_t allowAutoAimOverride = 0;
+    bool usePlayerAutoAim = false;
 };
 constexpr size_t LegacyServerRulesBytes = 10 * sizeof(uint32_t);
 constexpr size_t ServerRulesBytes = LegacyServerRulesBytes + sizeof(uint32_t);
@@ -266,7 +266,7 @@ inline void writeServerRules(Writer& w, const ServerRules& rules)
     w.u32(rules.mapVoteEnabled);
     w.u32(rules.allowHolsterWeapon); w.u32(rules.allowChaseView);
     w.u32(rules.coopLives);
-    w.u32(rules.allowAutoAimOverride);
+    w.u32(rules.usePlayerAutoAim);
 }
 inline bool readServerRules(Reader& r, ServerRules& rules, bool legacy = false)
 {
@@ -277,29 +277,31 @@ inline bool readServerRules(Reader& r, ServerRules& rules, bool legacy = false)
     candidate.mapVoteEnabled = r.u32();
     candidate.allowHolsterWeapon = r.u32(); candidate.allowChaseView = r.u32();
     candidate.coopLives = r.u32();
-    if (!legacy) candidate.allowAutoAimOverride = r.u32();
+    const uint32_t usePlayerAutoAim = legacy ? 0 : r.u32();
     if (!r.ok || candidate.timeLimitMinutes > 10080 || candidate.scoreLimit > INT32_MAX
         || !candidate.maxPlayers || candidate.maxPlayers > kMaxPlayers || candidate.autoAim > 3
         || candidate.rotationCount > 256 || candidate.mapVoteEnabled > 1
         || candidate.allowHolsterWeapon > 1 || candidate.allowChaseView > 1
-        || candidate.coopLives > 255 || candidate.allowAutoAimOverride > 1
+        || candidate.coopLives > 255 || usePlayerAutoAim > 1
         || (candidate.rotationCount ? candidate.rotationIndex >= candidate.rotationCount : candidate.rotationIndex != 0))
         return false;
+    candidate.usePlayerAutoAim = usePlayerAutoAim != 0;
     rules = candidate;
     return true;
 }
-inline void writeAutoAimOverride(Writer& w, uint32_t slotGeneration, int mode)
+inline void writeAutoAimPreference(Writer& w, uint32_t slotGeneration, uint8_t mode)
 {
     w.u32(slotGeneration);
-    w.u8(mode == -1 ? UINT8_MAX : uint8_t(mode));
+    w.u8(mode);
 }
-inline bool readAutoAimOverride(Reader& r, uint32_t& slotGeneration, int& mode)
+inline bool readAutoAimPreference(Reader& r, uint32_t& slotGeneration, uint8_t& mode)
 {
     uint32_t const generation = r.u32();
     uint8_t const value = r.u8();
+    // Older clients send 255 if they have no session preference.
     if (!r.end() || !generation || (value > 3 && value != UINT8_MAX)) return false;
     slotGeneration = generation;
-    mode = value == UINT8_MAX ? -1 : value;
+    mode = value;
     return true;
 }
 enum class VoteCommand : uint32_t { List = 1, Map, Restart, Next, Yes, No, QueryStatus, Shuffle = 8 };

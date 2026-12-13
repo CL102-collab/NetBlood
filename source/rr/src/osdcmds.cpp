@@ -1420,31 +1420,23 @@ static int osdcmd_cvar_set_multi(osdcmdptr_t parm)
 {
     if (rnet::active() && !Bstrcasecmp(parm->name, "cl_autoaim"))
     {
-        bool const canOverride = rnet::rules::canOverrideAutoAim();
+        bool const canSetPreference = rnet::rules::canSetLocalAutoAimPreference();
         if (!parm->numparms)
         {
-            const char* status = "controlled by server";
-            if (canOverride)
-                status = rnet::rules::localAutoAimOverride() < 0 ? "using server setting" : "client override selected";
-            OSD_Printf("cl_autoaim %d (%s)\n", rnet::rules::localAutoAim(), status);
+            OSD_Printf("cl_autoaim %d (%s)\n", rnet::rules::localAutoAim(),
+                       canSetPreference ? "player preference" : "controlled by server");
             return OSDCMD_OK;
         }
-        if (!canOverride)
+        if (!canSetPreference)
         {
             OSD_Printf("cl_autoaim: controlled by server.\n");
             return OSDCMD_OK;
         }
-
         const char* const value = parm->parms[0];
-        bool const useServerSetting = !Bstrcasecmp(value, "default");
-        bool const validMode = value[0] >= '0' && value[0] <= '3' && !value[1];
-        if (parm->numparms != 1 || (!useServerSetting && !validMode))
-        {
-            OSD_Printf("cl_autoaim: expected 0, 1, 2, 3 or default.\n");
-            return OSDCMD_OK;
-        }
-        if (rnet::rules::setLocalAutoAimOverride(useServerSetting ? -1 : value[0] - '0'))
-            OSD_Printf("cl_autoaim: requested %s\n", useServerSetting ? "server setting" : value);
+        if (parm->numparms != 1 || value[0] < '0' || value[0] > '3' || value[1])
+            OSD_Printf("cl_autoaim: expected 0, 1, 2 or 3.\n");
+        else
+            rnet::rules::setLocalAutoAimPreference(value[0] - '0');
         return OSDCMD_OK;
     }
 
@@ -1464,7 +1456,7 @@ int32_t registerosdcommands(void)
     {
         { "crosshair", "enable/disable crosshair", (void *)&ud.crosshair, CVAR_BOOL, 0, 1 },
 
-        { "cl_autoaim", "weapon autoaim mode (0-3). Use default for the server mode when overrides are allowed", (void *)&ud.config.AutoAim, CVAR_INT|CVAR_MULTI, 0, 3 },
+        { "cl_autoaim", "weapon autoaim mode (0-3) in single player or when the server uses player preferences", (void *)&ud.config.AutoAim, CVAR_INT|CVAR_MULTI, 0, 3 },
         { "cl_automsg", "enable/disable automatically sending messages to all players", (void *)&ud.automsg, CVAR_BOOL, 0, 1 },
         { "cl_autorun", "enable/disable autorun", (void *)&ud.auto_run, CVAR_BOOL, 0, 1 },
 

@@ -137,7 +137,7 @@ void netGetInput(void);
 void netPlayerQuit(int nPlayer);
 void netUpdate(void);
 void netDeinitialize(void);
-void netBroadcastNewGame(int coopLives, int autoAim, bool allowAutoAimOverride);
+void netBroadcastNewGame(int coopLives, int autoAim);
 
 // Authoritative protocol lifecycle; offline FIFO/demo behavior is unchanged.
 extern int gNetPacketCopies;
@@ -148,9 +148,8 @@ bool netIsClient();
 // Remains true while displaying the final frame after a packet demo ends.
 bool netIsDemoPlayback();
 int netLocalAutoAim();
-bool netCanOverrideAutoAim();
-int netLocalAutoAimOverride();
-bool netSetLocalAutoAimOverride(int mode);
+bool netCanSetLocalAutoAim();
+bool netSetLocalAutoAim(int mode);
 // Authoritative Bloodbath permissions; offline and other game modes allow both.
 bool netAllowHolsterWeapon();
 bool netAllowChaseView();

@@ -67,6 +67,17 @@ def status(game, expected=None):
             "view": views[-1] if views else None}
 
 
+def autoaim_status(game, expected, modes, timeout=10):
+    deadline = time.monotonic() + timeout
+    while True:
+        snapshot = status(game, expected)
+        actual = {row["slot"]: int(row["autoaim"]) for row in snapshot["players"]}
+        if actual == modes:
+            return snapshot
+        require(time.monotonic() < deadline, f"{game.name}: autoaim expected {modes}, got {actual}")
+        time.sleep(0.1)
+
+
 def gameplay_permissions(server, client, expected, timeout=10):
     """Use ordinary bound keys and inspect authoritative weapons/local camera."""
     client.command_text('bind H "gamefunc_Holster_Weapon"\n'
@@ -88,11 +99,12 @@ def gameplay_permissions(server, client, expected, timeout=10):
     deadline = time.monotonic() + timeout
     while True:
         before = status(server, expected)
-        if int(player(before)["weapon"]) > 0:
+        displayed = status(client, expected)
+        if player(before)["weapon"] == player(displayed)["weapon"] == "1":
             break
-        require(time.monotonic() < deadline, f"{client.name}: initial weapon never became ready")
+        require(time.monotonic() < deadline, f"{client.name}: initial pitchfork never equipped on both peers")
         time.sleep(0.1)
-    require(status(client, expected)["view"].get("chase") == "0",
+    require(displayed["view"].get("chase") == "0",
             f"{client.name}: player did not start in first-person view")
 
     press(11)  # SDL_SCANCODE_H, bound above to Holster_Weapon.
@@ -155,6 +167,10 @@ def main():
               "binary_sha256": hashlib.sha256(args.binary.read_bytes()).hexdigest(),
               "invalid_startup": {}, "phases": {}, "failures": []}
     games, peers = [], []
+    # Spawn pickups can queue an unrelated weapon switch during the holster check.
+    fixed_weapon = b"cl_weaponswitch 0\n"
+    control_files = {"network_cvars.cfg": fixed_weapon}
+    preference_files = {"network_cvars.cfg": fixed_weapon + b"cl_autoaim 3\n"}
 
     def start(name, port, dedicated=False, arguments=None, files=None):
         game = Game(name, args, root, library, port, dedicated=dedicated,
@@ -218,7 +234,7 @@ def main():
 
     try:
         for flag, values in (("port", ("0", "65536", "12junk")),
-                             ("maxplayers", ("0", "9", "2x")),
+                             ("maxplayers", ("0", "17", "2x")),
                              ("timelimit", ("-1", "10081", "1.5")),
                              ("scorelimit", ("-1", "2147483648", "ten")),
                              ("difficulty", ("-1", "5", "2x")),
@@ -252,6 +268,7 @@ def main():
         invalid("player-cap-conflict", ["-dedicated", "-server", "2", "-maxplayers", "3"], "maxplayers")
         invalid("coop-scorelimit", ["-dedicated", "-gametype", "coop", "-scorelimit", "5"], "scorelimit")
         invalid("non-dedicated-rule", ["-maxplayers", "2"], "dedicated")
+        invalid("non-dedicated-autoaim", ["-autoaim", "unset"], "dedicated")
         invalid("non-dedicated-mapvote", ["-mapvote", "off"], "dedicated")
         invalid("non-dedicated-friendlyfire", ["-friendlyfire", "on"], "dedicated")
         invalid("non-dedicated-holsterweapon", ["-holsterweapon", "on"], "dedicated")
@@ -279,7 +296,7 @@ def main():
         require(f"UDP port={port} dedicated=1 maxplayers=2" in server.text(), "server did not bind configured port/cap")
         profile_probe(server, port, 0, 2, "spoof-autoaim-off")
 
-        first = start("client-1", port)
+        first = start("client-1", port, files=control_files)
         joined(first, timeout=args.timeout)
         result["phases"]["first-client"] = status(first, expected)
         result["phases"]["bloodbath-default-controls"] = gameplay_permissions(server, first, expected)
@@ -292,7 +309,8 @@ def main():
         require(all(row.get("autoaim") == "0" for row in before["players"]), "off rule did not reach player profiles")
         first.command_text("map E1M2\nchangelevel 1 2\nrestartmap\ncl_autoaim 3\ncl_autoaim")
         require(first.text().count("Only the server can change the map.") >= 3, "client map commands were not denied")
-        require("cl_autoaim: controlled by server" in first.text(), "client autoaim override was not denied")
+        require("cl_autoaim: controlled by server" in first.text() and "cl_autoaim 0 (controlled by server)" in first.text(),
+                "client changed server-controlled autoaim")
         after = status(first, expected)
         require(after["session"]["map_generation"] == before["session"]["map_generation"], "client command changed map generation")
         result["phases"]["denied-client-changes"] = after
@@ -337,23 +355,39 @@ def main():
 
         # Exercise independent overrides, so swapped/coupled permissions cannot
         # accidentally pass a test that only enables both switches together.
-        for option, allowed in (("holsterweapon", {"holster_weapon": 1, "chase_view": 0}),
-                                ("chaseview", {"holster_weapon": 0, "chase_view": 1})):
+        for option, aim, allowed in (("holsterweapon", "unset", {"holster_weapon": 1, "chase_view": 0}),
+                                     ("chaseview", "hitscan", {"holster_weapon": 0, "chase_view": 1})):
             port = free_port()
+            player_choice = aim == "unset"
             permitted = {"gametype": 2, "coop_lives": 0, "weapon_mode": 1, "item_mode": 0,
-                         "monster_mode": 0, **allowed}
+                         "monster_mode": 0, "autoaim": "unset" if player_choice else 2, **allowed}
             override = start(option + "-server", port, True,
                              ["-dedicated", "-port", str(port), "-gametype", "bloodbath", "-maxplayers", "1",
-                              "-" + option, "on"])
+                              "-" + option, "on", "-autoaim", aim])
             override.wait(lambda text: "Dedicated server running:" in text and "NET server_tick=" in text,
                           "configured Bloodbath override", args.timeout)
-            override_client = start(option + "-client", port)
+            if not player_choice:
+                profile_probe(override, port, 2, 2, "spoof-autoaim-hitscan")
+            override_client = start(option + "-client", port, files=preference_files)
             joined(override_client, timeout=args.timeout)
+            slot = records(override_client.text(), "NET client slot=")[-1]["slot"]
+            modes = {slot: 3 if player_choice else 2}
+            autoaim_status(override, permitted, modes)
+            autoaim_status(override_client, permitted, modes)
             result["phases"][option + "-controls"] = gameplay_permissions(override, override_client, permitted)
+            override_client.command_text("cl_autoaim 0\ncl_autoaim")
+            if player_choice:
+                modes[slot] = 0
+                require("cl_autoaim 0 (player preference)" in override_client.text(), "explicit unset rejected client mode")
+            else:
+                require("cl_autoaim: controlled by server" in override_client.text() and
+                        "cl_autoaim 2 (controlled by server)" in override_client.text(), "client changed forced hitscan aim")
+            result["phases"][option + "-autoaim"] = {"server": autoaim_status(override, permitted, modes),
+                                                       "client": autoaim_status(override_client, permitted, modes)}
             override.command_text("restartmap")
             joined(override_client, count=2, timeout=args.timeout)
-            result["phases"][option + "-restart"] = {"server": status(override, permitted),
-                                                        "client": status(override_client, permitted)}
+            result["phases"][option + "-restart"] = {"server": autoaim_status(override, permitted, modes),
+                                                       "client": autoaim_status(override_client, permitted, modes)}
             override_client.stop()
             override.stop()
 
@@ -371,13 +405,14 @@ def main():
                   "configured co-op episode", args.timeout)
         result["phases"]["coop-server"] = status(coop, coop_expected)
         profile_probe(coop, port, 1, 4, "spoof-autoaim-on")
-        coop_client = start("coop-client", port)
+        coop_client = start("coop-client", port, files=preference_files)
         joined(coop_client, timeout=args.timeout)
         result["phases"]["coop-client"] = status(coop_client, coop_expected)
         result["phases"]["coop-controls"] = gameplay_permissions(coop, coop_client, coop_expected)
         coop_client.command_text("cl_autoaim 0\ncl_autoaim")
-        require("cl_autoaim: controlled by server" in coop_client.text(), "client disabled forced autoaim")
-        result["phases"]["coop-client-after-override"] = status(coop_client, coop_expected)
+        require("cl_autoaim: controlled by server" in coop_client.text() and "cl_autoaim 1 (controlled by server)" in coop_client.text(),
+                "client disabled server-controlled autoaim")
+        result["phases"]["coop-client-after-denied-autoaim-change"] = status(coop_client, coop_expected)
         coop.command_text("restartmap")
         joined(coop_client, count=2, timeout=args.timeout)
         result["phases"]["coop-server-restart"] = {"server": status(coop, coop_expected),
@@ -386,28 +421,46 @@ def main():
         coop.stop()
 
         port = free_port()
-        unlimited_expected = {"gametype": 1, "maxplayers": 1, "coop_lives": 0,
+        unlimited_expected = {"gametype": 1, "maxplayers": 2, "coop_lives": 0, "autoaim": "unset",
                               "weapon_mode": 1, "item_mode": 0, "monster_mode": 1}
         unlimited = start("coop-unlimited-server", port, True,
-                          ["-dedicated", "-port", str(port), "-gametype", "coop", "-maxplayers", "1", "-lives", "0"])
+                          ["-dedicated", "-port", str(port), "-gametype", "coop", "-maxplayers", "2", "-lives", "0"])
         unlimited.wait(lambda text: "Dedicated server running:" in text and "NET server_tick=" in text,
                        "configured unlimited co-op server", args.timeout)
         result["phases"]["coop-unlimited-empty"] = status(unlimited, unlimited_expected)
-        unlimited_client = start("coop-unlimited-client", port)
+        unlimited_client = start("coop-unlimited-client", port, files={"network_cvars.cfg": b"cl_autoaim 2\n"})
         joined(unlimited_client, timeout=args.timeout)
-        for phase in ("coop-unlimited-joined", "coop-unlimited-restart"):
+        unlimited_peer = start("coop-unlimited-peer", port, files={"network_cvars.cfg": coop_client.path / "network_cvars.cfg"})
+        joined(unlimited_peer, timeout=args.timeout)
+        slot = records(unlimited_client.text(), "NET client slot=")[-1]["slot"]
+        peer_slot = records(unlimited_peer.text(), "NET client slot=")[-1]["slot"]
+        modes = {slot: 2, peer_slot: 3}
+        for phase in ("coop-unlimited-joined", "coop-unlimited-autoaim-changed", "coop-unlimited-restart"):
+            if phase.endswith("changed"):
+                unlimited_client.command_text("cl_autoaim 0\ncl_autoaim")
+                require("cl_autoaim 0 (player preference)" in unlimited_client.text(), "client preference was not accepted")
+                modes[slot] = 0
             if phase.endswith("restart"):
                 unlimited.command_text("restartmap")
                 joined(unlimited_client, count=2, timeout=args.timeout)
-            snapshot = {"server": status(unlimited, unlimited_expected),
-                        "client": status(unlimited_client, unlimited_expected)}
+                joined(unlimited_peer, count=2, timeout=args.timeout)
+            snapshot = {game.name: autoaim_status(game, unlimited_expected, modes)
+                        for game in (unlimited, unlimited_client, unlimited_peer)}
             for authority, installed in snapshot.items():
-                require(len(installed["players"]) == 1, f"{phase} {authority}: missing unlimited co-op player")
-                player = installed["players"][0]
-                require(player.get("lives") == "-1" and player.get("downed") == "0" and player.get("spectator") == "0",
-                        f"{phase} {authority}: unlimited co-op enabled limited-life state: {player}")
+                for player in installed["players"]:
+                    require(player.get("lives") == "-1" and player.get("downed") == "0" and player.get("spectator") == "0",
+                            f"{phase} {authority}: unlimited co-op enabled limited-life state: {player}")
             result["phases"][phase] = snapshot
+        saved_preferences = unlimited_client.path / "network_cvars.cfg"
         unlimited_client.stop()
+        unlimited.wait(lambda text: f"NET disconnected slot={slot}" in text, "first unlimited player disconnect", args.timeout)
+        reconnect = start("coop-unlimited-reconnect", port, files={"network_cvars.cfg": saved_preferences})
+        joined(reconnect, timeout=args.timeout)
+        reconnect_slot = records(reconnect.text(), "NET client slot=")[-1]["slot"]
+        result["phases"]["coop-unlimited-reconnect"] = autoaim_status(unlimited, unlimited_expected,
+                                                                       {reconnect_slot: 0, peer_slot: 3})
+        reconnect.stop()
+        unlimited_peer.stop()
         unlimited.stop()
 
         port = free_port()
@@ -416,12 +469,12 @@ def main():
                           "weapon_mode": 1, "item_mode": 0, "monster_mode": 0,
                           "holster_weapon": 1, "chase_view": 1, "coop_lives": 0}
         teams = start("teams-server", port, True,
-                      ["-dedicated", "-server", "1", "-port", str(port), "-gametype", "teams", "-scorelimit", "20",
+                      ["-dedicated", "-server", "1", "-port", str(port), "-gametype", "teams", "-scorelimit", "20", "-autoaim", "off",
                        "-friendlyfire", "off", "-holsterweapon", "off", "-chaseview", "off"])
         teams.wait(lambda text: "Dedicated server running:" in text and "NET server_tick=" in text,
                    "configured teams server", args.timeout)
         result["phases"]["teams-server"] = status(teams, teams_expected)
-        teams_client = start("teams-client", port)
+        teams_client = start("teams-client", port, files=control_files)
         joined(teams_client, timeout=args.timeout)
         result["phases"]["teams-client"] = status(teams_client, teams_expected)
         result["phases"]["teams-controls"] = gameplay_permissions(teams, teams_client, teams_expected)

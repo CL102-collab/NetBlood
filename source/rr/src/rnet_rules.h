@@ -9,7 +9,7 @@ namespace rnet { namespace rules {
 struct HostSettings
 {
     int mode = 0, friendlyFire = 0, fragLimit = 0, timeLimit = 0, difficulty = 2;
-    int autoAim = 0, allowAutoAimOverride = 0;
+    int autoAim = 0;
     int weaponStay = 1, items = 0, monsters = -1, inventory = 0, keys = 0;
     int lifeLimit = 3;
 };
@@ -23,11 +23,10 @@ void mapStart();
 void playerJoined(int player);
 void playerLeft(int player);
 void tick();
-bool canOverrideAutoAim();
 int localAutoAim();
-int localAutoAimOverride(); // -1 uses the server's mode.
-bool setLocalAutoAimOverride(int mode);
-void restoreLocalAutoAimOverride();
+bool canSetLocalAutoAimPreference();
+bool setLocalAutoAimPreference(int mode);
+void sendLocalAutoAimPreference();
 void draw();
 void registerCommands();
 bool parseArgument(int argc, const char* const* argv, int& index);

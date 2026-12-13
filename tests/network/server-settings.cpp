@@ -181,14 +181,18 @@ void playerCapacityRules()
 
 void autoAimRules()
 {
-    reset();
-    gAutoAim = 1;
-    for (auto& profile : gProfile) profile.nAutoAim = 1;
-    netServerValidateOptions(kGameTypeBloodBath, false);
-    netServerApplySettings();
-    CHECK(netServerSettings().autoAim == 0 && gAutoAim == 0);
-    CHECK(!netServerSettings().allowAutoAimOverride);
-    for (auto const& profile : gProfile) CHECK(profile.nAutoAim == 0);
+    for (bool explicitUnset : {false, true})
+    {
+        reset();
+        if (explicitUnset)
+            netServerParseOption("autoaim", "UnSeT");
+        gAutoAim = 1;
+        for (auto& profile : gProfile) profile.nAutoAim = 3;
+        netServerValidateOptions(kGameTypeBloodBath, false);
+        netServerApplySettings();
+        CHECK(netServerSettings().autoAim == kNetAutoAimUnset && gAutoAim == 1);
+        for (auto const& profile : gProfile) CHECK(profile.nAutoAim == 3);
+    }
 
     const char* names[] = { "off", "on", "HiTsCaN" };
     for (int aim = 0; aim < 3; ++aim)
@@ -200,26 +204,6 @@ void autoAimRules()
         CHECK(netServerSettings().autoAim == aim && gAutoAim == aim);
         for (auto const& profile : gProfile) CHECK(profile.nAutoAim == aim);
     }
-
-    reset();
-    netServerParseOption("autoaimoverride", "On");
-    netServerValidateOptions(kGameTypeBloodBath, false);
-    CHECK(netServerSettings().allowAutoAimOverride);
-    netServerParseOption("autoaimoverride", "OFF");
-    CHECK(!netServerSettings().allowAutoAimOverride);
-
-    bool rejected = false;
-    try { netServerParseOption("autoaimoverride", "hitscan"); }
-    catch (const std::runtime_error&) { rejected = true; }
-    CHECK(rejected);
-
-    reset();
-    gDedicated = false;
-    netServerParseOption("autoaimoverride", "on");
-    rejected = false;
-    try { netServerValidateOptions(kGameTypeBloodBath, false); }
-    catch (const std::runtime_error&) { rejected = true; }
-    CHECK(rejected);
 }
 
 void pickupAndMonsterRules()

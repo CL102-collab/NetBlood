@@ -33,7 +33,7 @@ The same executable provides both a graphical host and a dedicated server:
 
 # Dedicated team game with a score limit and map rotation.
 ./rednukem -dedicated -server 8 -gametype teams -scorelimit 30 \
-  -maprotation E1L1,E1L2,E1L3 -port 23513 -autoaimoverride on
+  -maprotation E1L1,E1L2,E1L3 -port 23513
 
 # Graphical host. The host uses one of the eight player slots.
 ./rednukem -server 8 -gametype deathmatch -map arena.map
@@ -55,20 +55,19 @@ From the main menu, choose **Multiplayer → Host a Game** to start a graphical
 host. Set the player limit, UDP port, game mode, episode and map, friendly fire,
 and weapon behavior. Editions with custom map support offer **User Map** under
 Episode. **More Rules** includes monster behavior, difficulty, item and inventory
-respawns, keys, **Auto Aim**, **Allow Auto Aim Override**, and **Time Limit Minutes**
+respawns, keys, **Auto Aim**, and **Time Limit Minutes**
 (0, 5, 10, 15, 20, 30, or 60).
 Co-op offers **Number of Lives** (0–99, default 3). Competitive modes offer
 **Score Limit** (0, 10, 25, 50, or 100). A limit of 0 is unlimited. Set a password
 if needed, then select **Start Game**. Use **End Game** to stop hosting and
 return to the title menu.
 
-Auto Aim defaults to **Off** for listen and dedicated servers. Listen hosts
-can select **Off**, **On**, or **Hitscan Only** in **More Rules**. With **Allow
-Auto Aim Override** enabled, each client starts on the server mode
-and can choose their own mode in **Options → Game Setup → Auto Aim** or with
-`cl_autoaim`. Choose **Use Server Setting** or enter `cl_autoaim default` to
-follow the server mode again. Map changes and restarts keep each connected
-player's choice. Reconnecting starts with the server mode.
+Graphical hosts choose **Off** (default), **On**, or **Hitscan Only** in
+**More Rules** for all players. Use `-autoaim off|on|hitscan` to set the same
+mode for everyone when starting a server from the command line. With
+`-autoaim unset` (the dedicated default), each player starts with their saved
+preference and can change it during play in **Options → Game Setup → Auto Aim**
+or with `cl_autoaim 0` to turn it off.
 
 **Multiplayer → Join a Game** accepts a server address, port, and optional masked
 password. Protected connections, including Discord invitations and URI links,
@@ -111,8 +110,7 @@ arguments accept `on`/`off`, `yes`/`no`, or `1`/`0`, regardless of case for word
 | `-scorelimit N`, `-fraglimit N` | 0–65535 for deathmatch and teams. Default `0` means unlimited. |
 | `-timelimit MINUTES` | 0–10080 minutes. Default `0` means unlimited. |
 | `-difficulty N`, `-s N`, `-sN` | Difficulty 0–4. Default `2`. |
-| `-autoaim MODE` | `off` (default), `on`, or `hitscan` (Hitscan Only). |
-| `-autoaimoverride on\|off` | Allow clients to change their own auto aim. Default `off`. |
+| `-autoaim MODE` | `unset` (dedicated default) lets each player choose their own mode. `off` (graphical host default), `on`, and `hitscan` (Hitscan Only) set one mode for all players. |
 | `-weaponsstay MODE` | `norespawn`, `permanent` (default), `respawn`, or `markers`. |
 | `-weaponstay on\|off` | Older form for `-weaponsstay permanent` (`on`) or `norespawn` (`off`). |
 | `-itemsstay MODE` | `norespawn` (default), `respawn`, or `markers`. Both respawn modes also restore inventory pickups. |
@@ -195,7 +193,9 @@ final scoreboard and a countdown. Gameplay stops during the intermission
 while networking continues.
 
 Use `server_rule NAME VALUE` in the server console to change an exposed rule,
-for example `server_rule friendlyfire on` or `server_rule autoaimoverride on`.
+for example `server_rule friendlyfire on` or `server_rule autoaim hitscan`.
+Use `server_rule autoaim unset` on a dedicated or graphical host to restore each
+player's saved Auto Aim preference and let them change it during play.
 Use `password TEXT` to change the password for future joins or `password ""`
 to open the server.
 `maplist` displays the rotation, `nextmap` advances it, and `restartmap`

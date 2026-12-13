@@ -389,9 +389,9 @@ void probe(unsigned port, const std::string &mode, uint32_t fingerprint, const c
         netwire::Writer mapReady;
         mapReady.u32(slotGeneration); mapReady.u32(mapCRC);
         client.send(netwire::Ready, mapReady.data, welcomed.header.session, welcomed.header.generation);
-        // Profile updates must not turn the client's preference into a server
-        // rule. The production protocol currently ignores this message type.
-        client.send(netwire::Profile, hello(fingerprint, false, 3, 0), welcomed.header.session, welcomed.header.generation);
+        netwire::Writer preference;
+        netwire::writeAutoAimPreference(preference, slotGeneration, 3);
+        client.send(netwire::AutoAimPreference, preference.data, welcomed.header.session, welcomed.header.generation);
         const auto deadline = Clock::now() + std::chrono::seconds(30);
         bool installed = false;
         unsigned snapshots = 0;

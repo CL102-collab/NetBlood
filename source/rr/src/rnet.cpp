@@ -822,8 +822,8 @@ void contentReady(int p) {
         g_player[local].ps->gm = MODE_GAME | (demoMenu ? MODE_MENU : 0);
         resetPrediction();
         if (recordWelcomePending) { remember(Welcome, welcomeBytes, recordWelcomeRebase); recordWelcomePending = false; }
-        if (client() && transmit(g_netClientPeer, Ready, {}, true))
-            rules::restoreLocalAutoAimOverride();
+        rules::sendLocalAutoAimPreference();
+        send(-1, Ready, {});
         OSD_Printf("NET content ready map=%s local=%d\n", currentMap.c_str(), local);
     }
     (void)p;

@@ -273,7 +273,7 @@ For example, run a two-map Bloodbath rotation with a 15-minute or 30-frag limit:
 
 ```sh
 ./nblood -dedicated -port 23513 -gametype bloodbath -maxplayers 8 \
-  -timelimit 15 -scorelimit 30 -autoaim off -autoaimoverride on \
+  -timelimit 15 -scorelimit 30 -autoaim off \
   -weaponsstay permanent -itemsstay markers -monsters none -maplist rotation.txt
 ```
 
@@ -315,10 +315,9 @@ the map list. With an explicit cooperative episode, a time limit follows the
 normal exit; without a map list or explicit episode, limits restart the current
 map. Bloodbath uses individual frag totals; teams uses team totals. The
 clock also runs while the server is empty. `net_status` prints effective rules
-and each player's effective autoaim/skill. Clients start with the server's
-autoaim mode. With `-autoaimoverride on`, they can change their own mode in
-**Options → Game Setup → Auto Aim** or with `cl_autoaim`. Select **Use Server
-Setting** or enter `cl_autoaim default` to follow the server's mode again.
+and each player's effective autoaim/skill. Dedicated servers let players choose
+their own Auto Aim mode when the rule is `unset` (default). A fixed server mode
+applies to all players.
 Connected clients cannot change maps or restart games directly, start games,
 or host another server. Disconnecting explicitly returns to local play.
 
@@ -339,9 +338,10 @@ python3 tests/network/server-settings.py \
 This test rejects malformed/missing values, conflicting launch selections,
 invalid rotation files and unavailable maps before the server listens. A
 configured Bloodbath server admits two graphical clients, including a late
-join, and rejects a third. It checks effective rules on both sides, client
-console map/restart/autoaim denial, and a real one-minute map rotation. A
-separate cooperative server checks episode, difficulty and retained keys.
+join, and rejects a third. It checks effective rules on both sides, denial of
+client map and restart commands, enforcement of a fixed Auto Aim mode, and a
+real one-minute map rotation. A separate cooperative server checks episode,
+difficulty and retained keys.
 Friendly fire is checked with its default disabled value during rotation,
 explicitly enabled in co-op and explicitly disabled in teams. Connected clients
 must receive each setting and retain it through a server restart or map change;
@@ -353,8 +353,11 @@ and retain it across restarts; co-op and teams retain both controls even when th
 Bloodbath-only switches are explicitly off. Invalid/missing switch values and
 use without `-dedicated` are also rejected.
 Real ENet probes request different autoaim and difficulty values in their
-profiles. With overrides disabled, the authoritative profiles retain the
-server's configured values.
+profiles. The authoritative profiles retain the server's configured values
+with `off`, `on`, or `hitscan`. The test verifies player choice with explicit
+`unset` and with the default. In the default case, two clients join with
+different saved preferences. One player's change affects only that player and
+survives a map restart and reconnect.
 The output retains exact command lines, process logs, statuses and a binary
 hash in `result.json`. It tests console authority enforcement; the separate
 menu guards are not exercised by synthetic menu navigation.
@@ -649,6 +652,8 @@ notice, real process restart and reconnect, reuse of installed files, corrupt
 cache repair, INI mismatch, password entry before transfer, Discord joins and
 switching back to stock, ordinary stock joins, and a blocked cache. Archive
 console scripts must never execute, and local settings must survive activation.
+With dedicated Auto Aim set to `unset`, the saved player preference must
+survive the restart and be reported by both the client and the server.
 The fixture is generated locally and needs no commercial addon download.
 
 ## Missing or different mod assets
