@@ -88,6 +88,13 @@ int main(int argc,char** argv)
         {64+8,4},{64+10,0},{64+12,0},{64+16,30720},{64+18,65534},{192,4097},{194+24,1},{194+26,1024}})
     {Bytes changed=b;word(changed,field.first,field.second);assert(!rnet::content::validateMap(changed,error));}
     Bytes trailing=b;trailing.push_back(0);assert(!rnet::content::validateMap(trailing,error));
+    trailing.push_back(0);
+    assert(rnet::content::validateMap(trailing,error));
+    trailing.back() = 1;
+    assert(!rnet::content::validateMap(trailing,error));
+    trailing.back() = 0;
+    trailing.push_back(0);
+    assert(!rnet::content::validateMap(trailing,error));
     for(unsigned version:{8,9})
     {
         Bytes extended=rooms(2731,4097,version);

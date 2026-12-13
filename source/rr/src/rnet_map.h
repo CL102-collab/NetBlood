@@ -31,7 +31,10 @@ inline bool validateMap(const std::vector<uint8_t>& bytes, std::string& error)
     size_t const spriteCountOffset = wallStart + size_t(walls)*32;
     unsigned const sprites = word(spriteCountOffset);
     size_t const spriteStart = spriteCountOffset + 2;
-    if (sprites > maxSprites || spriteStart + size_t(sprites)*44u != bytes.size())
+    size_t const spriteEnd = spriteStart + size_t(sprites)*44u;
+    // Some v7 maps include one padding word after the sprite records.
+    bool const padded = version == 7 && spriteEnd + 2 == bytes.size() && word(spriteEnd) == 0;
+    if (sprites > maxSprites || (spriteEnd != bytes.size() && !padded))
         return fail("Map sprite count or trailing data is invalid");
     if (signedWord(18) < 0 || word(18) >= sectors) return fail("Map start sector is invalid");
     std::vector<int16_t> owner(walls, -1);
