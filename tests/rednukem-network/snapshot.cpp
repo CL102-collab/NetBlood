@@ -9,7 +9,10 @@ int32_t APLAYER = 1405;
 int32_t BOLT1 = BOLT1__STATIC;
 int32_t GREENSLIME = GREENSLIME__STATIC;
 int32_t SIDEBOLT1 = SIDEBOLT1__STATIC;
+int32_t TRIPBOMB = TRIPBOMB__STATIC;
 int32_t g_gameType = GAMEFLAG_DUKE;
+int32_t g_scriptSize;
+tiledata_t g_tile[MAXTILES];
 int32_t PISTOL_WEAPON = PISTOL_WEAPON__STATIC;
 int32_t SHOTGUN_WEAPON = SHOTGUN_WEAPON__STATIC;
 int16_t numsectors, numwalls;
@@ -346,6 +349,43 @@ void testWeaponInterpolation()
     auto const hidden = rnet::interpolateWeapon(unholster, rnet::weaponPose(raising), 32768);
     require(hidden.weapon == SHOTGUN_WEAPON && hidden.drop == 90, "unholstering does not interpolate through a raised pose");
 }
+
+void testTripbombActionValidation()
+{
+    auto w = world();
+    auto& mine = w->sprites[1];
+    auto& mineActor = w->actors[1];
+    mine.picnum = TRIPBOMB;
+    mine.statnum = STAT_STANDABLE;
+    mine.sectnum = 0;
+    mine.y = 30729;
+    AC_ACTION_ID(mineActor.t_data) = mine.y;
+
+    intptr_t script[32]{};
+    g_scriptSize = ARRAY_SIZE(script);
+    g_tile[TRIPBOMB].execPtr = script;
+    g_tile[BOLT1].execPtr = script;
+
+    std::string error;
+    require(rnet::validate(encode(*w), error), "serialize an armed Duke tripbomb with its saved position");
+    require(rnet::checkProgram(*w, error), "accept a Duke tripbomb's stored coordinate as native state");
+
+    mine.statnum = STAT_ACTOR;
+    require(!rnet::checkProgram(*w, error), "validate action offsets outside the native tripbomb status");
+    mine.statnum = STAT_STANDABLE;
+    g_gameType = GAMEFLAG_RR;
+    require(!rnet::checkProgram(*w, error), "validate the same tile as a CON actor in Redneck Rampage");
+
+    g_gameType = GAMEFLAG_DUKE;
+    mine.picnum = BOLT1;
+    require(!rnet::checkProgram(*w, error), "reject an invalid CON action on another standable tile");
+    AC_ACTION_ID(mineActor.t_data) = 1;
+    require(rnet::checkProgram(*w, error), "accept a valid CON action on another standable tile");
+
+    g_tile[TRIPBOMB].execPtr = nullptr;
+    g_tile[BOLT1].execPtr = nullptr;
+    g_scriptSize = 0;
+}
 }
 
 int main()
@@ -432,5 +472,6 @@ int main()
     testGeometryInterpolation(*w);
     testSectorRiderInterpolation();
     testWeaponInterpolation();
+    testTripbombActionValidation();
     printf("Rednukem canonical snapshots: %u assertions passed (%zu-byte fixture)\n",assertions,original.size());
 }

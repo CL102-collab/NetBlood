@@ -564,6 +564,8 @@ bool checkProgram(const World& w, std::string& error)
     {
         const auto& s = w.sprites[i];
         if (s.statnum == MAXSTATUS || !g_tile[s.picnum].execPtr) continue;
+        // The native Duke tripwire check saves the sprite's Y coordinate here.
+        if (DUKE && !RR && s.statnum == STAT_STANDABLE && s.picnum == TRIPBOMB) continue;
         int32_t const action = w.actors[i].t_data[4];
         if (action && (action < 0 || action > g_scriptSize-ACTION_PARAM_COUNT))
         { error = "Snapshot actor action is outside the loaded CON program"; return false; }
