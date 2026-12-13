@@ -12,7 +12,11 @@
 PLAYER gPlayer[kMaxPlayers];
 PLAYER *gMe = &gPlayer[0], *gView = &gPlayer[0];
 int numplayers = 1;
+int16_t numsectors = 2;
+sectortype sector[MAXSECTORS + M32_FIXME_SECTORS];
+uint32_t sectorchanged[MAXSECTORS + M32_FIXME_SECTORS];
 int xvel[kMaxSprites], yvel[kMaxSprites], zvel[kMaxSprites];
+int velFloor[kMaxSectors];
 SPRITEHIT gSpriteHit[kMaxXSprites];
 fix16_t gViewAngle = 0, gViewLook = 0;
 // Unrelated view.cpp startup metadata; camera initialization uses neither.
@@ -39,10 +43,12 @@ void check(bool condition, const char *message)
 // consumed by viewDrawScreen's predicted-camera branch (before render effects).
 std::array<int32_t, 12> camera(int fraction)
 {
+    int32_t const oldFloorOffset = predictionFloorRenderOffset(predictOld);
+    int32_t const floorOffset = predictionFloorRenderOffset(predict);
     return {{
         interpolate(predictOld.at50, predict.at50, fraction),
         interpolate(predictOld.at54, predict.at54, fraction),
-        interpolate(predictOld.at38, predict.at38, fraction),
+        interpolate(predictOld.at38 + oldFloorOffset, predict.at38 + floorOffset, fraction),
         interpolate(predictOld.at34, predict.at34, fraction),
         interpolateangfix16(predictOld.at30, predict.at30, fraction),
         interpolate(predictOld.at24, predict.at24, fraction),
@@ -51,7 +57,7 @@ std::array<int32_t, 12> camera(int fraction)
         interpolate(predictOld.at8, predict.at8, fraction),
         interpolate(predictOld.at1c, predict.at1c, fraction),
         interpolate(predictOld.at18, predict.at18, fraction),
-        interpolate(predictOld.at58, predict.at58, fraction)
+        interpolate(predictOld.at58 + oldFloorOffset, predict.at58 + floorOffset, fraction)
     }};
 }
 
@@ -144,11 +150,68 @@ void mouseLookAndDiscontinuity()
     check(!std::memcmp(&predictOld, &predict, sizeof(VIEW)), "explicit presentation snap still resets the real VIEW pair");
     check(camera(65536 * 3 / 10) == camera(65536), "explicit snap does not interpolate through an obsolete camera pose");
 }
+
+void movingFloor()
+{
+    playerPose(0);
+    int constexpr floorHit = 0x4000;
+    int constexpr spriteOffset = -256, eyeOffset = -1800;
+    auto placeRider = [&](int floorZ, int floorVelocity, int riderVelocity)
+    {
+        sector[0].floorz = floorZ;
+        localSprite.z = floorZ + spriteOffset;
+        // A rider contacting a descending floor can still have the falling flag.
+        localSprite.flags = kPhysMove | kPhysGravity | kPhysFalling;
+        localXSprite.height = 0;
+        gSpriteHit[localSprite.extra].florhit = floorHit;
+        gMe->zView = floorZ + eyeOffset;
+        zvel[localSprite.index] = riderVelocity;
+        gMe->zViewVel = floorVelocity + 200;
+        gMe->zWeaponVel = floorVelocity - 350;
+        velFloor[0] = floorVelocity;
+    };
+
+    for (int step : {-512, 512})
+    {
+        placeRider(10000, 0, 0);
+        viewInitializePrediction(true);
+        // Reconcile an ACK while the previous interpolation endpoint is still
+        // based on the earlier authoritative floor.
+        int const floorVelocity = step * 256;
+        placeRider(10000 + step, floorVelocity, floorVelocity > 0 ? floorVelocity - 512 : floorVelocity);
+        viewInitializePrediction(false);
+        check(predict.at64 == 0, "a rider on the snapshot floor starts replay without platform velocity");
+        check(predict.at3c == 200 && predict.at44 == -350, "camera and weapon keep velocity relative to the snapshot floor");
+        sector[0].floorz = 10000 + step / 3;
+        for (int fraction : {0, 65536 / 3, 65536})
+        {
+            auto const pose = camera(fraction);
+            check(pose[2] == sector[0].floorz + eyeOffset && pose[11] == sector[0].floorz + spriteOffset,
+                  "both prediction endpoints align with the buffered elevator floor");
+        }
+        placeRider(10000 + step, 0, 0);
+        viewInitializePrediction(false);
+        sector[0].floorz = 10000 + step / 2;
+        check(camera(65536 / 2)[11] == sector[0].floorz + spriteOffset,
+              "the rendered rider stays on the floor while the last movement plays out");
+    }
+
+    // An airborne player's velocity and height are independent of the floor.
+    gSpriteHit[localSprite.extra].florhit = 0;
+    localXSprite.height = 12;
+    zvel[localSprite.index] = -5000;
+    velFloor[0] = 512 * 256;
+    viewInitializePrediction(true);
+    sector[0].floorz += 100;
+    check(predict.at64 == -5000 && camera(65536)[11] == localSprite.z,
+          "a jump keeps its independent velocity and is not carried by the rendered floor");
+}
 }
 
 int main()
 {
     zeroErrorAcknowledgement();
     mouseLookAndDiscontinuity();
+    movingFloor();
     std::printf("camera prediction: %u checks passed (production VIEW initialization and interpolation)\n", checks);
 }

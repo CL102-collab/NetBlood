@@ -114,6 +114,7 @@ struct VIEW {
     char at72; // underwater
     short at73; // sprite flags
     SPRITEHIT at75;
+    int32_t predictionFloorZ;
 };
 
 VIEW gPrevView[kMaxPlayers];
@@ -406,6 +407,16 @@ void viewToggle(int viewMode)
     }
 }
 
+static bool predictionOnSectorFloor(VIEW const &pose)
+{
+    return unsigned(pose.at68) < unsigned(numsectors) && pose.at75.florhit == (0x4000 | pose.at68) && pose.at6a == 0;
+}
+
+static int32_t predictionFloorRenderOffset(VIEW const &pose)
+{
+    return predictionOnSectorFloor(pose) ? sector[pose.at68].floorz - pose.predictionFloorZ : 0;
+}
+
 void viewInitializePrediction(bool resetInterpolation)
 {
     predict.at30 = gMe->q16ang;
@@ -443,6 +454,18 @@ void viewInitializePrediction(bool resetInterpolation)
     predict.at3c = gMe->zViewVel;
     predict.at40 = gMe->zWeapon;
     predict.at44 = gMe->zWeaponVel;
+    if (netPredictActive())
+    {
+        predict.predictionFloorZ = sector[predict.at68].floorz;
+        // Commands replay against the snapshot's fixed floor. Its previous
+        // displacement is no longer a velocity the standing player should carry.
+        if (predictionOnSectorFloor(predict) && velFloor[predict.at68] != 0)
+        {
+            predict.at64 = 0;
+            predict.at3c -= velFloor[predict.at68];
+            predict.at44 -= velFloor[predict.at68];
+        }
+    }
     if (resetInterpolation)
         predictOld = predict;
     if (numplayers != 1 || netPredictActive())
@@ -460,7 +483,9 @@ void viewUpdatePrediction(GINPUT *pInput)
     fakePlayerProcess(gMe, pInput);
     fakeActProcessSprites();
     gMe->pSprite->cstat = bakCstat;
-    if (!netPredictActive())
+    if (netPredictActive())
+        predict.predictionFloorZ = sector[predict.at68].floorz;
+    else
     {
         predictFifo[gPredictTail&255] = predict;
         gPredictTail++;
@@ -945,14 +970,15 @@ void fakeMoveDude(spritetype *pSprite)
     {
         predict.at75.florhit = floorHit;
         predict.at58 += floorZ-bottom;
-        int var44 = predict.at64-velFloor[predict.at68];
+        const int floorVelocity = netPredictActive() ? 0 : velFloor[predict.at68];
+        int var44 = predict.at64-floorVelocity;
         if (var44 > 0)
         {
             actFloorBounceVector(&predict.at5c, &predict.at60, &var44, predict.at68, 0);
             predict.at64 = var44;
             if (klabs(predict.at64) < 0x10000)
             {
-                predict.at64 = velFloor[predict.at68];
+                predict.at64 = floorVelocity;
                 predict.at73 &= ~4;
             }
             else
@@ -4520,9 +4546,13 @@ void viewDrawScreen(bool worldOnly)
             if ((netPredictActive() || (!netIsLive() && numplayers > 1)) && gView == gMe && gPrediction && gMe->pXSprite->health > 0)
             {
                 nSectnum = predict.at68;
+                // Rebase each endpoint from its snapshot floor to the floor
+                // on the buffered world timeline used for this frame.
+                const int32_t oldFloorOffset = netPredictActive() ? predictionFloorRenderOffset(predictOld) : 0;
+                const int32_t floorOffset = netPredictActive() ? predictionFloorRenderOffset(predict) : 0;
                 cX = interpolate(predictOld.at50, predict.at50, gInterpolate);
                 cY = interpolate(predictOld.at54, predict.at54, gInterpolate);
-                cZ = interpolate(predictOld.at38, predict.at38, gInterpolate);
+                cZ = interpolate(predictOld.at38 + oldFloorOffset, predict.at38 + floorOffset, gInterpolate);
                 zDelta = interpolate(predictOld.at34, predict.at34, gInterpolate);
                 cA = interpolateangfix16(predictOld.at30, predict.at30, gInterpolate);
                 q16horiz = interpolate(predictOld.at24, predict.at24, gInterpolate);
@@ -4531,7 +4561,7 @@ void viewDrawScreen(bool worldOnly)
                 v8c = interpolate(predictOld.at8, predict.at8, gInterpolate);
                 v4c = interpolate(predictOld.at1c, predict.at1c, gInterpolate);
                 v48 = interpolate(predictOld.at18, predict.at18, gInterpolate);
-                gViewSpritePredictLoc.z = interpolate(predictOld.at58, predict.at58, gInterpolate);
+                gViewSpritePredictLoc.z = interpolate(predictOld.at58 + oldFloorOffset, predict.at58 + floorOffset, gInterpolate);
             }
             else if (netPredictActive())
             {
