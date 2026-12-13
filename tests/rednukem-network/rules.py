@@ -165,7 +165,9 @@ def main():
     runner.generate(root/'fixture')
     with (root/'fixture'/'fixture.con').open('a') as script:
         script.write('actor 1405 100\nifp 8 strength 0\nifp 32 endofgame 30\nifdead ifhitspace resetplayer\nenda\n')
-    (root/'rotation.txt').write_text('RNET1.MAP\nRNET2.MAP\n')
+    second_map = '#RNET#2.MAP'
+    shutil.copyfile(root/'fixture'/'RNET2.MAP', root/'fixture'/second_map)
+    (root/'rotation.txt').write_text(f'; Test rotation\nRNET1.MAP\n{second_map} ; Second map\n')
     library=runner.build_driver(root)
     with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as probe:
         probe.bind(('127.0.0.1',0));port=probe.getsockname()[1]
@@ -241,8 +243,11 @@ def main():
         result['phases']['intermission']={'start':pause,'after_one_second':still,'reset':reset}
         generation=int(server.status()['map_generation'])
         server.command_text('nextmap')
-        runner.poll_status(server,lambda row:int(row['map_generation'])>generation and map_name(row)=='RNET2.MAP',
+        runner.poll_status(server,lambda row:int(row['map_generation'])>generation and map_name(row)==second_map,
                            'rotation next map',args.timeout)
+        for client in clients:
+            runner.poll_status(client,lambda row:row['state']=='playing' and map_name(row)==second_map,
+                               'clients load the rotation map containing #',args.timeout)
         generation=int(server.status()['map_generation'])
         server.command_text('nextmap')
         runner.poll_status(server,lambda row:int(row['map_generation'])>generation and map_name(row)=='RNET1.MAP',
@@ -277,7 +282,7 @@ def main():
         server.command_text('server_rule timelimit 1\nrestartmap')
         current=server.status()
         generation=int(current['map_generation'])
-        target='RNET1.MAP' if map_name(current)=='RNET2.MAP' else 'RNET2.MAP'
+        target='RNET1.MAP' if map_name(current)==second_map else second_map
         pause=wait_row(server,'NET intermission ',lambda row:row['active']=='1','time-limit ending',args.timeout+65)
         require(12<=int(pause['remaining_seconds'])<=15,'time limit omitted the final countdown')
         runner.poll_status(server,lambda row:int(row['map_generation'])>generation and map_name(row)==target,

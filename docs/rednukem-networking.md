@@ -133,7 +133,7 @@ applies them over the legacy `-cN`, `-m`, and `-tN` options.
 | `-vN`, `-lN` | Select a one-based episode (1–7) and level (1–64). Default `-v1 -l1`. Use an episode and level available in the loaded game. |
 | `-map FILE`, bare `.map` filename | Start on an explicit map in a registered edition. With `-map`, the `.map` suffix is optional. |
 | `-maprotation LIST` | Comma-separated map filenames or episode aliases such as `E1L1,E1L2,arena.map`. Omit padding around commas. |
-| `-maplist FILE` | Read a local rotation file of up to 128 KiB. Use one map per line. Blank lines and comments starting with `#` or `;` are ignored, including comments after a map. Relative paths start from the launch directory. |
+| `-maplist FILE` | Read a local rotation file of up to 128 KiB. Use one map per line. Blank lines and comments starting with `;` are ignored, including comments after a map. The `#` character is preserved in map names. Relative paths start from the launch directory. |
 
 A valid explicit map takes precedence. Otherwise, the server uses the first
 rotation entry if configured, or the selected episode and level. The last

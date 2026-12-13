@@ -407,11 +407,11 @@ integers for numeric server rules. A repeated rule takes its last value.
 | `-episode N` | Co-op episode to play and repeat. Use a valid non-Bloodbath episode from the selected INI, numbered 1–7. Starts at its first map and follows its normal and secret exits. |
 
 Choose at most one of `-map`, `-maplist`, or `-episode`. A rotation file takes
-one map per line, with or without the `.MAP` extension. Blank lines and `#` or
-`;` comments are allowed, including comments after a map name. UTF-8 files
-with a byte order mark are accepted. The initial map and the entries in a
-rotation or selected episode must resolve and pass map validation before the
-server starts listening.
+one map per line, with or without the `.MAP` extension. Blank lines are allowed.
+A `;` starts a comment, including after a map name. A `#` is part of the map
+name. UTF-8 files with a byte order mark are accepted. The initial map and the
+entries in a rotation or selected episode must resolve and pass map validation
+before the server starts listening.
 
 ### Match rules
 

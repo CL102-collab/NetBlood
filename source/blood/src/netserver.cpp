@@ -110,7 +110,7 @@ void loadRotation()
         if (end == std::string::npos) end = text.size();
         std::string item = text.substr(begin, end - begin);
         begin = end + 1;
-        size_t const comment = item.find_first_of("#;");
+        size_t const comment = item.find(';');
         if (comment != std::string::npos) item.resize(comment);
         size_t const first = item.find_first_not_of(" \t\r");
         if (first == std::string::npos) continue;

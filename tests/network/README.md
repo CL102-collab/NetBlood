@@ -277,14 +277,14 @@ For example, run a two-map Bloodbath rotation with a 15-minute or 30-frag limit:
   -weaponsstay permanent -itemsstay markers -monsters none -maplist rotation.txt
 ```
 
-`rotation.txt` contains one map name per line. Blank lines and `#` or `;`
-comments are allowed, including comments after a map name. Only the text
-filename is passed to `-maplist`; put it on the game's search path. The maps
-must be available to the server. A missing client map uses the existing
-automatic download path. The rotation repeats after its last entry.
+`rotation.txt` contains one map name per line. Blank lines are allowed. A `;`
+starts a comment, including after a map name. A `#` is part of the map name.
+Put the text file on the game's search path and pass its filename to `-maplist`.
+The maps must be available to the server. A missing client map uses the
+existing automatic download path. The rotation repeats after its last entry.
 
 ```text
-# Stock-map rotation
+; Stock-map rotation
 E1M1
 E1M2
 ```

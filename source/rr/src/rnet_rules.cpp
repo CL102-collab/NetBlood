@@ -806,7 +806,7 @@ bool parseArgument(int argc,const char* const* argv,int& index)
             {
                 size_t lineEnd=list.find('\n',lineBegin); if (lineEnd==std::string::npos) lineEnd=list.size();
                 std::string line=list.substr(lineBegin,lineEnd-lineBegin);
-                auto comment=line.find_first_of("#;"); if (comment!=std::string::npos) line.erase(comment);
+                auto comment=line.find(';'); if (comment!=std::string::npos) line.erase(comment);
                 auto first=line.find_first_not_of(" \t\r");
                 if (first!=std::string::npos)
                 {

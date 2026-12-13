@@ -240,9 +240,10 @@ def main():
         invalid("maplist-extension", ["-dedicated", "-maplist", "rotation.cfg"], "maplist")
         invalid("maplist-missing", ["-dedicated", "-maplist", "missing.txt"], "missing.txt")
         invalid("maplist-empty", ["-dedicated", "-maplist", "rotation.txt"], "rotation",
-                {"rotation.txt": "\n# Comment\n; Another comment\n  \n"})
-        invalid("maplist-missing-map", ["-dedicated", "-maplist", "rotation.txt"], "NO_SUCH_MAP_4591",
-                {"rotation.txt": "E1M1\nNO_SUCH_MAP_4591\n"})
+                {"rotation.txt": "\n; Comment\n; Another comment\n  \n"})
+        for position, name in (("leading", "#NO_SUCH_MAP_4591"), ("embedded", "NO_SUCH#MAP_4591")):
+            invalid(f"maplist-missing-map-{position}-hash", ["-dedicated", "-maplist", "rotation.txt"], name,
+                    {"rotation.txt": f"E1M1\n{name}\n"})
         invalid("map-maplist-conflict", ["-dedicated", "-map", "E1M1", "-maplist", "rotation.txt"], "map",
                 {"rotation.txt": "E1M1\nE1M2\n"})
         invalid("episode-maplist-conflict", ["-dedicated", "-episode", "1", "-maplist", "rotation.txt"], "episode",
@@ -271,7 +272,7 @@ def main():
                         "-timelimit", "1", "-scorelimit", "25", "-autoaim", "off", "-weaponsstay", "permanent",
                         "-itemsstay", "markers",
                         "-maplist", "rotation.txt"],
-                       {"rotation.txt": b"\xef\xbb\xbf# Real server rotation\r\n\r\n E1M1 \r\n; Comment between maps\r\nE1M2 # inline comment\r\n"})
+                       {"rotation.txt": b"\xef\xbb\xbf; Real server rotation\r\n\r\n E1M1 \r\n; Comment between maps\r\nE1M2 ; inline comment\r\n"})
         server.wait(lambda text: "Dedicated server running:" in text and "NET server_tick=" in text,
                     "configured empty server", args.timeout)
         result["phases"]["empty-server"] = status(server, expected)
