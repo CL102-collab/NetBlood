@@ -24,6 +24,38 @@ static Bytes rooms(unsigned sectors,unsigned sprites,unsigned version)
     return b;
 }
 
+static void testHorizontalPortals()
+{
+    constexpr size_t wallStart = 24 + 2*40;
+    const auto portal = [](Bytes& bytes, unsigned wall, unsigned nextWall, unsigned nextSector)
+    {
+        word(bytes, wallStart + wall*32 + 10, nextWall);
+        word(bytes, wallStart + wall*32 + 12, nextSector);
+    };
+
+    Bytes map = rooms(2, 0, 7);
+    portal(map, 0, 3, 1);
+    portal(map, 3, 1, 0);
+    portal(map, 1, 3, 1);
+    std::string error;
+    assert(rnet::content::validateMap(map, error));
+
+    // The destination sector may differ from the destination wall's owner.
+    portal(map, 0, 3, 0);
+    assert(rnet::content::validateMap(map, error));
+
+    for (auto link : {std::pair<unsigned, unsigned>{6, 0}, {3, 2}, {65535, 0}, {3, 65535}})
+    {
+        Bytes changed = map;
+        portal(changed, 0, link.first, link.second);
+        assert(!rnet::content::validateMap(changed, error));
+    }
+
+    // Rendering follows the target's nextsector even without a reverse link.
+    portal(map, 3, 65535, 65535);
+    assert(!rnet::content::validateMap(map, error));
+}
+
 static void testTwoWallSector()
 {
     constexpr size_t wallStart = 24 + 3*40;
@@ -114,6 +146,7 @@ int main(int argc,char** argv)
         word(extended,0,7);assert(!rnet::content::validateMap(extended,error));
     }
     testTwoWallSector();
+    testHorizontalPortals();
     Bytes tror=rooms(2,0,9);size_t const walls=104;
     // Sector 0's ceiling is joined to sector 1's floor. Each upper wall
     // carries its reciprocal lower-wall index in the v9 lotag/extra fields.

@@ -80,6 +80,50 @@ void rejected(rnet::World& w,const char* why)
     require(!error.empty(),"rejections have diagnostics");
 }
 
+void testHorizontalPortals()
+{
+    auto w = world();
+    w->sectorCount = 2;
+    w->wallCount = 8;
+    w->sectors.resize(w->sectorCount, w->sectors[0]);
+    w->sectors[1].wallptr = 4;
+    w->walls.resize(w->wallCount);
+    w->wallBlend.resize(w->wallCount);
+    w->wallLink.resize(2 * w->wallCount, -1);
+    w->sectorBunch.resize(2 * w->sectorCount, -1);
+    for (int i = 0; i < 4; ++i)
+    {
+        w->walls[4 + i] = w->walls[i];
+        w->walls[4 + i].x += 4096;
+        w->walls[4 + i].point2 += 4;
+    }
+
+    w->walls[1].nextwall = 7; w->walls[1].nextsector = 1;
+    w->walls[7].nextwall = 2; w->walls[7].nextsector = 0;
+    w->walls[2].nextwall = 7; w->walls[2].nextsector = 1;
+    std::string error;
+    require(rnet::validate(encode(*w), error), "bounded directed horizontal portal");
+
+    w->walls[1].nextsector = 0;
+    auto decoded = std::make_unique<rnet::World>();
+    require(rnet::decode(encode(*w), *decoded, error) && decoded->walls[1].nextwall == 7 &&
+            decoded->walls[1].nextsector == 0, "portal preserves independently authored links");
+
+    w->walls[1].nextwall = w->wallCount;
+    rejected(*w, "portal nextwall beyond loaded walls");
+    w->walls[1].nextwall = -1;
+    rejected(*w, "portal with destination sector only");
+    w->walls[1].nextwall = 7;
+    w->walls[1].nextsector = w->sectorCount;
+    rejected(*w, "portal nextsector beyond loaded sectors");
+    w->walls[1].nextsector = -1;
+    rejected(*w, "portal with destination wall only");
+    w->walls[1].nextsector = 0;
+
+    w->walls[7].nextwall = w->walls[7].nextsector = -1;
+    rejected(*w, "portal must not target a solid wall");
+}
+
 void testTwoWallSector()
 {
     auto w = world();
@@ -122,7 +166,7 @@ void testTwoWallSector()
     w->walls[2].nextwall = 6; w->walls[2].nextsector = 1;
     w->walls[6].nextwall = 2; w->walls[6].nextsector = 0;
     w->walls[9].nextwall = 6;
-    rejected(*w, "two-wall sector cannot target two different reciprocal portals");
+    require(rnet::validate(encode(*w), error), "two-wall sector with independent directed links");
 
     w->walls[9].nextwall = 7;
     w->walls[1].nextwall = 8; w->walls[1].nextsector = 2;
@@ -430,8 +474,8 @@ int main()
     }
     w=world(); w->walls[0].point2=4; rejected(*w,"wall point outside array");
     w=world(); w->walls[0].point2=2; rejected(*w,"wall cycle with duplicate predecessor");
-    w=world(); w->walls[0].nextwall=1; w->walls[0].nextsector=0; rejected(*w,"nonreciprocal portal");
     testTwoWallSector();
+    testHorizontalPortals();
     w=world(); w->sectors[0].wallptr=2; rejected(*w,"sector range outside wall array");
     w=world(); w->sprites[0].sectnum=1; rejected(*w,"sprite sector outside loaded world");
     w=world(); w->sprites[4].sectnum=0; rejected(*w,"inconsistent free-list membership");

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
-#include "rnet_map_geometry.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -57,11 +56,6 @@ inline bool validateMap(const std::vector<uint8_t>& bytes, std::string& error)
     }
     if(version==9)for(unsigned bunch=0;bunch<256;++bunch)
         if(bunches[0][bunch]!=bunches[1][bunch])return fail("Map TROR bunch has no matching ceiling or floor");
-    const auto readWall = [&](int wall)
-    {
-        const size_t p = wallStart + size_t(wall)*32;
-        return MapWallLinks{int(word(p+8)), signedWord(p+10), signedWord(p+12)};
-    };
     std::vector<unsigned> incoming(walls,0);
     for (unsigned i=0; i<walls; ++i)
     {
@@ -74,13 +68,12 @@ inline bool validateMap(const std::vector<uint8_t>& bytes, std::string& error)
         if ((nextWall == -1) != (nextSector == -1) || nextWall < -1 || nextSector < -1
             || nextWall >= int(walls) || nextSector >= int(sectors))
             return fail("Map portal index is invalid");
+        // Build uses the horizontal wall and sector links independently.
+        // The target must still have a valid next sector for masked walls.
+        if (nextWall >= 0 && (owner[nextWall] < 0
+            || unsigned(signedWord(wallStart + size_t(nextWall)*32+12)) >= sectors))
+            return fail("Map portal target has no valid next sector");
         const size_t sector = 22 + size_t(owner[i])*40;
-        if (nextWall >= 0 && (owner[nextWall] != nextSector
-            || signedWord(wallStart + size_t(nextWall)*32+10) != int(i)))
-        {
-            if (word(sector+2) != 2 || !isCollapsedPortalSector(int(word(sector)), owner, readWall))
-                return fail("Map portal is not reciprocal");
-        }
         const unsigned overlay = word(p+18);
         if (word(p+16) >= 30720 || (overlay != UINT16_MAX && overlay >= 30720))
             return fail("Map wall tile is invalid");

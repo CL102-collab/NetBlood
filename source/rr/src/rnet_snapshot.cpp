@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "duke3d.h"
 #include "rnet.h"
-#include "rnet_map_geometry.h"
 #include "rnet_snapshot.h"
 #include "rnet_prediction.h"
 #include "rnet_rules.h"
@@ -453,11 +452,6 @@ bool check(const World& w, std::string& error)
             REQUIRE(w.walls[j].point2 >= s.wallptr && w.walls[j].point2 < int(s.wallptr)+s.wallnum, "Wall leaves sector loop");
         }
     }
-    const auto readWall = [&](int wall)
-    {
-        const auto& s = w.walls[wall];
-        return MapWallLinks{s.point2, s.nextwall, s.nextsector};
-    };
     std::vector<uint8_t> incoming(w.wallCount, 0);
     for (int i = 0; i < w.wallCount; ++i)
     {
@@ -466,13 +460,11 @@ bool check(const World& w, std::string& error)
         REQUIRE(++incoming[s.point2] == 1, "Wall loop is not a cycle");
         REQUIRE(optionalIndex(s.nextwall,w.wallCount) && optionalIndex(s.nextsector,w.sectorCount), "Invalid wall portal");
         REQUIRE((s.nextwall == -1) == (s.nextsector == -1), "Incomplete wall portal");
-        if (s.nextwall >= 0 && (w.walls[s.nextwall].nextwall != i || wallSector[s.nextwall] != s.nextsector ||
-                              w.walls[s.nextwall].nextsector != wallSector[i]))
-        {
-            const auto& owner = w.sectors[wallSector[i]];
-            REQUIRE(owner.wallnum == 2 && isCollapsedPortalSector(owner.wallptr,wallSector,readWall),
-                    "Nonreciprocal wall portal");
-        }
+        // Horizontal portal links may be directed. Rendering still follows
+        // the adjacent wall's nextsector when drawing a masked wall.
+        if (s.nextwall >= 0)
+            REQUIRE(wallSector[s.nextwall] >= 0 && index(w.walls[s.nextwall].nextsector,w.sectorCount),
+                    "Wall portal target has no valid next sector");
         REQUIRE(tile(s.picnum) && (s.overpicnum == -1 || tile(s.overpicnum)), "Invalid wall tile");
     }
     for (int i = 0; i < MAXSPRITES; ++i)
