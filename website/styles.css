@@ -34,10 +34,60 @@ h1, h2, h3, h4 {
   line-height: 1.2;
 }
 
-h1 {
+.page-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: .5rem;
   margin-bottom: 2rem;
-  font-size: clamp(3rem, 8vw, 5rem);
+}
+
+h1 {
+  font-size: clamp(2.625rem, 8vw, 5rem);
   letter-spacing: -.055em;
+}
+
+.github-link {
+  display: inline-flex;
+  align-items: center;
+  gap: .375rem;
+  min-height: 2.75rem;
+  font-weight: 600;
+}
+
+.github-icon {
+  flex: 0 0 1.125rem;
+  height: 1.125rem;
+  background: currentColor;
+  mask: url("icons/github.png") center / contain no-repeat;
+}
+
+.intro {
+  max-width: 76ch;
+  color: var(--body);
+}
+
+.screenshots {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 15rem));
+  gap: .75rem;
+  margin: 1rem 0 2.5rem;
+}
+
+.screenshots a {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+}
+
+.screenshots a:hover {
+  border-color: var(--accent);
+}
+
+.screenshots img {
+  display: block;
+  width: 100%;
+  height: auto;
 }
 
 h2 {
@@ -56,6 +106,7 @@ a {
 }
 
 .warning {
+  margin-top: 1rem;
   padding: clamp(1.125rem, 4vw, 1.75rem);
   border: 1px solid #63442b;
   border-left: 4px solid var(--accent);
@@ -63,7 +114,7 @@ a {
   background: #261e17;
 }
 
-.warning h2 {
+.warning h3 {
   display: flex;
   align-items: baseline;
   gap: .55rem;
@@ -78,7 +129,7 @@ a {
   color: var(--body);
 }
 
-.downloads, .changelog {
+.changelog, .command-reference {
   margin-top: 2.5rem;
 }
 
@@ -90,18 +141,18 @@ a {
   margin-top: 1rem;
 }
 
-.download-options input {
+.download-options > input {
   width: 1.125rem;
   height: 1.125rem;
   margin: .25rem 0 0;
   accent-color: var(--accent);
 }
 
-.download-options input, .download-options label {
+.download-options > input, .download-options > label {
   cursor: pointer;
 }
 
-.download-options label {
+.download-options > label {
   justify-self: start;
   color: var(--body);
 }
@@ -121,6 +172,57 @@ a {
 
 #show-niche:checked ~ .download-builds .niche-builds {
   display: grid;
+}
+
+.game-picker {
+  position: relative;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .25rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  margin: 0 0 1rem;
+  padding: .25rem;
+  border: 1px solid #4d453a;
+  border-radius: .6rem;
+  background: var(--surface);
+}
+
+.game-picker:not([hidden]) {
+  display: inline-grid;
+}
+
+.game-picker input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+}
+
+.game-picker label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .375rem;
+  min-height: 2.75rem;
+  padding: .375rem .5rem;
+  border-radius: .35rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.game-picker label:hover {
+  background: var(--line);
+}
+
+.game-picker input:checked + label {
+  background: var(--accent);
+  color: #241409;
+}
+
+.game-picker input:focus-visible + label {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
 }
 
 .niche-builds {
@@ -181,7 +283,7 @@ a {
 .freebsd { --icon: url("icons/freebsd.png"); }
 .netbsd { --icon: url("icons/netbsd.png"); }
 
-.changelog {
+.changelog, .command-reference {
   padding-top: 2.5rem;
   border-top: 1px solid var(--line);
 }
@@ -220,16 +322,22 @@ a {
   color: var(--body);
 }
 
-.release li + li {
+.release li + li, .command-reference li + li {
   margin-top: .375rem;
 }
 
-.release li::marker {
+.release li::marker, .command-reference li::marker {
   color: var(--accent);
 }
 
 .release ul + h4 {
   margin-top: 1.25rem;
+}
+
+.command-reference ol {
+  margin: 1rem 0;
+  padding-inline-start: 1.75rem;
+  color: var(--body);
 }
 
 code {
