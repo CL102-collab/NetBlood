@@ -12,6 +12,11 @@ workflows:
         - 'github/gh-actions-lock@5fa07d19c267d19e29f4341f10fdf7f516375038'
         - 'vmactions/freebsd-vm@c46abacb49f09938ca4e1702d15d836285d694cc'
         - 'vmactions/netbsd-vm@c8a0d7ddb84619a7a8cc4e652efa7950b3fd9f92'
+    '.github/workflows/pages.yml':
+        - 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262'
+        - 'actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b'
+        - 'actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346'
+        - 'actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b'
     '.github/workflows/publish.yml':
         - 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262'
         - 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093'
@@ -21,6 +26,16 @@ dependencies:
         commit: 'sha1-11d5960a326750d5838078e36cf38b85af677262'
         owner_id: 44036562
         repo_id: 197814629
+    'actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b':
+        ref: 'v5.0.0'
+        commit: 'sha1-983d7736d9b0ae728b81ab479565c72886d7745b'
+        owner_id: 44036562
+        repo_id: 513659658
+    'actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346':
+        ref: 'v5.0.1'
+        commit: 'sha1-368f82528645a54fb793d4d04e342629a3f51346'
+        owner_id: 44036562
+        repo_id: 438112499
     'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093':
         ref: 'v4.3.0'
         commit: 'sha1-d3f86a106a0bac45b974a628896c90dbdf5c8093'
@@ -31,6 +46,13 @@ dependencies:
         commit: 'sha1-ea165f8d65b6e75b540449e92b4886f43607fa02'
         owner_id: 44036562
         repo_id: 192625955
+    'actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b':
+        ref: 'v4.0.0'
+        commit: 'sha1-7b1f4a764d45c48632c6b24a0339c27f5614fb0b'
+        owner_id: 44036562
+        repo_id: 496012378
+        uses:
+            - 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02'
     'docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f':
         ref: 'v3.12.0'
         commit: 'sha1-8d2750c68a42422c14e847fe6c8ac0403b4cbd6f'
