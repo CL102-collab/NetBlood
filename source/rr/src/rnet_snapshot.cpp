@@ -443,6 +443,9 @@ bool check(const World& w, std::string& error)
         const auto& s = w.sectors[i];
         REQUIRE(s.wallptr >= 0 && s.wallnum >= 2 && int(s.wallptr)+s.wallnum <= w.wallCount, "Invalid sector wall range");
         REQUIRE(tile(s.ceilingpicnum) && tile(s.floorpicnum), "Invalid sector tile");
+        if (s.wallnum == 2)
+            REQUIRE(w.walls[s.wallptr].point2 == s.wallptr + 1 && w.walls[s.wallptr + 1].point2 == s.wallptr,
+                    "Invalid two-wall sector loop");
         for (int j = s.wallptr; j < int(s.wallptr)+s.wallnum; ++j)
         {
             REQUIRE(wallSector[j] == -1, "Overlapping sector wall ranges");
@@ -463,15 +466,13 @@ bool check(const World& w, std::string& error)
         REQUIRE(++incoming[s.point2] == 1, "Wall loop is not a cycle");
         REQUIRE(optionalIndex(s.nextwall,w.wallCount) && optionalIndex(s.nextsector,w.sectorCount), "Invalid wall portal");
         REQUIRE((s.nextwall == -1) == (s.nextsector == -1), "Incomplete wall portal");
-        const auto& owner = w.sectors[wallSector[i]];
-        if (owner.wallnum == 2)
+        if (s.nextwall >= 0 && (w.walls[s.nextwall].nextwall != i || wallSector[s.nextwall] != s.nextsector ||
+                              w.walls[s.nextwall].nextsector != wallSector[i]))
         {
-            if (i == owner.wallptr)
-                REQUIRE(isCollapsedPortalSector(i,wallSector,readWall), "Two-wall sector does not match an existing portal");
+            const auto& owner = w.sectors[wallSector[i]];
+            REQUIRE(owner.wallnum == 2 && isCollapsedPortalSector(owner.wallptr,wallSector,readWall),
+                    "Nonreciprocal wall portal");
         }
-        else if (s.nextwall >= 0)
-            REQUIRE(w.walls[s.nextwall].nextwall == i && wallSector[s.nextwall] == s.nextsector &&
-                    w.walls[s.nextwall].nextsector == wallSector[i], "Nonreciprocal wall portal");
         REQUIRE(tile(s.picnum) && (s.overpicnum == -1 || tile(s.overpicnum)), "Invalid wall tile");
     }
     for (int i = 0; i < MAXSPRITES; ++i)

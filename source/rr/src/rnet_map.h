@@ -75,14 +75,12 @@ inline bool validateMap(const std::vector<uint8_t>& bytes, std::string& error)
             || nextWall >= int(walls) || nextSector >= int(sectors))
             return fail("Map portal index is invalid");
         const size_t sector = 22 + size_t(owner[i])*40;
-        if (word(sector+2) == 2)
-        {
-            if (i == word(sector) && !isCollapsedPortalSector(int(i), owner, readWall))
-                return fail("Map two-wall sector does not match an existing portal");
-        }
-        else if (nextWall >= 0 && (owner[nextWall] != nextSector
+        if (nextWall >= 0 && (owner[nextWall] != nextSector
             || signedWord(wallStart + size_t(nextWall)*32+10) != int(i)))
-            return fail("Map portal is not reciprocal");
+        {
+            if (word(sector+2) != 2 || !isCollapsedPortalSector(int(word(sector)), owner, readWall))
+                return fail("Map portal is not reciprocal");
+        }
         const unsigned overlay = word(p+18);
         if (word(p+16) >= 30720 || (overlay != UINT16_MAX && overlay >= 30720))
             return fail("Map wall tile is invalid");
@@ -105,7 +103,7 @@ inline bool validateMap(const std::vector<uint8_t>& bytes, std::string& error)
     {
         unsigned point=i,count=0;
         do {visited[point]=true;++count;point=word(wallStart+size_t(point)*32+8);} while(point!=i);
-        if(count<3 && word(22+size_t(owner[i])*40+2)!=2)
+        if(count<2 || (count==2 && word(22+size_t(owner[i])*40+2)!=2))
             return fail("Map wall loop has fewer than three points");
     }
     for (unsigned i=0; i<sprites; ++i)

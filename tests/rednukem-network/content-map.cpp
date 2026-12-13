@@ -67,6 +67,18 @@ static void testTwoWallSector()
     changed = map;
     portal(changed, 0, 6, 2);
     portal(changed, 3, 7, 2);
+    assert(rnet::content::validateMap(changed, error));
+
+    portal(changed, 3, 65535, 65535);
+    portal(changed, 7, 65535, 65535);
+    assert(rnet::content::validateMap(changed, error));
+
+    portal(changed, 0, 65535, 65535);
+    portal(changed, 6, 65535, 65535);
+    assert(rnet::content::validateMap(changed, error));
+
+    word(changed, wallStart + 32 + 8, 0);
+    word(changed, wallStart + 2*32 + 8, 2);
     assert(!rnet::content::validateMap(changed, error));
 }
 

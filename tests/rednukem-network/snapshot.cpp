@@ -123,6 +123,19 @@ void testTwoWallSector()
     w->walls[6].nextwall = 2; w->walls[6].nextsector = 0;
     w->walls[9].nextwall = 6;
     rejected(*w, "two-wall sector cannot target two different reciprocal portals");
+
+    w->walls[9].nextwall = 7;
+    w->walls[1].nextwall = 8; w->walls[1].nextsector = 2;
+    w->walls[7].nextwall = 9; w->walls[7].nextsector = 2;
+    require(rnet::validate(encode(*w), error), "two-wall sector with reciprocal portals");
+
+    w->walls[7].nextwall = w->walls[7].nextsector = -1;
+    w->walls[9].nextwall = w->walls[9].nextsector = -1;
+    require(rnet::validate(encode(*w), error), "two-wall sector with a reciprocal portal and a solid wall");
+
+    w->walls[1].nextwall = w->walls[1].nextsector = -1;
+    w->walls[8].nextwall = w->walls[8].nextsector = -1;
+    require(rnet::validate(encode(*w), error), "two-wall sector with solid walls");
 }
 
 void stagePresentationWorld(const rnet::World& w)
