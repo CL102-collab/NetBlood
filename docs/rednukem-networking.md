@@ -13,6 +13,11 @@ require the same base game edition across players. Duke Nukem 64, NAM/NAPALM,
 World War II GI, and Deer Huntin' are outside this multiplayer port's scope.
 Their existing offline modes remain available.
 
+Servers require validation revision `1` or newer for every map. Revision `1`
+includes updated map and snapshot validators. Earlier protocol 2 clients without
+a revision count as revision `0`. The server rejects their join before offering
+map content and tells them to update Rednukem.
+
 The automated live-game checks use Duke shareware assets with generated test
 maps and CON scripts. RR/RRRA state paths have been reviewed
 in source, but their commercial game assets were unavailable for runtime

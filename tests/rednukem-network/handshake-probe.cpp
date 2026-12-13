@@ -11,15 +11,18 @@
 
 int main(int argc, char** argv)
 {
-    if (argc != 3 || enet_initialize()) return 2;
+    if (argc != 4 || enet_initialize()) return 2;
     std::string const mode = argv[2];
+    bool const legacyValidation = mode == "legacy-validation";
+    uint32_t const protocolVersion = legacyValidation ? 2 : rnet::Protocol;
     ENetHost* host = enet_host_create(nullptr, 1, 3, 0, 0);
     if (!host) return 2;
     ENetAddress address{};
     address.port = uint16_t(std::atoi(argv[1]));
     char loopback[] = "127.0.0.1";
     enet_address_set_host(&address, loopback);
-    ENetPeer* peer = enet_host_connect(host, &address, 3, 0);
+    // Older clients use the protocol number as ENet connect data.
+    ENetPeer* peer = enet_host_connect(host, &address, 3, legacyValidation ? protocolVersion : rnet::ClientConnectData);
     uint32_t const deadline = enet_time_get() + 10000;
     std::string rejection;
     bool unexpectedWelcome = false;
@@ -31,16 +34,16 @@ int main(int argc, char** argv)
         netwire::Reader message(event.packet->data, event.packet->dataLength);
         uint32_t const magic = message.u32(), protocol = message.u32(), map = message.u32(), tick = message.u32();
         uint8_t const type = message.u8();
-        if (magic == 0x314d4e52 && protocol == rnet::Protocol && type == rnet::Hello)
+        if (magic == 0x314d4e52 && protocol == protocolVersion && type == rnet::Hello)
         {
-            uint32_t const version = mode == "version" ? rnet::Protocol - 1 : rnet::Protocol;
+            uint32_t const version = mode == "version" ? protocolVersion - 1 : protocolVersion;
             netwire::Writer reply;
             reply.u32(magic); reply.u32(version); reply.u32(map); reply.u32(tick); reply.u8(rnet::Authenticate);
             if (mode != "malformed")
             {
                 reply.u32(version);
                 reply.text("Untrusted", 31);
-                reply.text(mode == "missing-password" ? "" : "incorrect", 128);
+                reply.text(legacyValidation ? argv[3] : mode == "missing-password" ? "" : "incorrect", 128);
             }
             ENetPacket* packet = enet_packet_create(reply.data.data(), reply.data.size(), ENET_PACKET_FLAG_RELIABLE);
             enet_peer_send(peer, 0, packet);
@@ -56,8 +59,9 @@ int main(int argc, char** argv)
     enet_host_destroy(host);
     enet_deinitialize();
     std::string const expected = mode == "malformed" ? "Invalid authentication" : mode == "version" ? "protocol mismatch"
-        : mode == "missing-password" ? "password required" : "Incorrect server password";
-    if (unexpectedWelcome || rejection.find(expected) == std::string::npos)
+        : mode == "missing-password" ? "password required" : legacyValidation ? "Update Rednukem" : "Incorrect server password";
+    if (unexpectedWelcome || rejection.find(expected) == std::string::npos
+        || (legacyValidation && rejection.find("validation revision 1") == std::string::npos))
     {
         std::fprintf(stderr, "FAIL mode=%s welcome=%d rejection=%s\n", mode.c_str(), unexpectedWelcome, rejection.c_str());
         return 1;

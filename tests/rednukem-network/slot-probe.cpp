@@ -20,7 +20,7 @@ int main(int argc, char** argv)
     if (!host) return 2;
     ENetAddress address{}; address.port = uint16_t(std::atoi(argv[1]));
     char loopback[] = "127.0.0.1"; enet_address_set_host(&address, loopback);
-    for (unsigned i = 0; i < count; ++i) if (!enet_host_connect(host, &address, 3, 0)) return 2;
+    for (unsigned i = 0; i < count; ++i) if (!enet_host_connect(host, &address, 3, rnet::ClientConnectData)) return 2;
     uint32_t const deadline = enet_time_get() + 90000;
     unsigned welcomeMask = 0, welcomed = 0;
     fcntl(STDIN_FILENO, F_SETFL, fcntl(STDIN_FILENO, F_GETFL) | O_NONBLOCK);

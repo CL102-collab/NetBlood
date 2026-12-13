@@ -46,6 +46,7 @@ constexpr unsigned HistorySize = 32;
 struct Command { uint32_t sequence = 0; input_t input{}; };
 struct Slot {
     ENetPeer* peer = nullptr;
+    uint16_t validationRevision = 0;
     bool authenticated = false, ready = false, contentPrepared = false;
     uint32_t joined = 0, lastInput = 0, applied = 0, acknowledged = 0, rateAt = 0;
     unsigned rateCount = 0;
@@ -413,6 +414,10 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
             if (!in.end()) { reject(sender, "Invalid authentication packet"); return; }
             if (version != Protocol) { reject(sender, "Network protocol mismatch. Update Rednukem and reconnect."); return; }
             if (password != serverPassword) { reject(sender, password.empty() ? "Server password required" : "Incorrect server password"); return; }
+            if (slot.validationRevision < ValidationRevision) {
+                reject(sender, "Update Rednukem to join (validation revision " + std::to_string(ValidationRevision) + " required).");
+                return;
+            }
             std::string clean = name;
             for (char& c : clean) if (uint8_t(c) < 32 || c == 127) c = ' ';
             slot.authenticated = true; slot.joined = timerGetTicks();
@@ -626,7 +631,7 @@ void beginConnect() {
     g_netClient->packetCopies = packetCopies;
     g_netClient->maximumPacketSize = MaxPacketBytes;
     g_netClient->maximumWaitingData = 2 * MaxPacketBytes;
-    g_netClientPeer = enet_host_connect(g_netClient, &address, 3, Protocol);
+    g_netClientPeer = enet_host_connect(g_netClient, &address, 3, ClientConnectData);
     if (!g_netClientPeer) { disconnect("Could not connect to server"); return; }
     enet_peer_timeout(g_netClientPeer, 16, 10000, 30000);
     running = true; g_networkMode = NET_CLIENT;
@@ -948,6 +953,8 @@ void pump() {
                     while (p < capacity && (slots[p].peer || slots[p].authenticated)) ++p;
                     if (p == capacity) { netwire::Writer out; out.text("Server full", 1024); transmit(event.peer, Reject, out.data, true); enet_peer_disconnect_later(event.peer, 2); continue; }
                     slots[p] = Slot{}; slots[p].peer = event.peer; slots[p].lastInput = timerGetTicks();
+                    if ((event.data & 0xffff0000u) == ValidationRevisionTag)
+                        slots[p].validationRevision = uint16_t(event.data);
                     event.peer->data = reinterpret_cast<void*>(intptr_t(p + 1));
                     enet_peer_timeout(event.peer, 16, 10000, 30000);
                     netwire::Writer out; out.u32(Protocol); out.text(s_buildRev, 128); transmit(event.peer, Hello, out.data, true);

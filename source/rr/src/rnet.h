@@ -14,6 +14,9 @@ namespace rnet
 namespace rules { struct HostSettings; }
 
 constexpr uint32_t Protocol = 2;
+constexpr uint16_t ValidationRevision = 1; // Expanded map and snapshot validation.
+constexpr uint32_t ValidationRevisionTag = 0x524e0000; // ENet connect data carries the revision in the low 16 bits.
+constexpr uint32_t ClientConnectData = ValidationRevisionTag | ValidationRevision;
 constexpr unsigned TickRate = 30;
 constexpr size_t MaxMessage = 16u * 1024u * 1024u;
 enum Message : uint8_t

@@ -35,6 +35,7 @@ Failure, require, records = shared.Failure, shared.require, shared.records
 
 KEY_CONSOLE = 53  # SDL_SCANCODE_GRAVE
 KEY_ENTER = 40  # SDL_SCANCODE_RETURN
+FIXTURE_PASSWORD = 'fixture-password'
 
 
 def build_driver(output):
@@ -72,7 +73,7 @@ def build_driver(output):
 class Game(shared.Game):
     """Reuse ordinary SDL FIFO events and device audit, without changing game state."""
     def __init__(self, name, args, root, library, port=None, dedicated=False, playback=False,
-                 capacity=8, password='fixture-password', extra_arguments=(),
+                 capacity=8, password=FIXTURE_PASSWORD, extra_arguments=(),
                  network_options=True, autoexec_extra='', launch_arguments=None, audio=False, capture_audio=False,
                  startup_music=False):
         self.name = name
@@ -369,8 +370,8 @@ def check_handshakes(server, port, root):
                 '-pthread', '-o', str(probe)] + shlex.split(os.environ.get('LDFLAGS', ''))
     subprocess.run(command, check=True)
     result = []
-    for mode in ('malformed', 'version', 'missing-password', 'wrong-password'):
-        completed = subprocess.run([str(probe), str(port), mode], stdout=subprocess.PIPE,
+    for mode in ('malformed', 'version', 'missing-password', 'wrong-password', 'legacy-validation'):
+        completed = subprocess.run([str(probe), str(port), mode, FIXTURE_PASSWORD], stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, timeout=15)
         text = completed.stdout.decode(errors='replace')
         (root / f'handshake-{mode}.log').write_text(text)
