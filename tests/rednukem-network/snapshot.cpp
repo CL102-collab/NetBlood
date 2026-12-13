@@ -77,6 +77,51 @@ void rejected(rnet::World& w,const char* why)
     require(!error.empty(),"rejections have diagnostics");
 }
 
+void testTwoWallSector()
+{
+    auto w = world();
+    w->sectorCount = 3;
+    w->wallCount = 10;
+    w->sectors.resize(w->sectorCount, w->sectors[0]);
+    w->walls.resize(w->wallCount);
+    w->wallBlend.resize(w->wallCount);
+    w->wallLink.resize(2 * w->wallCount, -1);
+    w->sectorBunch.resize(2 * w->sectorCount, -1);
+
+    w->sectors[1].wallptr = 4;
+    for (int i = 0; i < 4; ++i)
+    {
+        auto& next = w->walls[4 + i];
+        next = w->walls[i];
+        next.x += 4096;
+        next.point2 += 4;
+    }
+    w->walls[1].nextwall = 7; w->walls[1].nextsector = 1;
+    w->walls[7].nextwall = 1; w->walls[7].nextsector = 0;
+
+    // The collapsed sector shares the edge between two ordinary sectors.
+    auto& collapsed = w->sectors[2];
+    collapsed.wallptr = 8;
+    collapsed.wallnum = 2;
+    collapsed.ceilingz = collapsed.floorz = 8192;
+    w->walls[8] = w->walls[7]; w->walls[8].point2 = 9;
+    w->walls[9] = w->walls[1]; w->walls[9].point2 = 8;
+
+    std::string error;
+    require(rnet::validate(encode(*w), error), "two-wall sector alongside a reciprocal portal");
+
+    w->walls[8].point2 = 8;
+    w->walls[9].point2 = 9;
+    rejected(*w, "two-wall sector must form one cycle");
+    w->walls[8].point2 = 9;
+    w->walls[9].point2 = 8;
+
+    w->walls[2].nextwall = 6; w->walls[2].nextsector = 1;
+    w->walls[6].nextwall = 2; w->walls[6].nextsector = 0;
+    w->walls[9].nextwall = 6;
+    rejected(*w, "two-wall sector cannot target two different reciprocal portals");
+}
+
 void stagePresentationWorld(const rnet::World& w)
 {
     numsectors = int16_t(w.sectorCount);
@@ -333,6 +378,7 @@ int main()
     w=world(); w->walls[0].point2=4; rejected(*w,"wall point outside array");
     w=world(); w->walls[0].point2=2; rejected(*w,"wall cycle with duplicate predecessor");
     w=world(); w->walls[0].nextwall=1; w->walls[0].nextsector=0; rejected(*w,"nonreciprocal portal");
+    testTwoWallSector();
     w=world(); w->sectors[0].wallptr=2; rejected(*w,"sector range outside wall array");
     w=world(); w->sprites[0].sectnum=1; rejected(*w,"sprite sector outside loaded world");
     w=world(); w->sprites[4].sectnum=0; rejected(*w,"inconsistent free-list membership");

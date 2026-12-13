@@ -23,6 +23,53 @@ static Bytes rooms(unsigned sectors,unsigned sprites,unsigned version)
     }
     return b;
 }
+
+static void testTwoWallSector()
+{
+    constexpr size_t wallStart = 24 + 3*40;
+    constexpr size_t firstShortWall = wallStart + 6*32;
+    constexpr size_t secondShortWall = wallStart + 7*32;
+    constexpr size_t spriteCount = wallStart + 8*32;
+
+    Bytes map = rooms(3, 0, 7);
+    map.resize(spriteCount + 2);
+    word(map, 24 + 2*40, 2);
+    word(map, wallStart - 2, 8);
+    word(map, spriteCount, 0);
+    word(map, secondShortWall + 8, 6);
+
+    auto portal = [](Bytes& bytes, unsigned wall, unsigned nextWall, unsigned nextSector)
+    {
+        word(bytes, wallStart + wall*32 + 10, nextWall);
+        word(bytes, wallStart + wall*32 + 12, nextSector);
+    };
+    portal(map, 0, 3, 1);
+    portal(map, 3, 0, 0);
+    portal(map, 6, 0, 0);
+    portal(map, 7, 3, 1);
+
+    std::string error;
+    assert(rnet::content::validateMap(map, error));
+
+    Bytes changed = map;
+    word(changed, firstShortWall + 8, 6);
+    word(changed, secondShortWall + 8, 7);
+    assert(!rnet::content::validateMap(changed, error));
+
+    changed = map;
+    portal(changed, 7, 4, 1);
+    assert(!rnet::content::validateMap(changed, error));
+
+    changed = map;
+    portal(changed, 7, 8, 1);
+    assert(!rnet::content::validateMap(changed, error));
+
+    changed = map;
+    portal(changed, 0, 6, 2);
+    portal(changed, 3, 7, 2);
+    assert(!rnet::content::validateMap(changed, error));
+}
+
 int main(int argc,char** argv)
 {
     std::string error;
@@ -44,6 +91,7 @@ int main(int argc,char** argv)
         assert(rnet::content::validateMap(extended,error));
         word(extended,0,7);assert(!rnet::content::validateMap(extended,error));
     }
+    testTwoWallSector();
     Bytes tror=rooms(2,0,9);size_t const walls=104;
     // Sector 0's ceiling is joined to sector 1's floor. Each upper wall
     // carries its reciprocal lower-wall index in the v9 lotag/extra fields.

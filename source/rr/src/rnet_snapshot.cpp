@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "duke3d.h"
 #include "rnet.h"
+#include "rnet_map_geometry.h"
 #include "rnet_snapshot.h"
 #include "rnet_prediction.h"
 #include "rnet_rules.h"
@@ -440,7 +441,7 @@ bool check(const World& w, std::string& error)
     for (int i = 0; i < w.sectorCount; ++i)
     {
         const auto& s = w.sectors[i];
-        REQUIRE(s.wallptr >= 0 && s.wallnum >= 3 && int(s.wallptr)+s.wallnum <= w.wallCount, "Invalid sector wall range");
+        REQUIRE(s.wallptr >= 0 && s.wallnum >= 2 && int(s.wallptr)+s.wallnum <= w.wallCount, "Invalid sector wall range");
         REQUIRE(tile(s.ceilingpicnum) && tile(s.floorpicnum), "Invalid sector tile");
         for (int j = s.wallptr; j < int(s.wallptr)+s.wallnum; ++j)
         {
@@ -449,6 +450,11 @@ bool check(const World& w, std::string& error)
             REQUIRE(w.walls[j].point2 >= s.wallptr && w.walls[j].point2 < int(s.wallptr)+s.wallnum, "Wall leaves sector loop");
         }
     }
+    const auto readWall = [&](int wall)
+    {
+        const auto& s = w.walls[wall];
+        return MapWallLinks{s.point2, s.nextwall, s.nextsector};
+    };
     std::vector<uint8_t> incoming(w.wallCount, 0);
     for (int i = 0; i < w.wallCount; ++i)
     {
@@ -457,7 +463,13 @@ bool check(const World& w, std::string& error)
         REQUIRE(++incoming[s.point2] == 1, "Wall loop is not a cycle");
         REQUIRE(optionalIndex(s.nextwall,w.wallCount) && optionalIndex(s.nextsector,w.sectorCount), "Invalid wall portal");
         REQUIRE((s.nextwall == -1) == (s.nextsector == -1), "Incomplete wall portal");
-        if (s.nextwall >= 0)
+        const auto& owner = w.sectors[wallSector[i]];
+        if (owner.wallnum == 2)
+        {
+            if (i == owner.wallptr)
+                REQUIRE(isCollapsedPortalSector(i,wallSector,readWall), "Two-wall sector does not match an existing portal");
+        }
+        else if (s.nextwall >= 0)
             REQUIRE(w.walls[s.nextwall].nextwall == i && wallSector[s.nextwall] == s.nextsector &&
                     w.walls[s.nextwall].nextsector == wallSector[i], "Nonreciprocal wall portal");
         REQUIRE(tile(s.picnum) && (s.overpicnum == -1 || tile(s.overpicnum)), "Invalid wall tile");

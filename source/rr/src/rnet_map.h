@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "rnet_map_geometry.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -33,13 +34,13 @@ inline bool validateMap(const std::vector<uint8_t>& bytes, std::string& error)
     if (sprites > maxSprites || spriteStart + size_t(sprites)*44u != bytes.size())
         return fail("Map sprite count or trailing data is invalid");
     if (signedWord(18) < 0 || word(18) >= sectors) return fail("Map start sector is invalid");
-    std::vector<int> owner(walls, -1);
+    std::vector<int16_t> owner(walls, -1);
     bool bunches[2][256]{};
     for (unsigned i=0; i<sectors; ++i)
     {
         size_t const p = 22 + size_t(i)*40;
         unsigned const first = word(p), count = word(p+2);
-        if (count < 3 || first >= walls || count > walls-first)
+        if (count < 2 || first >= walls || count > walls-first)
             return fail("Map sector wall range is invalid");
         if (word(p+16) >= 30720 || word(p+24) >= 30720)
             return fail("Map sector tile is invalid");
@@ -48,11 +49,16 @@ inline bool validateMap(const std::vector<uint8_t>& bytes, std::string& error)
         for (unsigned j=first; j<first+count; ++j)
         {
             if (owner[j] != -1) return fail("Map sector wall ranges overlap");
-            owner[j] = int(i);
+            owner[j] = int16_t(i);
         }
     }
     if(version==9)for(unsigned bunch=0;bunch<256;++bunch)
         if(bunches[0][bunch]!=bunches[1][bunch])return fail("Map TROR bunch has no matching ceiling or floor");
+    const auto readWall = [&](int wall)
+    {
+        const size_t p = wallStart + size_t(wall)*32;
+        return MapWallLinks{int(word(p+8)), signedWord(p+10), signedWord(p+12)};
+    };
     std::vector<unsigned> incoming(walls,0);
     for (unsigned i=0; i<walls; ++i)
     {
@@ -65,7 +71,13 @@ inline bool validateMap(const std::vector<uint8_t>& bytes, std::string& error)
         if ((nextWall == -1) != (nextSector == -1) || nextWall < -1 || nextSector < -1
             || nextWall >= int(walls) || nextSector >= int(sectors))
             return fail("Map portal index is invalid");
-        if (nextWall >= 0 && (owner[nextWall] != nextSector
+        const size_t sector = 22 + size_t(owner[i])*40;
+        if (word(sector+2) == 2)
+        {
+            if (i == word(sector) && !isCollapsedPortalSector(int(i), owner, readWall))
+                return fail("Map two-wall sector does not match an existing portal");
+        }
+        else if (nextWall >= 0 && (owner[nextWall] != nextSector
             || signedWord(wallStart + size_t(nextWall)*32+10) != int(i)))
             return fail("Map portal is not reciprocal");
         if (word(p+16) >= 30720 || word(p+18) >= 30720) return fail("Map wall tile is invalid");
@@ -77,7 +89,7 @@ inline bool validateMap(const std::vector<uint8_t>& bytes, std::string& error)
             unsigned const opposite=1-cf;
             if(!(word(other+14)&(1024u<<opposite))||signedWord(other+26+opposite*4)!=int(i))
                 return fail("Map TROR wall link is not reciprocal");
-            size_t const sector=22+size_t(owner[i])*40,otherSector=22+size_t(owner[link])*40;
+            size_t const otherSector=22+size_t(owner[link])*40;
             if(!(word(sector+12+cf*2)&1024)||!(word(otherSector+12+opposite*2)&1024)
                 ||bytes[sector+22+cf*8]!=bytes[otherSector+22+opposite*8])
                 return fail("Map TROR wall link crosses unrelated bunches");
@@ -88,7 +100,8 @@ inline bool validateMap(const std::vector<uint8_t>& bytes, std::string& error)
     {
         unsigned point=i,count=0;
         do {visited[point]=true;++count;point=word(wallStart+size_t(point)*32+8);} while(point!=i);
-        if(count<3)return fail("Map wall loop has fewer than three points");
+        if(count<3 && word(22+size_t(owner[i])*40+2)!=2)
+            return fail("Map wall loop has fewer than three points");
     }
     for (unsigned i=0; i<sprites; ++i)
     {
