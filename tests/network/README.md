@@ -355,9 +355,13 @@ use without `-dedicated` are also rejected.
 Real ENet probes request different autoaim and difficulty values in their
 profiles. The authoritative profiles retain the server's configured values
 with `off`, `on`, or `hitscan`. The test verifies player choice with explicit
-`unset` and with the default. In the default case, two clients join with
+`unset` and with the dedicated default. In the default case, two clients join with
 different saved preferences. One player's change affects only that player and
 survives a map restart and reconnect.
+Two graphical servers launched with `-server` check `-autoaim unset` and
+`-autoaim hitscan`. The host and client keep distinct preferences in `unset`,
+and Hitscan Only applies to both. The test rechecks both cases after a map
+restart.
 The output retains exact command lines, process logs, statuses and a binary
 hash in `result.json`. It tests console authority enforcement; the separate
 menu guards are not exercised by synthetic menu navigation.

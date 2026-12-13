@@ -107,6 +107,8 @@ text-format maps are unsupported.
 The listen suite starts a session through Host a Game and joins it through
 Join a Game. It covers retrying after an occupied port, applying the selected
 player limit, map and game rules, and ending the session from the menu.
+It selects Auto Aim **Unset** in the host menu and checks independent host and
+client preferences, enforcement of a fixed mode, and preference restoration.
 Its command-line host case checks movement and camera motion after a remote player
 joins, three reconnects in the same client process across map changes, and a
 graphical player using slot 15 while fourteen additional ENet peers hold the

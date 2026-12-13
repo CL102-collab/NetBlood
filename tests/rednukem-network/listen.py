@@ -23,7 +23,7 @@ KEY_W = 26
 
 
 def check_menu_host(args, root, library, port, games):
-    host = Game('menu-host', args, root, library, launch_arguments=[], password='')
+    host = Game('menu-host', args, root, library, launch_arguments=[], password='', autoexec_extra='cl_autoaim 3\n')
     games.append(host)
     poll_status(host, lambda row: row['role'] == 'offline', 'offline menu', args.timeout)
 
@@ -55,6 +55,10 @@ def check_menu_host(args, root, library, port, games):
     tap(host, KEY_DOWN, KEY_DOWN, KEY_RIGHT)
     tap(host, KEY_DOWN, KEY_RIGHT, KEY_DOWN, KEY_RIGHT)
 
+    # More Rules -> Auto Aim. Cycle from the default Off through to Unset.
+    tap(host, KEY_END, KEY_UP, KEY_ENTER, KEY_END, KEY_UP, KEY_UP)
+    tap(host, KEY_RIGHT, KEY_RIGHT, KEY_RIGHT, KEY_ESCAPE)
+
     # A busy UDP port should leave the host offline and preserve the menu settings for retry.
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as busy_port:
         busy_port.bind(('0.0.0.0', port))
@@ -72,9 +76,11 @@ def check_menu_host(args, root, library, port, games):
     require(Path(state['map']).name.upper() == 'RNET2.MAP', f'host menu selected the wrong map: {state}')
     settings = records(host.text(), 'NET rules ')[-1]
     require(settings['gametype'] == 'teams' and settings['friendly_fire'] == '1' and
-            settings['weapon_mode'] == '2', f'host menu did not apply game rules: {settings}')
+            settings['weapon_mode'] == '2' and settings['autoaim'] == 'unset',
+            f'host menu did not apply game rules: {settings}')
 
-    client = Game('menu-host-client', args, root, library, launch_arguments=[], password='')
+    client = Game('menu-host-client', args, root, library, launch_arguments=[], password='',
+                  autoexec_extra='cl_autoaim 2\n')
     games.append(client)
     poll_status(client, lambda row: row['role'] == 'offline', 'offline menu', args.timeout)
     # Multiplayer -> Join a Game -> Port -> Connect.
@@ -85,13 +91,37 @@ def check_menu_host(args, root, library, port, games):
                          'peer joins menu-hosted game', args.timeout)
     require(state['map'] == joined['map'], 'host and client loaded different maps')
 
+    def expect_autoaim(rule, host_mode, client_mode):
+        expected = {'0': host_mode, '1': client_mode}
+        for game in (host, client):
+            def observed(row):
+                text = game.text()
+                modes = {player['player']: player['mode'] for player in records(text, 'NET autoaim ')}
+                return (row['state'] == 'playing' and records(text, 'NET rules ')[-1]['autoaim'] == rule
+                        and modes == expected)
+            poll_status(game, observed, f'{rule} Auto Aim with player modes {expected}', args.timeout)
+        return expected
+
+    initial_aim = expect_autoaim('unset', '3', '2')
+    host.command_text('cl_autoaim 1')
+    client.command_text('cl_autoaim 0')
+    changed_aim = expect_autoaim('unset', '1', '0')
+    host.command_text('server_rule autoaim hitscan')
+    fixed_aim = expect_autoaim('2', '2', '2')
+    for game in (host, client):
+        game.command_text('cl_autoaim 3')
+        require('cl_autoaim: controlled by server.' in game.text(), f'{game.name}: fixed Auto Aim was editable')
+    host.command_text('server_rule autoaim unset')
+    restored_aim = expect_autoaim('unset', '1', '0')
+
     # End Game is the second-last item in the in-game menu.
     tap(host, KEY_ESCAPE, KEY_END, KEY_UP, KEY_ENTER, KEY_Y)
     poll_status(host, lambda row: row['role'] == 'offline', 'host ends game from menu', args.timeout)
     poll_status(client, lambda row: row['role'] == 'offline', 'peer disconnects after host ends game', args.timeout)
     client.stop()
     host.stop()
-    return {'server': server, 'settings': settings, 'host': state, 'client': joined}
+    return {'server': server, 'settings': settings, 'host': state, 'client': joined,
+            'autoaim': {'initial': initial_aim, 'changed': changed_aim, 'fixed': fixed_aim, 'restored': restored_aim}}
 
 
 def position(game, slot):

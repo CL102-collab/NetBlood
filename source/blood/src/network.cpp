@@ -1019,7 +1019,8 @@ int serverAutoAim()
 int serverPlayerAutoAim(int player)
 {
     int const mode = serverAutoAim();
-    return mode == kNetAutoAimUnset ? slots[player].autoAimPreference : mode;
+    if (mode != kNetAutoAimUnset) return mode;
+    return !gDedicated && player == myconnectindex ? ClipRange(gAutoAim, 0, 3) : slots[player].autoAimPreference;
 }
 int serverPlayerSkill()
 {
@@ -3043,25 +3044,30 @@ bool netIsDemoPlayback()
 { return demoPlayback; }
 int netLocalAutoAim()
 {
+    if (netCanSetLocalAutoAim()) return gAutoAim;
     if (netIsServer()) return serverAutoAim();
-    if (netIsClient() && !netCanSetLocalAutoAim()) return gProfile[myconnectindex].nAutoAim;
+    if (netIsClient()) return gProfile[myconnectindex].nAutoAim;
     return gAutoAim;
 }
 bool netCanSetLocalAutoAim()
 {
+    if (netIsServer()) return !gDedicated && listenAutoAim == kNetAutoAimUnset;
     return netIsClient() && !demoPlayback && clientSnapshotReady && clientTransportConnected
         && clientServerRules.usePlayerAutoAim;
 }
 bool netSetLocalAutoAim(int mode)
 {
+    if (!netCanSetLocalAutoAim() || mode < 0 || mode > 3) return false;
+    if (!netIsServer())
+    {
 #ifndef NETCODE_DISABLE
-    if (!netCanSetLocalAutoAim() || mode < 0 || mode > 3 || !sendAutoAimPreference(uint8_t(mode))) return false;
+        if (!sendAutoAimPreference(uint8_t(mode))) return false;
+#else
+        return false;
+#endif
+    }
     gAutoAim = mode;
     return true;
-#else
-    UNREFERENCED_PARAMETER(mode);
-    return false;
-#endif
 }
 bool netValidatePassword(const char* value, std::string& error)
 {
@@ -3384,7 +3390,6 @@ void netResetToSinglePlayer(bool resetMenu)
 }
 void netInitialize(bool bConsole)
 {
-    UNREFERENCED_PARAMETER(bConsole);
     netApplyStunOption();
     NETWORKMODE mode = gNetMode;
     if (mode != NETWORK_NONE)
@@ -3398,6 +3403,8 @@ void netInitialize(bool bConsole)
     netDeinitialize();
     gNetMode           = mode;
     gInitialNetPlayers = maxPlayers;
+    if (bConsole && mode == NETWORK_SERVER && !gDedicated)
+        listenAutoAim = netServerSettings().autoAim;
     contentCRC         = netContentCRC();
     addonProfileError.clear();
     serverAddonManifest.clear();
@@ -4495,7 +4502,7 @@ void netBroadcastNewGame(int coopLives, int autoAim)
         return;
     }
     listenCoopLives = ClipRange(coopLives, 0, 255);
-    listenAutoAim = ClipRange(autoAim, 0, 2);
+    listenAutoAim = ClipRange(autoAim, kNetAutoAimUnset, 2);
     gGameOptions.nGameType   = settings.gameType;
     gGameOptions.nEpisode    = settings.episodeId;
     gGameOptions.nLevel      = settings.levelId;

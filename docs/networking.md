@@ -75,12 +75,13 @@ device, leaves all player slots available, and continues running after everyone
 disconnects. A joining client loads the map and receives a complete snapshot
 before entering play while the server continues running.
 
-Dedicated servers default to `-autoaim unset`. Each player starts with their
-saved Auto Aim preference and can change it during play in
-**Options → Game Setup → Auto Aim** or with `cl_autoaim 0` to turn it off. Use
-`-autoaim off|on|hitscan` to set the same mode for every player.
-Listen hosts choose **Off** (default), **On**, or **Hitscan Only** for all players
-on the multiplayer setup screen before choosing **Start Game**.
+Listen hosts can choose **Off** (default), **On**, **Hitscan Only**, or **Unset**
+under **Auto Aim** on the multiplayer setup screen before choosing **Start Game**.
+Both graphical and dedicated servers accept `-autoaim unset|off|on|hitscan`.
+With **Unset** (the dedicated default), every player, including the listen
+host, starts with their saved Auto Aim preference and can change it during play
+in **Options → Game Setup → Auto Aim** or with `cl_autoaim 0` to turn it off.
+The other three modes apply to every player.
 
 Add `-password "crypt key"` to a dedicated or graphical server launch to require a
 password. On a running graphical host, use `password "crypt key"` in the
@@ -388,7 +389,7 @@ integers for numeric server rules. A repeated rule takes its last value.
 
 | Option | Values and defaults |
 | --- | --- |
-| `-dedicated` | Starts a headless server. Required for the dedicated match-rule flags below. |
+| `-dedicated` | Starts a headless server. The match-rule flags below require it except for `-autoaim`, which also works with `-server`. |
 | `-maxplayers N`, `-server N` | Player capacity 1–16, default 8 in dedicated mode. Supply the same capacity if using both forms. `-server N` by itself starts a graphical host. |
 | `-port PORT` | UDP listen port 1–65535, default 23513. The server listens on all interfaces. |
 | `-password TEXT` | Case-sensitive, up to 128 bytes, with spaces allowed and control characters excluded. Omit it or use `-password ""` for an open server. Use this flag to set a dedicated server's password. |
@@ -416,7 +417,7 @@ before the server starts listening.
 | --- | --- |
 | `-timelimit MINUTES` | 0–10080 minutes per map. `0` (default) means unlimited. |
 | `-scorelimit N` | 0–2147483647. `0` (default) means unlimited. A nonzero limit requires Bloodbath (individual frags) or teams (team score). |
-| `-autoaim MODE` | `unset` (default) lets each player choose their own mode. `off`, `on`, and `hitscan` (Hitscan Only) set one mode for all players. |
+| `-autoaim MODE` | `unset` (dedicated default) lets each player choose their own mode. `off` (graphical host default), `on`, and `hitscan` (Hitscan Only) set one mode for all players. |
 | `-weaponsstay MODE` | `norespawn`, `permanent` (default), `respawn`, or `markers`. |
 | `-itemsstay MODE` | `norespawn` (default), `respawn`, or `markers`. |
 | `-monsters MODE`, `-nodudes` | `none`, `spawn`, or `respawn`. Defaults to `spawn` in co-op and `none` in Bloodbath or teams. `-nodudes` takes no value and selects `none`. The last of the two flags wins. |

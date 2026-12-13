@@ -120,7 +120,7 @@ void reset()
 {
     settings = NetServerSettings();
     settings.gameType = kGameTypeBloodBath;
-    hasDedicatedOptions = hasMaxPlayers = hasServerPlayers = false;
+    hasDedicatedOptions = hasMaxPlayers = hasServerPlayers = hasAutoAim = false;
     hasDifficulty = hasLoseKeys = hasCoopLives = false;
     serverPlayers = 8;
     pendingAdvance = false;
@@ -204,6 +204,29 @@ void autoAimRules()
         CHECK(netServerSettings().autoAim == aim && gAutoAim == aim);
         for (auto const& profile : gProfile) CHECK(profile.nAutoAim == aim);
     }
+
+    reset();
+    gDedicated = false;
+    netServerValidateOptions(kGameTypeBloodBath, false);
+    CHECK(netServerSettings().autoAim == 0);
+
+    const char* listenModes[] = { "unset", "off", "on", "hitscan" };
+    for (int aim = kNetAutoAimUnset; aim < 3; ++aim)
+    {
+        reset();
+        gDedicated = false;
+        netServerParseOption("autoaim", listenModes[aim - kNetAutoAimUnset]);
+        netServerValidateOptions(kGameTypeBloodBath, false);
+        CHECK(netServerSettings().autoAim == aim);
+    }
+
+    reset();
+    gDedicated = isServer = false;
+    netServerParseOption("autoaim", "unset");
+    bool rejected = false;
+    try { netServerValidateOptions(kGameTypeBloodBath, false); }
+    catch (const std::runtime_error&) { rejected = true; }
+    CHECK(rejected);
 }
 
 void pickupAndMonsterRules()

@@ -1717,7 +1717,8 @@ static char const *MEOSN_NetListenWeapons[] = { "No Respawn", "Stay", "Respawn",
 static char const *MEOSN_NetListenItems[] = { "No Respawn", "Respawn", "Respawn Markers" };
 static char const *MEOSN_NetListenMonsters[] = { "Mode Default", "None", "Spawn", "Respawn" };
 static int32_t MEOSV_NetListenMonsters[] = { -1, 0, 1, 2 };
-static char const *MEOSN_NetListenAutoAim[] = { "Off", "On", "Hitscan Only" };
+static char const *MEOSN_NetListenAutoAim[] = { "Unset", "Off", "On", "Hitscan Only" };
+static int32_t MEOSV_NetListenAutoAim[] = { rnet::rules::UnsetAutoAim, 0, 1, 2 };
 
 static MenuOptionSet_t MEOS_NetListenModes = MAKE_MENUOPTIONSET( MEOSN_NetListenModes, NULL, 0 );
 static MenuOptionSet_t MEOS_NetListenEpisodes = MAKE_MENUOPTIONSET( MEOSN_NetListenEpisodes, MEOSV_NetListenEpisodes, 0 );
@@ -1725,7 +1726,7 @@ static MenuOptionSet_t MEOS_NetListenLevels[MAXVOLUMES];
 static MenuOptionSet_t MEOS_NetListenWeapons = MAKE_MENUOPTIONSET( MEOSN_NetListenWeapons, NULL, 0 );
 static MenuOptionSet_t MEOS_NetListenItems = MAKE_MENUOPTIONSET( MEOSN_NetListenItems, NULL, 0 );
 static MenuOptionSet_t MEOS_NetListenMonsters = MAKE_MENUOPTIONSET( MEOSN_NetListenMonsters, MEOSV_NetListenMonsters, 0 );
-static MenuOptionSet_t MEOS_NetListenAutoAim = MAKE_MENUOPTIONSET( MEOSN_NetListenAutoAim, NULL, 0 );
+static MenuOptionSet_t MEOS_NetListenAutoAim = MAKE_MENUOPTIONSET( MEOSN_NetListenAutoAim, MEOSV_NetListenAutoAim, 0 );
 
 #define MAKE_NETLISTEN_OPTION( Name, Label, Options, Value ) \
 static MenuOption_t MEO_NETLISTEN_ ## Name = MAKE_MENUOPTION( &MF_Bluefont, Options, &Value ); \

@@ -268,7 +268,8 @@ def main():
         invalid("player-cap-conflict", ["-dedicated", "-server", "2", "-maxplayers", "3"], "maxplayers")
         invalid("coop-scorelimit", ["-dedicated", "-gametype", "coop", "-scorelimit", "5"], "scorelimit")
         invalid("non-dedicated-rule", ["-maxplayers", "2"], "dedicated")
-        invalid("non-dedicated-autoaim", ["-autoaim", "unset"], "dedicated")
+        invalid("offline-autoaim", ["-autoaim", "unset"], "-server")
+        invalid("client-autoaim", ["-client", "127.0.0.1", "-autoaim", "unset"], "-server")
         invalid("non-dedicated-mapvote", ["-mapvote", "off"], "dedicated")
         invalid("non-dedicated-friendlyfire", ["-friendlyfire", "on"], "dedicated")
         invalid("non-dedicated-holsterweapon", ["-holsterweapon", "on"], "dedicated")
@@ -462,6 +463,43 @@ def main():
         reconnect.stop()
         unlimited_peer.stop()
         unlimited.stop()
+
+        for aim in ("unset", "hitscan"):
+            port = free_port()
+            player_choice = aim == "unset"
+            listen_expected = {"gametype": 2, "maxplayers": 2, "autoaim": aim if player_choice else 2}
+            listen_host = start(f"listen-{aim}-host", port, False,
+                                ["-autoaim", aim, "-server", "2", "-port", str(port), "-gametype", "bloodbath"],
+                                preference_files)
+            listen_host.wait(lambda text: "NET map generation=" in text, "listen host map", args.timeout)
+            listen_client = start(f"listen-{aim}-client", port, files={"network_cvars.cfg": b"cl_autoaim 0\n"})
+            joined(listen_client, timeout=args.timeout)
+            slot = records(listen_client.text(), "NET client slot=")[-1]["slot"]
+            modes = {"0": 3, slot: 0} if player_choice else {"0": 2, slot: 2}
+            games_in_session = {"host": listen_host, "client": listen_client}
+            result["phases"][f"listen-{aim}-joined"] = {
+                role: autoaim_status(game, listen_expected, modes) for role, game in games_in_session.items()}
+
+            listen_host.command_text("cl_autoaim 1\ncl_autoaim")
+            listen_client.command_text("cl_autoaim 3\ncl_autoaim")
+            if player_choice:
+                modes = {"0": 1, slot: 3}
+                require("cl_autoaim 1 (player preference)" in listen_host.text(), "listen host preference was not accepted")
+                require("cl_autoaim 3 (player preference)" in listen_client.text(), "listen client preference was not accepted")
+            else:
+                for game in games_in_session.values():
+                    require("cl_autoaim: controlled by server" in game.text() and
+                            "cl_autoaim 2 (controlled by server)" in game.text(),
+                            f"{game.name}: changed fixed listen Auto Aim")
+            result["phases"][f"listen-{aim}-changed"] = {
+                role: autoaim_status(game, listen_expected, modes) for role, game in games_in_session.items()}
+
+            listen_host.command_text("restartmap")
+            joined(listen_client, count=2, timeout=args.timeout)
+            result["phases"][f"listen-{aim}-restart"] = {
+                role: autoaim_status(game, listen_expected, modes) for role, game in games_in_session.items()}
+            listen_client.stop()
+            listen_host.stop()
 
         port = free_port()
         teams_expected = {"gametype": 3, "maxplayers": 1, "scorelimit": 20,

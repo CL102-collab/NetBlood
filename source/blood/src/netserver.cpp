@@ -20,7 +20,7 @@
 
 namespace {
 NetServerSettings settings;
-bool hasDedicatedOptions = false, hasMaxPlayers = false, hasServerPlayers = false;
+bool hasDedicatedOptions = false, hasMaxPlayers = false, hasServerPlayers = false, hasAutoAim = false;
 bool hasDifficulty = false, hasLoseKeys = false, hasCoopLives = false;
 int serverPlayers = 8;
 struct MapEntry { int episode, level; LEVELINFO metadata; };
@@ -324,15 +324,17 @@ void netServerParseOption(const char* name, const char* value)
         hasDifficulty = true;
         return;
     }
+    if (!std::strcmp(name, "autoaim"))
+    {
+        static const char* const names[] = { "unset", "off", "on", "hitscan" };
+        settings.autoAim = kNetAutoAimUnset + mode(name, value, names, 4, "unset, off, on or hitscan");
+        hasAutoAim = true;
+        return;
+    }
     hasDedicatedOptions = true;
     if (!std::strcmp(name, "maxplayers")) { settings.maxPlayers = number(name, value, 1, kMaxPlayers); hasMaxPlayers = true; }
     else if (!std::strcmp(name, "timelimit")) settings.timeLimitMinutes = number(name, value, 0, 10080);
     else if (!std::strcmp(name, "scorelimit")) settings.scoreLimit = number(name, value, 0, INT_MAX);
-    else if (!std::strcmp(name, "autoaim"))
-    {
-        static const char* const names[] = { "unset", "off", "on", "hitscan" };
-        settings.autoAim = kNetAutoAimUnset + mode(name, value, names, 4, "unset, off, on or hitscan");
-    }
     else if (!std::strcmp(name, "weaponsstay"))
     {
         static const char* const names[] = { "norespawn", "permanent", "respawn", "markers" };
@@ -370,6 +372,8 @@ void netServerValidateOptions(int gameType, bool hasUserMap)
     if (!gDedicated)
     {
         if (hasDedicatedOptions) ThrowError("Server rule options require -dedicated");
+        if (hasAutoAim && !netIsServer()) ThrowError("-autoaim requires -dedicated or -server");
+        if (!hasAutoAim) settings.autoAim = 0;
         return;
     }
     settings.gameType = gameType;

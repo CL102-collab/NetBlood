@@ -62,12 +62,12 @@ Co-op offers **Number of Lives** (0–99, default 3). Competitive modes offer
 if needed, then select **Start Game**. Use **End Game** to stop hosting and
 return to the title menu.
 
-Graphical hosts choose **Off** (default), **On**, or **Hitscan Only** in
-**More Rules** for all players. Use `-autoaim off|on|hitscan` to set the same
-mode for everyone when starting a server from the command line. With
-`-autoaim unset` (the dedicated default), each player starts with their saved
+Graphical hosts can choose **Off** (default), **On**, **Hitscan Only**, or
+**Unset** under **More Rules → Auto Aim**. Both graphical and dedicated servers
+accept `-autoaim unset|off|on|hitscan`. With **Unset** (the dedicated default),
+every player, including the listen host, starts with their saved Auto Aim
 preference and can change it during play in **Options → Game Setup → Auto Aim**
-or with `cl_autoaim 0` to turn it off.
+or with `cl_autoaim 0` to turn it off. The other three modes apply to every player.
 
 **Multiplayer → Join a Game** accepts a server address, port, and optional masked
 password. Protected connections, including Discord invitations and URI links,

@@ -18,7 +18,7 @@ namespace rnet { namespace rules {
 namespace {
 enum : uint8_t { State = RulesFirst, Cinematic, CinematicDone, PlayerAutoAimPreference };
 constexpr size_t LegacyStateBytes = 26u + 3u * MAXPLAYERS;
-constexpr int UnsetAutoAim = -1, DefaultPlayerAutoAim = 1;
+constexpr int DefaultPlayerAutoAim = 1;
 using namespace rulemodel;
 struct Settings
 {
@@ -372,7 +372,7 @@ void setHostSettings(const HostSettings& host)
     settings.fragLimit = clamp(host.fragLimit, 0, 65535);
     settings.timeLimit = clamp(host.timeLimit, 0, 10080);
     settings.difficulty = clamp(host.difficulty, 0, 4);
-    settings.autoAim = clamp(host.autoAim, 0, 2);
+    settings.autoAim = clamp(host.autoAim, UnsetAutoAim, 2);
     settings.weaponStay = clamp(host.weaponStay, 0, 3);
     settings.items = clamp(host.items, 0, 2);
     settings.monsters = host.monsters < 0 ? (coop() ? 1 : 0) : clamp(host.monsters, 0, 2);

@@ -35,6 +35,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "loadsave.h"
 #include "menu.h"
 #include "messages.h"
+#include "netserver.h"
 #include "network.h"
 #include "osd.h"
 #include "osdcmds.h"
@@ -355,7 +356,8 @@ CGameMenuItemZBool itemNetStart8("FRIENDLY FIRE:", 3, 66, 110, 180, true, 0, NUL
 static CGameMenuItemSlider itemNetStartLives("NUMBER OF LIVES:", 3, 66, 120, 180, 3, 0, 99, 1, NULL, -1, -1, kMenuSliderValue);
 CGameMenuItemZCycle itemNetStart9("PLAYER KEYS:", 3, 66, 130, 180, 0, 0, zPlayerKeysStrings, 3, 0);
 CGameMenuItemZBool itemNetStart10("V1.0x WEAPONS BALANCE:", 3, 66, 140, 180, false, 0, NULL, NULL);
-static const char* zNetAutoAimStrings[] = { "OFF", "ON", "HITSCAN ONLY" };
+static const char* zNetAutoAimStrings[] = { "OFF", "ON", "HITSCAN ONLY", "UNSET" };
+static constexpr int kNetStartUnsetAutoAim = ARRAY_SSIZE(zNetAutoAimStrings) - 1;
 static CGameMenuItemZCycle itemNetStartAutoAim("AUTO AIM:", 3, 66, 150, 180, 0, nullptr, zNetAutoAimStrings, ARRAY_SSIZE(zNetAutoAimStrings), 0);
 CGameMenuItemChain itemNetStart11("USER MAP", 3, 66, 160, 180, 0, &menuMultiUserMaps, 0, NULL, 0);
 CGameMenuItemChain itemNetStart12("START GAME", 1, 66, 175, 280, 0, 0, -1, StartNetGame, 0);
@@ -3280,7 +3282,9 @@ void StartNetGame(CGameMenuItemChain *pItem)
 
     gGameOptions.nGameType = gPacketStartGame.gameType;
     gGameOptions.uGameFlags = kGameFlagNone;
-    netBroadcastNewGame(itemNetStartLives.nValue, itemNetStartAutoAim.m_nFocus);
+    int const autoAim = itemNetStartAutoAim.m_nFocus == kNetStartUnsetAutoAim
+        ? kNetAutoAimUnset : itemNetStartAutoAim.m_nFocus;
+    netBroadcastNewGame(itemNetStartLives.nValue, autoAim);
     gStartNewGame = 1;
     gGameMenuMgr.Deactivate();
 }

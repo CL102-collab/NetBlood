@@ -6,6 +6,8 @@
 #include <vector>
 
 namespace rnet { namespace rules {
+constexpr int UnsetAutoAim = -1;
+
 struct HostSettings
 {
     int mode = 0, friendlyFire = 0, fragLimit = 0, timeLimit = 0, difficulty = 2;

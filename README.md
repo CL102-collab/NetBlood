@@ -81,8 +81,9 @@ repeats. For cooperative episode play, use `-gametype coop -episode 1
 -difficulty 2 -losekeys off` instead of the score limit and map list.
 
 Dedicated servers default to `-autoaim unset`, which lets players choose their
-own Auto Aim mode. Use `-autoaim off|on|hitscan` to set the same mode for every
-player.
+own Auto Aim mode. Listen hosts can also choose **Unset** in the host menu or
+use `-server N -autoaim unset`. Use `-autoaim off|on|hitscan` to set the same
+mode for every player.
 
 `-weaponsstay` accepts `norespawn`, `permanent` (default), `respawn`, or
 `markers`; `-itemsstay` accepts `norespawn` (default), `respawn`, or `markers`.

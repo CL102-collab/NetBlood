@@ -1180,7 +1180,7 @@ static int osdcmd_cvar_set_multi(osdcmdptr_t parm)
             if (parm->numparms != 1 || value[0] < '0' || value[0] > '3' || value[1])
                 OSD_Printf("cl_autoaim: expected 0, 1, 2 or 3.\n");
             else if (!netSetLocalAutoAim(value[0] - '0'))
-                OSD_Printf("cl_autoaim: could not send player preference.\n");
+                OSD_Printf("cl_autoaim: could not change player preference.\n");
         }
     }
     else if (gDedicated && netServerSettings().autoAim == kNetAutoAimUnset)
