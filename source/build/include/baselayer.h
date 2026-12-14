@@ -212,6 +212,10 @@ extern char    g_keyNameTable[NUMKEYS][24];
 
 extern int32_t keyGetState(int32_t key);
 extern void keySetState(int32_t key, int32_t state);
+// Non-consuming press tracking for callers that poll less often than input is processed.
+uint64_t keyGetPressSequence(void);
+bool keyPressedSince(int32_t key, uint64_t sequence);
+void keyResetPressStates(void);
 
 // mouse
 extern vec2_t  g_mousePos;

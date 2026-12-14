@@ -19,6 +19,7 @@ from run import Failure, Game, build_driver, inspect_demo, records, require
 
 ENTER, ESCAPE, CONSOLE = 40, 41, 53
 MAP_KEY, COMMA, PERIOD, F11, F12 = 43, 54, 55, 68, 69
+SHRINK_SCREEN, ENLARGE_SCREEN = 45, 46
 HOME, END, PAGE_DOWN, LEFT, DOWN, UP = 74, 77, 78, 80, 81, 82
 FORWARD, YES = 26, 28
 
@@ -27,6 +28,7 @@ REWIND, PLAY_PAUSE, CAMERA = (49, 161), (159, 161), (270, 161)
 FILE_ROW, TURN, LATE_SEEK, SPEED_2X = (182, 48), (139, 143), (235, 143), (247, 185)
 WORLD = (0.25, 0.35, 0.75, 0.56)
 MAP_WORLD = (0.08, 0.12, 0.92, 0.68)
+VIEW_EDGE = (0.015, 0.35, 0.045, 0.60)
 TITLE = (0.32, 0.02, 0.68, 0.14)
 ELAPSED = (0.07, 0.69, 0.20, 0.742)
 VIEW_LABEL = (0.77, 0.78, 0.92, 0.84)
@@ -164,7 +166,7 @@ def check_visibility(viewer, shown):
     tap(viewer, ESCAPE)
 
 
-def check_hidden_automap(viewer):
+def check_hidden_automap(viewer, *, check_zoom=False, quick_press=False):
     shown = screenshot(viewer, "automap-toolbar-visible")
     tap(viewer, MAP_KEY)
     require(same_region(shown, screenshot(viewer, "map-key-with-toolbar")),
@@ -174,12 +176,25 @@ def check_hidden_automap(viewer):
     world = screenshot(viewer, "automap-hidden-3d")
     require(not same_region(shown, world, TITLE) and same_region(shown, world),
             "hiding the toolbar did not leave the paused 3D view")
-    tap(viewer, MAP_KEY)
+    if quick_press:
+        # Queue both SDL edges before the next menu update.
+        os.write(viewer.events, f"{MAP_KEY} 1\n{MAP_KEY} 0\n".encode())
+        viewer.input_barrier()
+    else:
+        tap(viewer, MAP_KEY)
     overlay = screenshot(viewer, "automap-overlay")
+    require(not same_region(world, overlay, MAP_WORLD), "Map Toggle did not open the automap overlay")
     tap(viewer, MAP_KEY)
     full = screenshot(viewer, "automap-full")
-    require(not same_region(world, overlay, MAP_WORLD) and not same_region(full, overlay, MAP_WORLD)
-            and not same_region(world, full, MAP_WORLD), "Map Toggle did not cycle through two distinct automap modes")
+    require(not same_region(full, overlay, MAP_WORLD) and not same_region(world, full, MAP_WORLD),
+            "Map Toggle did not cycle from the overlay to the full automap")
+    if check_zoom:
+        tap(viewer, SHRINK_SCREEN)
+        zoomed_out = screenshot(viewer, "automap-zoomed-out")
+        require(not same_region(full, zoomed_out, MAP_WORLD), "Shrink Screen did not zoom the paused automap")
+        tap(viewer, ENLARGE_SCREEN)
+        require(not same_region(zoomed_out, screenshot(viewer, "automap-zoomed-in"), MAP_WORLD),
+                "Enlarge Screen did not zoom the paused automap")
     tap(viewer, MAP_KEY)
     require(same_region(world, screenshot(viewer, "automap-cycle-to-3d")),
             "Map Toggle did not return to the paused 3D view")
@@ -191,6 +206,33 @@ def check_hidden_automap(viewer):
     tap(viewer, ESCAPE)
     require(same_region(world, screenshot(viewer, "automap-next-hidden-session")),
             "hiding the toolbar again reopened the automap")
+    tap(viewer, ESCAPE)
+
+
+def check_hidden_screen_size(viewer):
+    shown = screenshot(viewer, "screen-size-toolbar-visible")
+    tap(viewer, SHRINK_SCREEN, SHRINK_SCREEN)
+    require(same_region(shown, screenshot(viewer, "shrink-with-toolbar"), VIEW_EDGE),
+            "Shrink Screen changed the viewport while the toolbar was visible")
+
+    tap(viewer, ESCAPE)
+    world = screenshot(viewer, "screen-size-original")
+    # From the default size, the second shrink adds a border on both sides.
+    tap(viewer, SHRINK_SCREEN, SHRINK_SCREEN)
+    smaller = screenshot(viewer, "screen-size-smaller")
+    require(not same_region(world, smaller, VIEW_EDGE),
+            "Shrink Screen did not inset the viewport while the toolbar was hidden")
+
+    tap(viewer, ESCAPE)
+    shown_smaller = screenshot(viewer, "screen-size-smaller-with-toolbar")
+    tap(viewer, ENLARGE_SCREEN, ENLARGE_SCREEN)
+    require(same_region(shown_smaller, screenshot(viewer, "enlarge-with-toolbar"), VIEW_EDGE),
+            "Enlarge Screen changed the viewport while the toolbar was visible")
+
+    tap(viewer, ESCAPE, ENLARGE_SCREEN, ENLARGE_SCREEN)
+    restored = screenshot(viewer, "screen-size-restored")
+    require(same_region(world, restored, VIEW_EDGE) and same_region(world, restored),
+            "Enlarge Screen did not restore the paused viewport while the toolbar was hidden")
     tap(viewer, ESCAPE)
 
 
@@ -247,7 +289,8 @@ def check_input(args, root, library, games, demo):
     require(same_region(first_person, restored) and same_elapsed(first_person, restored),
             "canceling the file browser changed the paused recording")
     check_visibility(viewer, restored)
-    check_hidden_automap(viewer)
+    check_hidden_automap(viewer, check_zoom=True)
+    check_hidden_screen_size(viewer)
 
     tap(viewer, HOME)
     click(viewer, PLAY_PAUSE)
@@ -382,7 +425,8 @@ def check_packet(args, root, library, games):
     _, faster = packet_status(viewer, args.timeout)
     require(faster["speed"] == "2" and faster["position"] == positioned["position"] and faster["paused"] == "1",
             "packet speed changed the paused position")
-    check_hidden_automap(viewer)
+    check_hidden_automap(viewer, quick_press=True)
+    check_hidden_screen_size(viewer)
     check_hidden_scoreboard(viewer, faster["position"], args.timeout)
     tap(viewer, END)
     status, eof = packet_status(viewer, args.timeout)

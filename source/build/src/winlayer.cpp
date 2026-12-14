@@ -636,6 +636,7 @@ int32_t initinput(void(* /*hotplugCallback*/ )(void) /*= NULL*/)
 {
     g_mouseEnabled=0;
     memset(keystatus, 0, sizeof(keystatus));
+    keyResetPressStates();
 
     g_keyFIFOend = g_keyAsciiPos = g_keyAsciiEnd = 0;
 
@@ -3307,6 +3308,7 @@ static LRESULT CALLBACK WndProcCallback(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
         }
 
         Bmemset(keystatus, 0, sizeof(keystatus));
+        keyResetPressStates();
         AcquireInputDevices(appactive);
         return 0;
     }

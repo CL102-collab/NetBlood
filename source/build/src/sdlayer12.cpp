@@ -448,6 +448,7 @@ int32_t handleevents_pollsdl(void)
                 if (ev.active.state & SDL_APPINPUTFOCUS)
                 {
                     appactive = ev.active.gain;
+                    keyResetPressStates();
                     if (g_mouseGrabbed && g_mouseEnabled)
                         grabmouse_low(!!appactive);
 #ifdef _WIN32

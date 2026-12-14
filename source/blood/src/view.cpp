@@ -407,6 +407,18 @@ void viewToggle(int viewMode)
     }
 }
 
+void viewAdjustScreenSize(bool shrink, int elapsedTics)
+{
+    if (gViewMode == 3)
+        viewResizeView(gViewSize + (shrink ? 1 : -1));
+    else if (gViewMode == 2 || gViewMode == 4)
+    {
+        int const amount = elapsedTics * 32;
+        gZoom = shrink ? ClipLow(gZoom - amount, 64) : ClipHigh(gZoom + amount, 4096);
+        gViewMap.nZoom = gZoom;
+    }
+}
+
 static bool predictionOnSectorFloor(VIEW const &pose)
 {
     return unsigned(pose.at68) < unsigned(numsectors) && pose.at75.florhit == (0x4000 | pose.at68) && pose.at6a == 0;

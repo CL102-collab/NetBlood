@@ -27,6 +27,8 @@ KEY_ENTER = 40
 KEY_ESCAPE = 41
 KEY_TAB = 43
 KEY_SPACE = 44
+KEY_SHRINK_SCREEN = 45
+KEY_ENLARGE_SCREEN = 46
 KEY_COMMA = 54
 KEY_PERIOD = 55
 KEY_DOWN = 81
@@ -37,6 +39,8 @@ KEY_LEFT = 80
 KEY_F11 = 68
 KEY_F12 = 69
 KEY_Q = 20
+KEY_R = 21
+KEY_T = 23
 KEY_M = 16
 KEY_FIRE = 13  # SDL_SCANCODE_J
 
@@ -49,6 +53,7 @@ CLOSE = (274, 45)
 TURN_POSITION = (130, 143)
 GAME_VIEW = (0.25, 1 / 3, 0.75, 0.5)
 MAP_WORLD = (0.08, 0.12, 0.92, 0.68)
+VIEWPORT_LOWER = (0.22, 0.52, 0.78, 0.68)
 PLAYER_TITLE = (0.34, 0.02, 0.66, 0.125)
 MAP_TITLE = (0.19, 0.49, 0.81, 0.62)
 MAIN_LOGO = (0.34, 0.06, 0.66, 0.18)
@@ -257,10 +262,12 @@ def choose_demo(viewer, capture=False):
 
 
 def open_in_player(args, root, library, games, demo, name, check_idle_close=False, capture_audio=False,
-                   demo_cams=True, show_map_title=False, rebind_map=False):
+                   demo_cams=True, show_map_title=False, rebind_controls=False):
     view_settings = STABLE_VIEW + f'cl_democams {int(demo_cams)}\nhud_showmapname {int(show_map_title)}\n'
-    if rebind_map:
-        view_settings += 'unbind Tab\nbind M "gamefunc_Map"\n'
+    if rebind_controls:
+        view_settings += ('unbind Tab\nbind M "gamefunc_Map"\n'
+                          'unbind -\nbind R "gamefunc_Shrink_Screen"\n'
+                          'unbind =\nbind T "gamefunc_Enlarge_Screen"\n')
     viewer = Game(name, args, root, library, network_options=False, launch_arguments=[],
                   capture_audio=capture_audio, autoexec_extra=view_settings)
     games.append(viewer)
@@ -304,7 +311,7 @@ def check_hidden_ui(viewer):
     return revealed
 
 
-def check_hidden_automap(viewer, map_key=KEY_TAB):
+def check_hidden_automap(viewer, map_key=KEY_TAB, *, check_zoom=False, quick_press=False):
     shown = screenshot(viewer, 'automap-toolbar-visible')
     tap(viewer, map_key)
     require(same_region(shown, screenshot(viewer, 'map-key-with-toolbar')),
@@ -318,12 +325,25 @@ def check_hidden_automap(viewer, map_key=KEY_TAB):
         tap(viewer, KEY_TAB)
         require(same_region(world, screenshot(viewer, 'automap-unbound-tab'), MAP_WORLD),
                 'Tab opened the automap after Map was rebound to M')
-    tap(viewer, map_key)
+    if quick_press:
+        # Queue both SDL edges before the next menu update.
+        os.write(viewer.events, f'{map_key} 1\n{map_key} 0\n'.encode())
+        viewer.input_barrier()
+    else:
+        tap(viewer, map_key)
     overlay = screenshot(viewer, 'automap-overlay')
+    require(not same_region(world, overlay, MAP_WORLD), 'Map did not open the automap overlay')
     tap(viewer, map_key)
     full = screenshot(viewer, 'automap-full')
-    require(not same_region(world, overlay, MAP_WORLD) and not same_region(full, overlay, MAP_WORLD)
-            and not same_region(world, full, MAP_WORLD), 'Map did not cycle through two distinct automap modes')
+    require(not same_region(full, overlay, MAP_WORLD) and not same_region(world, full, MAP_WORLD),
+            'Map did not cycle from the overlay to the full automap')
+    if check_zoom:
+        tap(viewer, KEY_SHRINK_SCREEN)
+        zoomed_out = screenshot(viewer, 'automap-zoomed-out')
+        require(not same_region(full, zoomed_out, MAP_WORLD), 'Shrink Screen did not zoom the paused automap')
+        tap(viewer, KEY_ENLARGE_SCREEN)
+        require(not same_region(zoomed_out, screenshot(viewer, 'automap-zoomed-in'), MAP_WORLD),
+                'Enlarge Screen did not zoom the paused automap')
     tap(viewer, map_key)
     require(same_region(world, screenshot(viewer, 'automap-cycle-to-3d')),
             'Map did not return to the paused 3D view')
@@ -337,6 +357,45 @@ def check_hidden_automap(viewer, map_key=KEY_TAB):
     require(same_region(world, screenshot(viewer, 'automap-next-hidden-session')),
             'hiding the toolbar again reopened the automap')
     tap(viewer, KEY_ESCAPE)
+
+
+def check_hidden_screen_size(viewer, shrink_key=KEY_SHRINK_SCREEN, enlarge_key=KEY_ENLARGE_SCREEN):
+    # Start with the full status bar overlaid so one normal shrink reserves space for it.
+    viewer.command_text('r_size 8\nhud_statusbarmode 1')
+    time.sleep(0.3)
+    shown = screenshot(viewer, 'screen-size-toolbar-visible')
+    tap(viewer, shrink_key)
+    require(same_region(shown, screenshot(viewer, 'shrink-with-toolbar'), VIEWPORT_LOWER),
+            'Shrink Screen changed the viewport while the toolbar was visible')
+
+    tap(viewer, KEY_ESCAPE)
+    world = screenshot(viewer, 'screen-size-original')
+    if shrink_key != KEY_SHRINK_SCREEN:
+        tap(viewer, KEY_SHRINK_SCREEN)
+        require(same_region(world, screenshot(viewer, 'shrink-unbound-minus'), VIEWPORT_LOWER),
+                'Minus still shrank the viewport after Shrink Screen was rebound')
+    tap(viewer, shrink_key)
+    smaller = screenshot(viewer, 'screen-size-smaller')
+    require(not same_region(world, smaller, VIEWPORT_LOWER),
+            'Shrink Screen did not reduce the viewport while the toolbar was hidden')
+    if enlarge_key != KEY_ENLARGE_SCREEN:
+        tap(viewer, KEY_ENLARGE_SCREEN)
+        require(same_region(smaller, screenshot(viewer, 'enlarge-unbound-equals'), VIEWPORT_LOWER),
+                'Equals still enlarged the viewport after Enlarge Screen was rebound')
+
+    tap(viewer, KEY_ESCAPE)
+    shown_smaller = screenshot(viewer, 'screen-size-smaller-with-toolbar')
+    tap(viewer, enlarge_key)
+    require(same_region(shown_smaller, screenshot(viewer, 'enlarge-with-toolbar'), VIEWPORT_LOWER),
+            'Enlarge Screen changed the viewport while the toolbar was visible')
+
+    tap(viewer, KEY_ESCAPE, enlarge_key)
+    restored = screenshot(viewer, 'screen-size-restored')
+    require(same_region(world, restored, VIEWPORT_LOWER) and same_region(world, restored),
+            'Enlarge Screen did not restore the paused viewport while the toolbar was hidden')
+    tap(viewer, KEY_ESCAPE)
+    viewer.command_text('r_size 4')
+    time.sleep(0.3)
 
 
 def close_to_attract(viewer, attract, player_frame, timeout):
@@ -444,7 +503,8 @@ def check_input_demo(args, root, library, games, demo):
     require(same_region(at_turn, after_browser, PLAYER_TITLE), 'Escape did not return from the browser to the toolbar')
     require(same_region(at_turn, after_browser) and same_region(at_turn, after_browser, ELAPSED_TIME),
             'canceling the file browser changed the paused recording')
-    check_hidden_automap(viewer)
+    check_hidden_automap(viewer, check_zoom=True)
+    check_hidden_screen_size(viewer)
 
     tap(viewer, KEY_HOME)
     require(same_region(at_start, screenshot(viewer, 'seek-back-to-start')),
@@ -551,7 +611,7 @@ def check_hidden_packet_scoreboard(viewer, position, timeout):
 
 
 def check_packet_demo(args, root, library, games, demo, packet_info, attract):
-    viewer = open_in_player(args, root, library, games, demo, 'packet-viewer', show_map_title=True, rebind_map=True)
+    viewer = open_in_player(args, root, library, games, demo, 'packet-viewer', show_map_title=True, rebind_controls=True)
     viewer.wait(lambda text: 'NET content ready' in text, 'packet demo opened from browser', args.timeout)
     require(map_title_visible(viewer.path / 'demo-selection.png'), 'opening a packet demo did not show the map title')
     opening_load_screens = viewer.text().count(LOAD_SCREEN_MARKER)
@@ -613,7 +673,8 @@ def check_packet_demo(args, root, library, games, demo, packet_info, attract):
     require(faster['speed'] == '2' and faster['position'] == later['position'] and faster['paused'] == '1',
             'packet speed selection did not preserve the paused timeline position')
 
-    check_hidden_automap(viewer, KEY_M)
+    check_hidden_automap(viewer, KEY_M, quick_press=True)
+    check_hidden_screen_size(viewer, KEY_R, KEY_T)
     check_hidden_packet_scoreboard(viewer, faster['position'], args.timeout)
     tap(viewer, KEY_END)
     _, at_end = packet_transport(viewer, args.timeout)

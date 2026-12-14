@@ -64,6 +64,8 @@ constexpr Button buttons[] = {
 
 constexpr const char *cameraLabels[] = { "1st Person", "Demo Cam", "3rd Person" };
 constexpr char mapCommand[] = "gamefunc_Map";
+constexpr char enlargeCommand[] = "gamefunc_Enlarge_Screen";
+constexpr char shrinkCommand[] = "gamefunc_Shrink_Screen";
 
 struct Playback
 {
@@ -80,7 +82,8 @@ std::string openError;
 int focus = Open;
 bool uiHidden = false;
 bool scoreboardVisible = false, scoreboardKeyHeld = false;
-bool mapKeyHeld = false;
+uint64_t lastKeyPress = 0;
+uint16_t viewerMapZoom = 0;
 Camera camera = Camera::FirstPerson;
 
 Camera nextCamera()
@@ -158,6 +161,7 @@ void resetAutomap()
 void stop()
 {
     scoreboardVisible = false;
+    viewerMapZoom = 0;
     resetAutomap();
     if (source == Source::Offline)
         Demo_ClosePlayer();
@@ -449,11 +453,23 @@ void close()
 }
 
 bool hidden() { return uiHidden; }
+
+uint16_t &automapZoom(uint16_t &playerZoom)
+{
+    if (!uiHidden || source == Source::Idle || g_currentMenu != MENU_DEMOPLAYER)
+        return playerZoom;
+
+    // Keep viewer zoom across snapshot updates and demo seeks.
+    if (viewerMapZoom == 0)
+        viewerMapZoom = playerZoom;
+    return viewerMapZoom;
+}
+
 void toggleUi()
 {
     uiHidden = !uiHidden;
     scoreboardKeyHeld = KB_KeyPressed(sc_F11);
-    mapKeyHeld = uiHidden && CONTROL_BoundKeyDown(mapCommand);
+    lastKeyPress = keyGetPressSequence();
     if (!uiHidden)
     {
         scoreboardVisible = false;
@@ -513,17 +529,27 @@ void input()
     bool const scoreboardKeyDown = KB_KeyPressed(sc_F11);
     bool const scoreboardKeyPressed = scoreboardKeyDown && !scoreboardKeyHeld;
     scoreboardKeyHeld = scoreboardKeyDown;
-    bool const mapKeyDown = uiHidden && CONTROL_BoundKeyDown(mapCommand);
-    bool const mapKeyPressed = mapKeyDown && !mapKeyHeld;
-    mapKeyHeld = mapKeyDown;
+    uint64_t const previousKeyPress = lastKeyPress;
+    lastKeyPress = keyGetPressSequence();
     if (OSD_GetRowsCur() > 0)
         return;
 
     if (uiHidden)
     {
         bool const packetReady = packetPlaybackMenu() && rnet::inGame();
-        if (mapKeyPressed && (packetReady || (source == Source::Offline && Demo_PlayerIsActive())))
+        bool const demoReady = packetReady || (source == Source::Offline && Demo_PlayerIsActive());
+        bool const mapKeyPressed = demoReady && CONTROL_BoundKeyPressed(mapCommand, previousKeyPress);
+        bool const enlarge = demoReady && CONTROL_BoundKeyPressed(enlargeCommand, previousKeyPress);
+        bool const shrink = demoReady && CONTROL_BoundKeyPressed(shrinkCommand, previousKeyPress);
+        if (mapKeyPressed)
             G_CycleAutomap();
+        else if (enlarge || shrink)
+        {
+            if (ud.overhead_on)
+                G_ZoomAutomap(automapZoom(g_player[screenpeek].ps->zoom), enlarge, shrink, TICSPERFRAME);
+            else if (!ALT_IS_PRESSED)
+                G_AdjustViewport(enlarge, shrink);
+        }
         else if (scoreboardKeyPressed && packetReady)
             scoreboardVisible = !scoreboardVisible;
         return;

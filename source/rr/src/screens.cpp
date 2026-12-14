@@ -1107,6 +1107,7 @@ void G_DisplayRest(int32_t smoothratio)
             bool const snapshotView = rnet::client() || packetPlayback;
             int const snapshotRatio = rnet::snapshotInterpolationFraction();
             rnet::WorldInterpolation world(snapshotRatio, g_interpolationLock == 1 && snapshotView && rnet::inGame());
+            auto &zoom = demoPlayer::automapZoom(pp->zoom);
 
             if (ud.scrollmode == 0)
             {
@@ -1136,7 +1137,7 @@ void G_DisplayRest(int32_t smoothratio)
             else
             {
 #ifdef __ANDROID__
-                CONTROL_Android_ScrollMap(&ud.fola, &ud.folx, &ud.foly, &pp->zoom);
+                CONTROL_Android_ScrollMap(&ud.fola, &ud.folx, &ud.foly, &zoom);
 #else
                 if (!ud.pause_on)
                 {
@@ -1153,9 +1154,9 @@ void G_DisplayRest(int32_t smoothratio)
             if (ud.overhead_on == 2)
             {
                 videoClearViewableArea(0L);
-                renderDrawMapView(cposx, cposy, pp->zoom, cang);
+                renderDrawMapView(cposx, cposy, zoom, cang);
             }
-            G_DrawOverheadMap(cposx, cposy, pp->zoom, cang);
+            G_DrawOverheadMap(cposx, cposy, zoom, cang);
 
             world.restore();
             G_RestoreInterpolations();

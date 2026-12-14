@@ -6871,6 +6871,68 @@ void G_CycleAutomap()
     G_UpdateScreenArea();
 }
 
+void G_AdjustViewport(bool enlarge, bool shrink)
+{
+    if (enlarge)
+    {
+        if (!SHIFTS_IS_PRESSED)
+        {
+            // Match the HUD and viewport steps in G_SetViewportShrink.
+            if ((ud.screen_size > (RR ? 16 : 12)) ||
+                (RR && ud.screen_size > 12 && (!(ud.statusbarflags & STATUSBAR_NOFULL) || !(ud.statusbarflags & STATUSBAR_NOOVERLAY))) ||
+                (ud.screen_size > 8 && (!(ud.statusbarflags & STATUSBAR_NOFULL) || !(ud.statusbarflags & STATUSBAR_NOOVERLAY))) ||
+                (ud.screen_size == 8 && ud.statusbarmode == 0 && !(ud.statusbarflags & STATUSBAR_NOOVERLAY)) ||
+                (ud.screen_size > 4 && (!(ud.statusbarflags & STATUSBAR_NOMINI) || !(ud.statusbarflags & STATUSBAR_NOMODERN))) ||
+                (ud.screen_size == 4 && ud.statusbarcustom > 0) ||
+                (ud.screen_size == 4 && ud.althud == 0 && !(ud.statusbarflags & STATUSBAR_NOMODERN)) ||
+                (ud.screen_size > 0 && !(ud.statusbarflags & STATUSBAR_NONONE)))
+            {
+                S_PlaySound(RR ? 341 : (REALITY ? 124 : THUD));
+                G_SetViewportShrink(-4);
+            }
+        }
+        else
+        {
+            G_SetStatusBarScale(ud.statusbarscale+4);
+        }
+
+        G_UpdateScreenArea();
+    }
+
+    if (shrink)
+    {
+        if (!SHIFTS_IS_PRESSED)
+        {
+            if ((ud.screen_size < 4 && (!(ud.statusbarflags & STATUSBAR_NOMINI) || !(ud.statusbarflags & STATUSBAR_NOMODERN))) ||
+                (ud.screen_size == 4 && ud.althud == 1 && !(ud.statusbarflags & STATUSBAR_NOMINI)) ||
+                (ud.screen_size == 4 && ud.statusbarcustom < ud.statusbarrange && !(ud.statusbarflags & STATUSBAR_NOMINI)) ||
+                (ud.screen_size < 8 && (!(ud.statusbarflags & STATUSBAR_NOFULL) || !(ud.statusbarflags & STATUSBAR_NOOVERLAY))) ||
+                (ud.screen_size == 8 && ud.statusbarmode == 1 && !(ud.statusbarflags & STATUSBAR_NOFULL)) ||
+                (RR && ud.screen_size == 8) ||
+                (ud.screen_size < 64 && !(ud.statusbarflags & STATUSBAR_NOSHRINK)))
+            {
+                S_PlaySound(RR ? 341 : (REALITY ? 124 : THUD));
+                G_SetViewportShrink(+4);
+            }
+        }
+        else
+        {
+            G_SetStatusBarScale(ud.statusbarscale-4);
+        }
+
+        G_UpdateScreenArea();
+    }
+}
+
+void G_ZoomAutomap(uint16_t &zoom, bool zoomIn, bool zoomOut, int ticks)
+{
+    if (zoomIn)
+        zoom += mulscale6(ticks, max<int>(zoom, 256));
+    if (zoomOut)
+        zoom -= mulscale6(ticks, max<int>(zoom, 256));
+    zoom = clamp(zoom, 48, 2048);
+}
+
 void G_HandleLocalKeys(void)
 {
     rnet::social::input();
@@ -6899,62 +6961,17 @@ void G_HandleLocalKeys(void)
         }
     }
 
-    if (!ALT_IS_PRESSED && ud.overhead_on == 0 && (g_player[myconnectindex].ps->gm & MODE_TYPE) == 0)
+    int const mode = g_player[myconnectindex].ps->gm;
+    bool const demoMenu = (mode & MODE_MENU) && (g_currentMenu == MENU_DEMOPLAYER || g_currentMenu == MENU_PLAYDEMO);
+    if (!demoMenu && !ALT_IS_PRESSED && ud.overhead_on == 0 && (mode & MODE_TYPE) == 0)
     {
-        if (BUTTON(gamefunc_Enlarge_Screen))
-        {
+        bool const enlarge = BUTTON(gamefunc_Enlarge_Screen);
+        bool const shrink = BUTTON(gamefunc_Shrink_Screen);
+        if (enlarge)
             CONTROL_ClearButton(gamefunc_Enlarge_Screen);
-
-            if (!SHIFTS_IS_PRESSED)
-            {
-                // conditions copied from G_SetViewportShrink
-                if ((ud.screen_size > (RR ? 16 : 12)) ||
-                    (RR && ud.screen_size > 12 && (!(ud.statusbarflags & STATUSBAR_NOFULL) || !(ud.statusbarflags & STATUSBAR_NOOVERLAY))) ||
-                    (ud.screen_size > 8 && (!(ud.statusbarflags & STATUSBAR_NOFULL) || !(ud.statusbarflags & STATUSBAR_NOOVERLAY))) ||
-                    (ud.screen_size == 8 && ud.statusbarmode == 0 && !(ud.statusbarflags & STATUSBAR_NOOVERLAY)) ||
-                    (ud.screen_size > 4 && (!(ud.statusbarflags & STATUSBAR_NOMINI) || !(ud.statusbarflags & STATUSBAR_NOMODERN))) ||
-                    (ud.screen_size == 4 && ud.statusbarcustom > 0) ||
-                    (ud.screen_size == 4 && ud.althud == 0 && !(ud.statusbarflags & STATUSBAR_NOMODERN)) ||
-                    (ud.screen_size > 0 && !(ud.statusbarflags & STATUSBAR_NONONE)))
-                {
-                    S_PlaySound(RR ? 341 : (REALITY ? 124 : THUD));
-                    G_SetViewportShrink(-4);
-                }
-            }
-            else
-            {
-                G_SetStatusBarScale(ud.statusbarscale+4);
-            }
-
-            G_UpdateScreenArea();
-        }
-
-        if (BUTTON(gamefunc_Shrink_Screen))
-        {
+        if (shrink)
             CONTROL_ClearButton(gamefunc_Shrink_Screen);
-
-            if (!SHIFTS_IS_PRESSED)
-            {
-                // conditions copied from G_SetViewportShrink
-                if ((ud.screen_size < 4 && (!(ud.statusbarflags & STATUSBAR_NOMINI) || !(ud.statusbarflags & STATUSBAR_NOMODERN))) ||
-                    (ud.screen_size == 4 && ud.althud == 1 && !(ud.statusbarflags & STATUSBAR_NOMINI)) ||
-                    (ud.screen_size == 4 && ud.statusbarcustom < ud.statusbarrange && !(ud.statusbarflags & STATUSBAR_NOMINI)) ||
-                    (ud.screen_size < 8 && (!(ud.statusbarflags & STATUSBAR_NOFULL) || !(ud.statusbarflags & STATUSBAR_NOOVERLAY))) ||
-                    (ud.screen_size == 8 && ud.statusbarmode == 1 && !(ud.statusbarflags & STATUSBAR_NOFULL)) ||
-                    (RR && ud.screen_size == 8) ||
-                    (ud.screen_size < 64 && !(ud.statusbarflags & STATUSBAR_NOSHRINK)))
-                {
-                    S_PlaySound(RR ? 341 : (REALITY ? 124 : THUD));
-                    G_SetViewportShrink(+4);
-                }
-            }
-            else
-            {
-                G_SetStatusBarScale(ud.statusbarscale-4);
-            }
-
-            G_UpdateScreenArea();
-        }
+        G_AdjustViewport(enlarge, shrink);
     }
 
     if (g_player[myconnectindex].ps->cheat_phase == 1 || (g_player[myconnectindex].ps->gm&(MODE_MENU|MODE_TYPE)))
@@ -7399,13 +7416,7 @@ FAKE_F3:
             int const timerOffset = ((int) totalclock - nonsharedtimer);
             nonsharedtimer += timerOffset;
 
-            if (BUTTON(gamefunc_Enlarge_Screen))
-                g_player[myconnectindex].ps->zoom += mulscale6(timerOffset, max<int>(g_player[myconnectindex].ps->zoom, 256));
-
-            if (BUTTON(gamefunc_Shrink_Screen))
-                g_player[myconnectindex].ps->zoom -= mulscale6(timerOffset, max<int>(g_player[myconnectindex].ps->zoom, 256));
-
-            g_player[myconnectindex].ps->zoom = clamp(g_player[myconnectindex].ps->zoom, 48, 2048);
+            G_ZoomAutomap(g_player[myconnectindex].ps->zoom, BUTTON(gamefunc_Enlarge_Screen), BUTTON(gamefunc_Shrink_Screen), timerOffset);
         }
     }
 

@@ -128,6 +128,7 @@ static inline double calcFrameDelay(unsigned int const maxFPS) { return maxFPS ?
 void viewGetFontInfo(int id, const char *unk1, int *pXSize, int *pYSize);
 void viewUpdatePages(void);
 void viewToggle(int viewMode);
+void viewAdjustScreenSize(bool shrink, int elapsedTics);
 void viewUpdateCoopSpectator();
 void viewCycleCoopSpectator();
 // Ordinary snapshot reconciliation keeps the previous local command's view

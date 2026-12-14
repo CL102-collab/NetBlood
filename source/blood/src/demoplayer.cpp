@@ -353,15 +353,14 @@ void formatTime(char (&out)[24], uint64_t ticks, uint32_t rate)
 class DemoToolbar : public CGameMenuItem
 {
     bool scoreboardKeyHeld = false;
-    bool mapKeyHeld = false;
+    uint64_t lastKeyPress = 0;
 
     bool Event(CGameMenuEvent &event) override
     {
         bool const scoreboardKeyPressed = event.at2 == sc_F11 && !scoreboardKeyHeld;
         scoreboardKeyHeld = KB_KeyPressed(sc_F11);
-        bool const mapKeyDown = CONTROL_BoundKeyDown("gamefunc_Map_Toggle");
-        bool const mapKeyPressed = mapKeyDown && !mapKeyHeld;
-        mapKeyHeld = mapKeyDown;
+        uint64_t const previousKeyPress = lastKeyPress;
+        lastKeyPress = keyGetPressSequence();
         if (event.at0 == kMenuEventInit)
         {
             stop();
@@ -396,8 +395,17 @@ class DemoToolbar : public CGameMenuItem
         {
             if (scoreboardKeyPressed && isHiddenPacketPlayback() && gGameOptions.nGameType != kGameTypeSinglePlayer)
                 gShowScoreboard = !gShowScoreboard;
-            if (mapKeyPressed && gGameStarted && playback().active && (source != Source::Packet || netClientHasSnapshot()))
-                cycleMap();
+            if (previousKeyPress != lastKeyPress && gGameStarted && playback().active
+                && (source != Source::Packet || netClientHasSnapshot()))
+            {
+                if (CONTROL_BoundKeyPressed("gamefunc_Map_Toggle", previousKeyPress))
+                    cycleMap();
+                // Use one tick of map zoom even when the playback clock is paused.
+                if (CONTROL_BoundKeyPressed("gamefunc_Shrink_Screen", previousKeyPress))
+                    viewAdjustScreenSize(true, kTicsPerFrame);
+                if (CONTROL_BoundKeyPressed("gamefunc_Enlarge_Screen", previousKeyPress))
+                    viewAdjustScreenSize(false, kTicsPerFrame);
+            }
             return false;
         }
 

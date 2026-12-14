@@ -673,12 +673,15 @@ void CONTROL_ProcessBinds(void)
     while (i--);
 }
 
-bool CONTROL_BoundKeyDown(char const *command)
+bool CONTROL_BoundKeyPressed(char const *command, uint64_t since)
 {
+    if (since == keyGetPressSequence())
+        return false;
+
     for (int key = 0; key < MAXBOUNDKEYS; ++key)
     {
         auto const *commands = CONTROL_KeyBinds[key].cmdstr;
-        if (commands && KB_KeyPressed(key) && OSD_CommandListContains(commands, command))
+        if (commands && keyPressedSince(key, since) && OSD_CommandListContains(commands, command))
             return true;
     }
 

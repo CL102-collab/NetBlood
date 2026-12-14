@@ -8,6 +8,7 @@
 #include "osd.h"
 #include "polymost.h"
 #include "renderlayer.h"
+#include "scancodes.h"
 
 #define MINICORO_IMPL
 #define MCO_LOG initprintf
@@ -256,17 +257,37 @@ void engineSetLogFile(const char* fn, loguru::Verbosity verbosity /*= LOG_ENGINE
 
 void (*keypresscallback)(int32_t, int32_t);
 
+// Menus can clear keystatus while the physical key is still held.
+static bool keyPhysicallyDown[NUMKEYS];
+static uint64_t keyPressSequence, keyLastPress[NUMKEYS];
+
 void keySetCallback(void (*callback)(int32_t, int32_t)) { keypresscallback = callback; }
 
 int32_t keyGetState(int32_t key) { return keystatus[g_keyRemapTable[key]]; }
 
+uint64_t keyGetPressSequence(void) { return keyPressSequence; }
+
+bool keyPressedSince(int32_t key, uint64_t sequence) { return keyLastPress[key] > sequence; }
+
+void keyResetPressStates(void)
+{
+    Bmemset(keyPhysicallyDown, 0, sizeof(keyPhysicallyDown));
+    Bmemset(keyLastPress, 0, sizeof(keyLastPress));
+}
+
 void keySetState(int32_t key, int32_t state)
 {
-    keystatus[g_keyRemapTable[key]] = state;
+    uint8_t const mappedKey = g_keyRemapTable[key];
+    keystatus[mappedKey] = state;
+
+    if (state && !keyPhysicallyDown[key])
+        keyLastPress[mappedKey] = ++keyPressSequence;
+    // Some input backends suppress the Pause key release.
+    keyPhysicallyDown[key] = state && key != sc_Pause;
 
     if (state)
     {
-        g_keyFIFO[g_keyFIFOend] = g_keyRemapTable[key];
+        g_keyFIFO[g_keyFIFOend] = mappedKey;
         g_keyFIFO[(g_keyFIFOend+1)&(KEYFIFOSIZ-1)] = state;
         g_keyFIFOend = ((g_keyFIFOend+2)&(KEYFIFOSIZ-1));
     }

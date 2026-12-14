@@ -362,6 +362,8 @@ void G_GameQuit(void);
 void G_GetCrosshairColor(void);
 void G_HandleLocalKeys(void);
 void G_CycleAutomap();
+void G_AdjustViewport(bool enlarge, bool shrink);
+void G_ZoomAutomap(uint16_t &zoom, bool zoomIn, bool zoomOut, int ticks);
 void G_HandleSpecialKeys(void);
 void G_UpdateAppTitle(void);
 void G_PrintGameQuotes(int32_t snum);

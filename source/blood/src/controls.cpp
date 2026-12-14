@@ -291,29 +291,15 @@ void ctrlGetInput(void)
         if (BUTTON(gamefunc_Shrink_Screen))
         {
             if (gViewMode == 3)
-            {
                 CONTROL_ClearButton(gamefunc_Shrink_Screen);
-                viewResizeView(gViewSize + 1);
-            }
-            if (gViewMode == 2 || gViewMode == 4)
-            {
-                gZoom = ClipLow(gZoom - (elapsedTics << 5), 64);
-                gViewMap.nZoom = gZoom;
-            }
+            viewAdjustScreenSize(true, elapsedTics);
         }
 
         if (BUTTON(gamefunc_Enlarge_Screen))
         {
             if (gViewMode == 3)
-            {
                 CONTROL_ClearButton(gamefunc_Enlarge_Screen);
-                viewResizeView(gViewSize - 1);
-            }
-            if (gViewMode == 2 || gViewMode == 4)
-            {
-                gZoom = ClipHigh(gZoom + (elapsedTics << 5), 4096);
-                gViewMap.nZoom = gZoom;
-            }
+            viewAdjustScreenSize(false, elapsedTics);
         }
 
         if (BUTTON(gamefunc_Toggle_Crosshair))
