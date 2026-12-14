@@ -5127,7 +5127,18 @@ void P_AddAmmo(DukePlayer_t * const pPlayer, int const weaponNum, int const addA
         pPlayer->ammo_amount[weaponNum] = pPlayer->max_ammo_amount[weaponNum];
 }
 
-void P_AddWeapon(DukePlayer_t *pPlayer, int weaponNum)
+void P_SetCurrentWeapon(DukePlayer_t *pPlayer, int weaponNum, bool rememberPrevious)
+{
+    int const previousWeapon = pPlayer->curr_weapon;
+    bool const samePipeBombSlot = (previousWeapon == HANDBOMB_WEAPON && weaponNum == HANDREMOTE_WEAPON)
+                             || (previousWeapon == HANDREMOTE_WEAPON && weaponNum == HANDBOMB_WEAPON);
+    if (rememberPrevious && !pPlayer->show_empty_weapon && (unsigned)previousWeapon < MAX_WEAPONS
+        && previousWeapon != weaponNum && !samePipeBombSlot)
+        pPlayer->last_used_weapon = previousWeapon;
+    pPlayer->curr_weapon = weaponNum;
+}
+
+void P_AddWeapon(DukePlayer_t *pPlayer, int weaponNum, bool rememberPrevious)
 {
     int8_t curr_weapon = pPlayer->curr_weapon;
     
@@ -5204,7 +5215,7 @@ void P_AddWeapon(DukePlayer_t *pPlayer, int weaponNum)
     }
 
     pPlayer->kickback_pic = 0;
-    pPlayer->curr_weapon = curr_weapon;
+    P_SetCurrentWeapon(pPlayer, curr_weapon, rememberPrevious);
     if (REALITY)
         pPlayer->dn64_372 = curr_weapon;
 
@@ -5303,7 +5314,7 @@ void P_CheckWeapon(DukePlayer_t *pPlayer)
 
     pPlayer->last_weapon = pPlayer->curr_weapon;
     pPlayer->random_club_frame = 0;
-    pPlayer->curr_weapon = weaponNum;
+    P_SetCurrentWeapon(pPlayer, weaponNum);
     if (REALITY)
         pPlayer->dn64_372 = weaponNum;
     P_SetWeaponGamevars(playerNum, pPlayer);
@@ -9445,14 +9456,14 @@ HORIZONLY:;
             else if (pPlayer->last_full_weapon == SHRINKER_WEAPON)
                 pPlayer->subweapon &= ~(1 << GROW_WEAPON);
 
-            P_AddWeapon(pPlayer, pPlayer->last_full_weapon);
+            P_AddWeapon(pPlayer, pPlayer->last_full_weapon, false /* rememberPrevious */);
             return;
         }
     }
 
     if (RR && pPlayer->show_empty_weapon == 1)
     {
-        P_AddWeapon(pPlayer, pPlayer->last_full_weapon);
+        P_AddWeapon(pPlayer, pPlayer->last_full_weapon, false /* rememberPrevious */);
         return;
     }
 

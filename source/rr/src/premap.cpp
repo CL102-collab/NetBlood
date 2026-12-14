@@ -985,6 +985,7 @@ void P_ResetStatus(int playerNum)
     pPlayer->kickback_pic = (pPlayer->curr_weapon == PISTOL_WEAPON) ? (RR ? 22 : 5) : 0;
 
     pPlayer->weapon_pos         = WEAPON_POS_START;
+    pPlayer->last_used_weapon   = -1;
     pPlayer->walking_snd_toggle = 0;
     pPlayer->weapon_ang         = 0;
     pPlayer->knuckle_incs       = 1;

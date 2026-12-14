@@ -3669,6 +3669,49 @@ int P_NextWeapon(DukePlayer_t* p, int k, int j)
     }
 }
 
+// Decoded weapon commands are distinct from weapon indexes.
+enum
+{
+    kWeaponSelectPrevious = 10,
+    kWeaponSelectNext,
+    kWeaponSelectAlt,
+    kWeaponSelectLast,
+};
+
+static int P_ResolveWeaponShortcut(DukePlayer_t const *pPlayer, int command)
+{
+    int const weapon = command == kWeaponSelectLast ? pPlayer->last_used_weapon : pPlayer->curr_weapon;
+    if ((unsigned)weapon >= MAX_WEAPONS)
+        return -1;
+
+    // Redneck Rampage can overwrite its shared subweapon flag when another slot is selected.
+    if (RR && command == kWeaponSelectLast && weapon != HANDREMOTE_WEAPON)
+        return weapon;
+
+    switch (DYNAMICWEAPONMAP(weapon))
+    {
+        case HANDREMOTE_WEAPON__STATIC: return HANDBOMB_WEAPON;
+        case GROW_WEAPON__STATIC: return SHRINKER_WEAPON;
+        case BOWLINGBALL_WEAPON__STATIC:
+            if (REALITY) return PISTOL_WEAPON;
+            if (RR) return TRIPBOMB_WEAPON;
+            break;
+        case MOTORCYCLE_WEAPON__STATIC:
+            if (REALITY) return SHOTGUN_WEAPON;
+            break;
+        case BOAT_WEAPON__STATIC:
+            if (REALITY) return RPG_WEAPON;
+            break;
+        case SLINGBLADE_WEAPON__STATIC:
+            if (RRRA) return KNEE_WEAPON;
+            break;
+        case CHICKEN_WEAPON__STATIC:
+            if (RRRA) return RPG_WEAPON;
+            break;
+    }
+    return weapon;
+}
+
 int P_HandleSubweapon(DukePlayer_t *const pPlayer, int weapon, int subweapon)
 {
     if (pPlayer->curr_weapon != weapon && pPlayer->curr_weapon != subweapon)
@@ -3895,7 +3938,7 @@ CHECKINV1:
             pPlayer->knee_incs == 0)
         {
             int weaponNum = ((playerBits & (15 << SK_WEAPON_BITS)) >> SK_WEAPON_BITS) - 1;
-            if (weaponNum == 10 || weaponNum == 11)
+            if (weaponNum == kWeaponSelectPrevious || weaponNum == kWeaponSelectNext)
             {
                 int currentWeapon = pPlayer->dn64_372;
                 if (currentWeapon == BOWLINGBALL_WEAPON)
@@ -3905,7 +3948,7 @@ CHECKINV1:
                 else if (currentWeapon == BOAT_WEAPON)
                     currentWeapon = RPG_WEAPON;
 
-                weaponNum = (weaponNum == 10 ? -1 : 1);  // JBF: prev (-1) or next (1) weapon choice
+                weaponNum = (weaponNum == kWeaponSelectPrevious ? -1 : 1);
                 
                 pPlayer->dn64_374 = weaponNum * -60;
 
@@ -3921,11 +3964,37 @@ CHECKINV1:
             }
             else if (pPlayer->weapon_pos == 0)
             {
-                if (weaponNum == 12)
+                if (weaponNum == kWeaponSelectAlt || weaponNum == kWeaponSelectLast)
+                    weaponNum = P_ResolveWeaponShortcut(pPlayer, weaponNum);
+                else if (weaponNum >= 7)
+                    weaponNum++;
+
+                int newWeapon = -1;
+                if (weaponNum == HANDBOMB_WEAPON && (pPlayer->gotweapon&(1<<HANDBOMB_WEAPON)))
                 {
-                    int newWeapon = -1;
-                    switch (DYNAMICWEAPONMAP(pPlayer->curr_weapon))
+                    if (pPlayer->ammo_amount[HANDBOMB_WEAPON] == 0)
                     {
+                        int i = headspritestat[STAT_ACTOR];
+                        while (i >= 0)
+                        {
+                            if (sprite[i].picnum == HEAVYHBOMB && pPlayer->i == sprite[i].owner)
+                            {
+                                newWeapon = HANDREMOTE_WEAPON;
+                                break;
+                            }
+                            i = nextspritestat[i];
+                        }
+                    }
+                    else
+                        newWeapon = weaponNum;
+                }
+                else if ((unsigned)weaponNum < MAX_WEAPONS && (pPlayer->gotweapon&(1<<weaponNum)))
+                {
+                    switch (DYNAMICWEAPONMAP(weaponNum))
+                    {
+                    case KNEE_WEAPON__STATIC:
+                        newWeapon = weaponNum;
+                        break;
                     case PISTOL_WEAPON__STATIC:
                     case BOWLINGBALL_WEAPON__STATIC:
                         newWeapon = P_HandleSubweapon(pPlayer, PISTOL_WEAPON, BOWLINGBALL_WEAPON);
@@ -3938,65 +4007,18 @@ CHECKINV1:
                     case BOAT_WEAPON__STATIC:
                         newWeapon = P_HandleSubweapon(pPlayer, RPG_WEAPON, BOAT_WEAPON);
                         break;
-                    }
-                    if (newWeapon >= 0 && newWeapon != pPlayer->curr_weapon)
-                        pPlayer->wantweaponfire = newWeapon;
-                }
-                else
-                {
-                    int newWeapon = -1;
-                    if (weaponNum >= 7)
-                        weaponNum++;
-                    if (weaponNum == HANDBOMB_WEAPON && (pPlayer->gotweapon&(1<<HANDBOMB_WEAPON)))
-                    {
-                        if (pPlayer->ammo_amount[HANDBOMB_WEAPON] == 0)
-                        {
-                            int i = headspritestat[1];
-                            while (i >= 0)
-                            {
-                                if (sprite[i].picnum == HEAVYHBOMB && pPlayer->i == sprite[i].owner)
-                                {
-                                    newWeapon = HANDREMOTE_WEAPON;
-                                    break;
-                                }
-                                i = nextspritestat[i];
-                            }
-                        }
-                        else
+                    case SHRINKER_WEAPON__STATIC:
+                    case GROW_WEAPON__STATIC:
+                        newWeapon = P_HandleSubweapon(pPlayer, SHRINKER_WEAPON, GROW_WEAPON);
+                        break;
+                    default:
+                        if (pPlayer->ammo_amount[weaponNum] > 0)
                             newWeapon = weaponNum;
+                        break;
                     }
-                    else if (pPlayer->gotweapon&(1<<weaponNum))
-                    {
-                        switch (DYNAMICWEAPONMAP(weaponNum))
-                        {
-                        case KNEE_WEAPON__STATIC:
-                            newWeapon = weaponNum;
-                            break;
-                        case PISTOL_WEAPON__STATIC:
-                        case BOWLINGBALL_WEAPON__STATIC:
-                            newWeapon = P_HandleSubweapon(pPlayer, PISTOL_WEAPON, BOWLINGBALL_WEAPON);
-                            break;
-                        case SHOTGUN_WEAPON__STATIC:
-                        case MOTORCYCLE_WEAPON__STATIC:
-                            newWeapon = P_HandleSubweapon(pPlayer, SHOTGUN_WEAPON, MOTORCYCLE_WEAPON);
-                            break;
-                        case RPG_WEAPON__STATIC:
-                        case BOAT_WEAPON__STATIC:
-                            newWeapon = P_HandleSubweapon(pPlayer, RPG_WEAPON, BOAT_WEAPON);
-                            break;
-                        case SHRINKER_WEAPON__STATIC:
-                        case GROW_WEAPON__STATIC:
-                            newWeapon = P_HandleSubweapon(pPlayer, SHRINKER_WEAPON, GROW_WEAPON);
-                            break;
-                        default:
-                            if (pPlayer->ammo_amount[weaponNum] > 0)
-                                newWeapon = weaponNum;
-                            break;
-                        }
-                    }
-                    if (newWeapon >= 0 && newWeapon != pPlayer->curr_weapon)
-                        pPlayer->wantweaponfire = newWeapon;
                 }
+                if (newWeapon >= 0 && newWeapon != pPlayer->curr_weapon)
+                    pPlayer->wantweaponfire = newWeapon;
             }
         }
 
@@ -4326,7 +4348,7 @@ CHECKINV1:
         }
 
         weaponNum = ((playerBits&(15<<SK_WEAPON_BITS))>>SK_WEAPON_BITS) - 1;
-        if (weaponNum > 0 && pPlayer->kickback_pic > 0)
+        if (weaponNum > 0 && weaponNum < kWeaponSelectAlt && pPlayer->kickback_pic > 0)
         {
             pPlayer->wantweaponfire = weaponNum;
         }
@@ -4337,7 +4359,11 @@ CHECKINV1:
         {
             if(  (pPlayer->weapon_pos == 0 || (pPlayer->holster_weapon && pPlayer->weapon_pos == WEAPON_POS_LOWER ) ))
             {
-                if (weaponNum == 10 || weaponNum == 11)
+                bool const weaponShortcut = weaponNum == kWeaponSelectAlt || weaponNum == kWeaponSelectLast;
+                bool const recallRedneckWeapon = RR && weaponNum == kWeaponSelectLast;
+                if (weaponShortcut)
+                    weaponNum = P_ResolveWeaponShortcut(pPlayer, weaponNum);
+                else if (weaponNum == kWeaponSelectPrevious || weaponNum == kWeaponSelectNext)
                 {
                     int currentWeapon = pPlayer->curr_weapon;
 
@@ -4348,7 +4374,7 @@ CHECKINV1:
                         else if (currentWeapon == SLINGBLADE_WEAPON) currentWeapon = KNEE_WEAPON;
                     }
 
-                    weaponNum = (weaponNum == 10 ? -1 : 1);  // JBF: prev (-1) or next (1) weapon choice
+                    weaponNum = (weaponNum == kWeaponSelectPrevious ? -1 : 1);
                     int i = 0;
 
                     while ((currentWeapon >= 0 && currentWeapon < 10) || (!RR && currentWeapon == GROW_WEAPON && (pPlayer->subweapon&(1 << GROW_WEAPON))))
@@ -4421,7 +4447,7 @@ CHECKINV1:
                         spriteNum = nextspritestat[spriteNum];
                     }
                 }
-                else if (RRRA)
+                else if (RRRA && !recallRedneckWeapon)
                 {
                     if (weaponNum == KNEE_WEAPON)
                     {
@@ -4456,7 +4482,7 @@ CHECKINV1:
                         }
                     }
                 }
-                if (RR)
+                if (RR && !recallRedneckWeapon)
                 {
                     if(weaponNum == SHRINKER_WEAPON)
                     {
@@ -4518,7 +4544,7 @@ CHECKINV1:
                         pPlayer->subweapon &= ~(1 << GROW_WEAPON);
                 }
 
-                if (pPlayer->holster_weapon)
+                if (pPlayer->holster_weapon && (!weaponShortcut || weaponNum >= 0))
                 {
                     playerBits |= BIT(SK_HOLSTER);
                     pPlayer->weapon_pos = WEAPON_POS_LOWER;
@@ -4556,7 +4582,7 @@ rrtripbomb_case:
                         P_AddWeapon(pPlayer, weaponNum);
                         break;
                     case HANDREMOTE_WEAPON__STATIC:
-                        pPlayer->curr_weapon = HANDREMOTE_WEAPON;
+                        P_SetCurrentWeapon(pPlayer, HANDREMOTE_WEAPON);
                         pPlayer->last_weapon = -1;
                         pPlayer->weapon_pos = WEAPON_POS_RAISE;
                         break;
