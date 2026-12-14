@@ -1129,6 +1129,8 @@ public:
     }
 };
 
+constexpr int CGameMenuItemServerBrowser::pageRows;
+
 static CGameMenuItemServerBrowser itemServerBrowser;
 static CGameMenuItemChain itemNetworkBrowser("SERVER BROWSER", 1, 0, 120, 320, 1, &menuServerBrowser, -1, NULL, 0);
 static CGameMenuItemTitle itemServerBrowserTitle("SERVER BROWSER", 1, 160, 20, 2038);
