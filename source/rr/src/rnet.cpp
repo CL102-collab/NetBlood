@@ -848,8 +848,9 @@ void startup() {
 }
 static void resetSession(const std::string& reason, bool returnToMain) {
     bool const wasLoaded = loaded;
-    // Welcome stays set during map changes, while the previous track can still be playing.
-    if (client() && haveWelcome && g_musicIndex != MUS_INTRO)
+    // End the listen host's level music too. Clients may still have a level
+    // track during a map change, when only Welcome stays set.
+    if ((server() && !dedicated() && wasLoaded) || (client() && haveWelcome && g_musicIndex != MUS_INTRO))
         S_StopMusic();
     cancelPasswordPrompt();
     Bmemset(serverPassword, 0, sizeof(serverPassword));

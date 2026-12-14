@@ -911,6 +911,8 @@ RECHECK:
     else
     {
         ud.recstat = 2;
+        bool const attractDemo = !openingPlayer && !g_demoPlayer.menuOpen && !g_demo_profile
+            && (g_whichDemo != 1 || !g_firstDemoFile[0]);
 
         if (!openingPlayer)
         {
@@ -935,6 +937,8 @@ RECHECK:
             g_demoPlayer.speedPercent = 100;
             Demo_FinishWarp();
         }
+        else if (attractDemo && DUKE && !REALITY && ud.config.MusicToggle && (g_musicIndex != MUS_INTRO || !g_musicSize))
+            S_PlaySpecialMusicOrNothing(MUS_INTRO);
 
         lastsyncofs = ktell(g_demo_recFilePtr);
         initsyncofs = lastsyncofs;

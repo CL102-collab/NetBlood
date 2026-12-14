@@ -22,21 +22,27 @@ KEY_HOME, KEY_END, KEY_RIGHT, KEY_LEFT, KEY_DOWN, KEY_UP = 74, 77, 79, 80, 81, 8
 KEY_W = 26
 
 
+def tap(game, *keys):
+    for key in keys:
+        game.key(key, True)
+        try:
+            game.input_barrier()
+            # The title loop can poll SDL several times before handling menu keys.
+            time.sleep(0.12)
+        finally:
+            game.key(key, False)
+        game.input_barrier()
+
+
+def end_game_from_menu(game):
+    # End Game is the second-last item in the in-game menu.
+    tap(game, KEY_ESCAPE, KEY_END, KEY_UP, KEY_ENTER, KEY_Y)
+
+
 def check_menu_host(args, root, library, port, games):
     host = Game('menu-host', args, root, library, launch_arguments=[], password='', autoexec_extra='cl_autoaim 3\n')
     games.append(host)
     poll_status(host, lambda row: row['role'] == 'offline', 'offline menu', args.timeout)
-
-    def tap(game, *keys):
-        for key in keys:
-            game.key(key, True)
-            try:
-                game.input_barrier()
-                # The title loop can poll SDL several times before handling menu keys.
-                time.sleep(0.12)
-            finally:
-                game.key(key, False)
-            game.input_barrier()
 
     def edit_port(game):
         tap(game, KEY_ENTER)
@@ -114,8 +120,7 @@ def check_menu_host(args, root, library, port, games):
     host.command_text('server_rule autoaim unset')
     restored_aim = expect_autoaim('unset', '1', '0')
 
-    # End Game is the second-last item in the in-game menu.
-    tap(host, KEY_ESCAPE, KEY_END, KEY_UP, KEY_ENTER, KEY_Y)
+    end_game_from_menu(host)
     poll_status(host, lambda row: row['role'] == 'offline', 'host ends game from menu', args.timeout)
     poll_status(client, lambda row: row['role'] == 'offline', 'peer disconnects after host ends game', args.timeout)
     client.stop()

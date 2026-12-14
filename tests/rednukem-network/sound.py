@@ -14,7 +14,12 @@ import sys
 import tempfile
 import time
 import wave
+from listen import end_game_from_menu
 from run import ROOT,Game,Failure,require,records,generate,build_driver,poll_status
+
+
+LEVEL_MUSIC_HZ = 700
+TITLE_MUSIC_HZ = 1000
 
 
 def status(game):
@@ -54,19 +59,21 @@ def music_amplitude(game, frequency, timeout):
     return round(2 * math.hypot(sine, cosine) / frames, 1)
 
 
-def check_disconnect_music(args, root, library, port, games):
+def prepare_music_fixture(root):
     music_root = root / 'music'
     fixture = music_root / 'fixture'
     generate(fixture)
-    level_frequency = 700
-    for name, frequency in (('title', 1000), ('level', level_frequency)):
+    for name, frequency in (('title', TITLE_MUSIC_HZ), ('level', LEVEL_MUSIC_HZ)):
         with wave.open(str(fixture / f'{name}.wav'), 'wb') as audio:
             audio.setparams((1, 2, 8000, 8000, 'NONE', 'not compressed'))
             audio.writeframes(b''.join(struct.pack('<h', int(9000 * math.sin(i * 2 * math.pi * frequency / 8000)))
                                        for i in range(8000)))
     with (fixture / 'fixture.con').open('a') as con:
         con.write('music 0 title.wav\nmusic 1 level.wav\n')
+    return music_root
 
+
+def check_disconnect_music(args, music_root, library, port, games):
     server = Game('music-server', args, music_root, library, port, dedicated=True)
     games.append(server)
     server.wait(lambda text: 'NET server role=dedicated' in text, 'music test server', args.timeout)
@@ -74,13 +81,13 @@ def check_disconnect_music(args, root, library, port, games):
                   extra_arguments=('-nologo',))
     games.append(client)
     joined = poll_status(client, lambda row: row['state'] == 'playing', 'music test client joined', args.timeout)
-    before = music_amplitude(client, level_frequency, args.timeout)
+    before = music_amplitude(client, LEVEL_MUSIC_HZ, args.timeout)
     require(before > 100, f'level music was not playing before disconnect (amplitude {before})')
 
     server.stop()
     client.wait(lambda text: 'NET error: Server disconnected' in text, 'remote server disconnect', args.timeout)
     poll_status(client, lambda row: row['role'] == 'offline', 'client returned to the menu', args.timeout)
-    after = music_amplitude(client, level_frequency, args.timeout)
+    after = music_amplitude(client, LEVEL_MUSIC_HZ, args.timeout)
     require(after < 75, f'level music continued after server disconnect (amplitude {after})')
 
     restarted = Game('music-restarted-server', args, music_root, library, port, dedicated=True)
@@ -89,11 +96,65 @@ def check_disconnect_music(args, root, library, port, games):
     client.command_text(f'connect 127.0.0.1:{port}')
     poll_status(client, lambda row: row['state'] == 'playing' and row['map'] == joined['map'],
                 'client rejoined the same map', args.timeout)
-    rejoined = music_amplitude(client, level_frequency, args.timeout)
+    rejoined = music_amplitude(client, LEVEL_MUSIC_HZ, args.timeout)
     require(rejoined > 100, f'level music did not restart on rejoin (amplitude {rejoined})')
     client.stop()
     restarted.stop()
     return {'level_amplitude_before': before, 'level_amplitude_after': after, 'level_amplitude_rejoined': rejoined}
+
+
+def seed_end_game_attract(args, music_root, library, games):
+    recorder = Game('end-game-attract-recorder', args, music_root, library, playback=True,
+                    network_options=False, extra_arguments=['-r'])
+    games.append(recorder)
+    recorder.wait(lambda text: 'E1L1: NETWORK ROOM ONE' in text and 'RECORDING STARTED' in text,
+                  'End Game attract demo recording', args.timeout)
+    time.sleep(2)
+    recorder.stop()
+    demo = recorder.path / 'edemo001.edm'
+    require(recorder.process.returncode == 0 and not recorder.forced and demo.read_bytes().endswith(b'EnD!'),
+            'End Game attract demo recording did not finalize')
+    shutil.copyfile(demo, music_root / 'fixture' / demo.name)
+
+
+def check_end_game_attract(game, timeout):
+    before = music_amplitude(game, LEVEL_MUSIC_HZ, timeout)
+    require(before > 100, f'{game.name}: level music was not playing before End Game (amplitude {before})')
+    demos_before = game.text().count(' duration: ')
+
+    end_game_from_menu(game)
+    game.wait(lambda text: text.count(' duration: ') > demos_before, 'ordinary attract demo after End Game', timeout)
+    after = music_amplitude(game, LEVEL_MUSIC_HZ, timeout)
+    title = music_amplitude(game, TITLE_MUSIC_HZ, timeout)
+    require(after < 75, f'{game.name}: level music continued after End Game (amplitude {after})')
+    require(title > 100, f'{game.name}: title music was not playing after End Game (amplitude {title})')
+    return {'level_amplitude_before': before, 'level_amplitude_after': after, 'title_amplitude_after': title}
+
+
+def check_end_game_music(args, music_root, library, port, games):
+    seed_end_game_attract(args, music_root, library, games)
+    solo = Game('end-game-solo', args, music_root, library, playback=True, network_options=False,
+                capture_audio=True, startup_music=True, extra_arguments=['-nologo'])
+    games.append(solo)
+    solo.wait(lambda text: 'E1L1: NETWORK ROOM ONE' in text, 'End Game test single-player map', args.timeout)
+    single_player = check_end_game_attract(solo, args.timeout)
+    solo.stop()
+
+    host = Game('end-game-host', args, music_root, library, port, capture_audio=True, startup_music=True,
+                launch_arguments=['-nologo', '-server', '4', '-port', str(port), '-v1', '-l1', '-s1'])
+    games.append(host)
+    host.wait(lambda text: 'NET server role=listen' in text, 'End Game test listen host', args.timeout)
+    peer = Game('end-game-peer', args, music_root, library, port)
+    games.append(peer)
+    poll_status(host, lambda row: row['state'] == 'playing' and row['players'] == '2',
+                'peer joins End Game test host', args.timeout)
+    poll_status(peer, lambda row: row['state'] == 'playing', 'peer received the map', args.timeout)
+    multiplayer = check_end_game_attract(host, args.timeout)
+    poll_status(host, lambda row: row['role'] == 'offline', 'host returned to the menu after End Game', args.timeout)
+    poll_status(peer, lambda row: row['role'] == 'offline', 'peer disconnected after End Game', args.timeout)
+    peer.stop()
+    host.stop()
+    return {'single_player': single_player, 'multiplayer': multiplayer}
 
 
 def main():
@@ -104,7 +165,7 @@ def main():
     parser.add_argument('--output',type=Path)
     parser.add_argument('--timeout',type=float,default=45)
     parser.add_argument('--renderer',type=int,default=3)
-    parser.add_argument('--music-only', action='store_true', help='check level music on remote disconnect only')
+    parser.add_argument('--music-only', action='store_true', help='check level music on disconnect and End Game only')
     args=parser.parse_args()
     args.assets=args.assets.resolve();args.grp=(args.grp or next(p for p in args.assets.iterdir() if p.name.lower()=='duke3d.grp')).resolve()
     root=args.output.resolve() if args.output else Path(tempfile.mkdtemp(prefix='rednukem-sound-'))
@@ -138,7 +199,9 @@ def main():
     def game(name,**kwargs):
         item=Game(name,args,root,library,port,**kwargs);games.append(item);return item
     def run_checks():
-        result['disconnect_music'] = check_disconnect_music(args, root, library, port, games)
+        music_root = prepare_music_fixture(root)
+        result['disconnect_music'] = check_disconnect_music(args, music_root, library, port, games)
+        result['end_game_music'] = check_end_game_music(args, music_root, library, port, games)
         if args.music_only:
             return
         server=game('server',dedicated=True)

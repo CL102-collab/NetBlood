@@ -190,14 +190,16 @@ def check_demo_music(args, root, library, games, demo):
     fixture = music_root / 'fixture'
     shutil.copytree(root / 'fixture', fixture)
     write_fixture_tone(fixture / 'demo-level.wav', LEVEL_HZ, 8000)
+    shutil.copyfile(demo, fixture / 'edemo001.edm')
     viewer = Game('music-viewer', args, music_root, library, network_options=False, launch_arguments=[],
-                  capture_audio=True, startup_music=True)
+                  capture_audio=True, startup_music=True, extra_arguments=['-nologo'])
     games.append(viewer)
-    # Attract playback starts only after the logo screens finish.
+    viewer.wait(lambda text: ' duration: ' in text, 'startup attract demo', args.timeout)
+    audio = {'attract': check_music_tones(viewer, 'startup attract demo without logos', title=True, level=False)}
+    # The file browser opens in the working directory rather than the search path.
     shutil.copyfile(demo, viewer.path / 'edemo001.edm')
-    viewer.wait(lambda text: ' duration: ' in text, 'title after logo screens', max(args.timeout, 25))
     tap(viewer, KEY_ESCAPE)  # Open the main menu over the attract demo.
-    audio = {'title': check_music_tones(viewer, 'title before opening the demo player', title=True, level=False)}
+    audio['title'] = check_music_tones(viewer, 'title before opening the demo player', title=True, level=False)
 
     tap(viewer, KEY_HOME, KEY_DOWN, KEY_DOWN, KEY_ENTER)
     audio['idle'] = check_music_tones(viewer, 'idle demo player', title=False, level=False)

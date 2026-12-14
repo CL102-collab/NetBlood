@@ -5367,14 +5367,11 @@ static void Menu_Verify(int32_t input)
     case MENU_QUITTOTITLE:
         if (input)
         {
+            if (ud.recstat == 1)
+                G_CloseDemoWrite();
             if (rnet::server())
                 rnet::disconnect();
-            else
-            {
-                g_player[myconnectindex].ps->gm = MODE_DEMO;
-                if (ud.recstat == 1)
-                    G_CloseDemoWrite();
-            }
+            g_player[myconnectindex].ps->gm = MODE_DEMO;
             artClearMapArt();
         }
         break;
