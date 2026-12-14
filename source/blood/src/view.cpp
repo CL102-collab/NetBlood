@@ -4424,6 +4424,7 @@ void viewDrawScreen(bool worldOnly)
     bool const intermission = netIntermissionActive();
     bool const demoPlayback = gDemo.at1 || netIsDemoPlayback();
     bool const manualInputDemo = Demo_PlayerIsActive();
+    bool const demoMapOverlay = !worldOnly && gViewMode == 4 && BloodDemoPlayer::isMapOverlay();
     auto const playbackCamera = worldOnly ? BloodDemoPlayer::Camera::DemoCam : BloodDemoPlayer::camera();
     bool const firstPerson = viewPlaybackPosition(playbackCamera) == VIEWPOS_0;
     bool const demoChase = playbackCamera == BloodDemoPlayer::Camera::ThirdPerson;
@@ -4499,7 +4500,7 @@ void viewDrawScreen(bool worldOnly)
     {
         DoSectorLighting();
     }
-    if (gViewMode == 3 || gOverlayMap)
+    if (gViewMode == 3 || gOverlayMap || demoMapOverlay)
     {
         int yxAspect = yxaspect;
         int viewingRange = viewingrange;
@@ -5105,7 +5106,7 @@ RORHACK:
             }
         }
         ClearGotSectorSectorFX();
-        gViewMap.Process(cX, cY, nAng);
+        gViewMap.Process(cX, cY, nAng, demoMapOverlay);
         UpdateGotSectorSectorFX();
     }
     if (!worldOnly)

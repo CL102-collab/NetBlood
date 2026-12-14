@@ -673,6 +673,18 @@ void CONTROL_ProcessBinds(void)
     while (i--);
 }
 
+bool CONTROL_BoundKeyDown(char const *command)
+{
+    for (int key = 0; key < MAXBOUNDKEYS; ++key)
+    {
+        auto const *commands = CONTROL_KeyBinds[key].cmdstr;
+        if (commands && KB_KeyPressed(key) && OSD_CommandListContains(commands, command))
+            return true;
+    }
+
+    return false;
+}
+
 static void controlUpdateGameFunctions(void)
 {
     controlUpdateFlagsFromButtons(CONTROL_ButtonFlags);

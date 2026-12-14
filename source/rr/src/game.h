@@ -361,6 +361,7 @@ void G_GameExit(const char *msg) ATTRIBUTE((noreturn));
 void G_GameQuit(void);
 void G_GetCrosshairColor(void);
 void G_HandleLocalKeys(void);
+void G_CycleAutomap();
 void G_HandleSpecialKeys(void);
 void G_UpdateAppTitle(void);
 void G_PrintGameQuotes(int32_t snum);

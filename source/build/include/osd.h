@@ -321,6 +321,7 @@ void OSD_DispatchQueued(void);
 
 // executes a string
 void OSD_Dispatch(const char *cmd, bool silent = false);
+bool OSD_CommandListContains(const char *commands, const char *name);
 
 static FORCE_INLINE char const *OSD_GetErrorFmt(void) { return osd->draw.errorfmt; }
 static FORCE_INLINE char const *OSD_GetWarningFmt(void) { return osd->draw.warnfmt; }

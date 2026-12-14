@@ -235,6 +235,7 @@ static inline int CONTROL_KeyIsBound(int const key)
 }
 
 void CONTROL_ProcessBinds(void);
+bool CONTROL_BoundKeyDown(char const *command);
 
 UserInput *CONTROL_GetUserInput(UserInput *);
 void CONTROL_ClearUserInput(UserInput *);

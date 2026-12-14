@@ -6842,6 +6842,35 @@ void G_PrintCurrentMusic(void)
     P_DoQuote(QUOTE_MUSIC, g_player[myconnectindex].ps);
 }
 
+void G_CycleAutomap()
+{
+    if (ud.last_overhead != ud.overhead_on && ud.last_overhead)
+    {
+        ud.overhead_on = ud.last_overhead;
+        ud.last_overhead = 0;
+    }
+    else
+    {
+        ud.overhead_on++;
+        if (ud.overhead_on == 3) ud.overhead_on = 0;
+        ud.last_overhead = ud.overhead_on;
+    }
+
+#ifdef __ANDROID__
+    if (ud.overhead_on == 1)
+        ud.scrollmode = 0;
+    else if (ud.overhead_on == 2)
+    {
+        ud.scrollmode = 1;
+        ud.folx = g_player[screenpeek].ps->opos.x;
+        ud.foly = g_player[screenpeek].ps->opos.y;
+        ud.fola = g_player[screenpeek].ps->oang;
+    }
+#endif
+    g_restorePalette = 1;
+    G_UpdateScreenArea();
+}
+
 void G_HandleLocalKeys(void)
 {
     rnet::social::input();
@@ -7399,31 +7428,7 @@ FAKE_F3:
     if (BUTTON(gamefunc_Map))
     {
         CONTROL_ClearButton(gamefunc_Map);
-        if (ud.last_overhead != ud.overhead_on && ud.last_overhead)
-        {
-            ud.overhead_on = ud.last_overhead;
-            ud.last_overhead = 0;
-        }
-        else
-        {
-            ud.overhead_on++;
-            if (ud.overhead_on == 3) ud.overhead_on = 0;
-            ud.last_overhead = ud.overhead_on;
-        }
-
-#ifdef __ANDROID__
-        if (ud.overhead_on == 1)
-            ud.scrollmode = 0;
-        else if (ud.overhead_on == 2)
-        {
-            ud.scrollmode = 1;
-            ud.folx = g_player[screenpeek].ps->opos.x;
-            ud.foly = g_player[screenpeek].ps->opos.y;
-            ud.fola = g_player[screenpeek].ps->oang;
-        }
-#endif
-        g_restorePalette = 1;
-        G_UpdateScreenArea();
+        G_CycleAutomap();
     }
 }
 

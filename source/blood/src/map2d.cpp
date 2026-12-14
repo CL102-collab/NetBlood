@@ -178,20 +178,23 @@ void CViewMap::Init(int _x, int _y, int _angle, short zoom, char unk1)
     strafe = 0;
 }
 
-void CViewMap::Draw(void)
+void CViewMap::Draw(bool overlay)
 {
     char pBuffer[128];
     if (!bActive)
         return;
     char tm = 0;
     int viewSize = gViewSize;
-    if (gViewSize > 3)
+    if (!overlay && gViewSize > 3)
     {
         viewResizeView(3);
         tm = 1;
     }
-    videoClearScreen(0);
-    renderDrawMapView(x,y,nZoom>>2,angle);
+    if (!overlay)
+    {
+        videoClearScreen(0);
+        renderDrawMapView(x,y,nZoom>>2,angle);
+    }
     DrawMap(x,y,nZoom>>2,angle);
     char *pTitle = levelGetTitle();
     char *pFilename = levelGetFilename(gGameOptions.nEpisode, gGameOptions.nLevel);
@@ -214,7 +217,7 @@ void CViewMap::Draw(void)
         viewResizeView(viewSize);
 }
 
-void CViewMap::Process(int nX, int nY, short nAng)
+void CViewMap::Process(int nX, int nY, short nAng, bool overlay)
 {
     nZoom = scale(gZoom, ydim, 200) >> 1; // scale to display resolution
     if (bFollowMode)
@@ -234,7 +237,7 @@ void CViewMap::Process(int nX, int nY, short nAng)
         strafe = 0;
         turn = 0;
     }
-    Draw();
+    Draw(overlay);
 }
 
 void CViewMap::SetPos(int *_x, int *_y)

@@ -33,8 +33,8 @@ public:
     fix16_t turn;
     CViewMap();
     void Init(int, int, int, short, char);
-    void Draw(void);
-    void Process(int nX, int nY, short nAng);
+    void Draw(bool overlay);
+    void Process(int nX, int nY, short nAng, bool overlay);
     void SetPos(int *, int*);
     void FollowMode(char);
 };

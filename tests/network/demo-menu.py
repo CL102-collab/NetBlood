@@ -18,7 +18,7 @@ from run import Failure, Game, build_driver, inspect_demo, records, require
 
 
 ENTER, ESCAPE, CONSOLE = 40, 41, 53
-COMMA, PERIOD, F11, F12 = 54, 55, 68, 69
+MAP_KEY, COMMA, PERIOD, F11, F12 = 43, 54, 55, 68, 69
 HOME, END, PAGE_DOWN, LEFT, DOWN, UP = 74, 77, 78, 80, 81, 82
 FORWARD, YES = 26, 28
 
@@ -26,6 +26,7 @@ OPEN, HIDE, CLOSE = (46, 22), (274, 22), (274, 45)
 REWIND, PLAY_PAUSE, CAMERA = (49, 161), (159, 161), (270, 161)
 FILE_ROW, TURN, LATE_SEEK, SPEED_2X = (182, 48), (139, 143), (235, 143), (247, 185)
 WORLD = (0.25, 0.35, 0.75, 0.56)
+MAP_WORLD = (0.08, 0.12, 0.92, 0.68)
 TITLE = (0.32, 0.02, 0.68, 0.14)
 ELAPSED = (0.07, 0.69, 0.20, 0.742)
 VIEW_LABEL = (0.77, 0.78, 0.92, 0.84)
@@ -163,6 +164,36 @@ def check_visibility(viewer, shown):
     tap(viewer, ESCAPE)
 
 
+def check_hidden_automap(viewer):
+    shown = screenshot(viewer, "automap-toolbar-visible")
+    tap(viewer, MAP_KEY)
+    require(same_region(shown, screenshot(viewer, "map-key-with-toolbar")),
+            "Map Toggle opened the automap while the toolbar was visible")
+
+    tap(viewer, ESCAPE)
+    world = screenshot(viewer, "automap-hidden-3d")
+    require(not same_region(shown, world, TITLE) and same_region(shown, world),
+            "hiding the toolbar did not leave the paused 3D view")
+    tap(viewer, MAP_KEY)
+    overlay = screenshot(viewer, "automap-overlay")
+    tap(viewer, MAP_KEY)
+    full = screenshot(viewer, "automap-full")
+    require(not same_region(world, overlay, MAP_WORLD) and not same_region(full, overlay, MAP_WORLD)
+            and not same_region(world, full, MAP_WORLD), "Map Toggle did not cycle through two distinct automap modes")
+    tap(viewer, MAP_KEY)
+    require(same_region(world, screenshot(viewer, "automap-cycle-to-3d")),
+            "Map Toggle did not return to the paused 3D view")
+
+    tap(viewer, MAP_KEY, ESCAPE)
+    revealed = screenshot(viewer, "automap-escape-to-toolbar")
+    require(not same_region(world, revealed, TITLE) and same_region(shown, revealed) and same_elapsed(shown, revealed),
+            "Escape from the automap did not restore the toolbar and the paused 3D view")
+    tap(viewer, ESCAPE)
+    require(same_region(world, screenshot(viewer, "automap-next-hidden-session")),
+            "hiding the toolbar again reopened the automap")
+    tap(viewer, ESCAPE)
+
+
 def close_to_title(viewer, timeout):
     click(viewer, CLOSE)
     # Page Down selects Quit in Blood's title menu. The toolbar ignores it.
@@ -216,6 +247,7 @@ def check_input(args, root, library, games, demo):
     require(same_region(first_person, restored) and same_elapsed(first_person, restored),
             "canceling the file browser changed the paused recording")
     check_visibility(viewer, restored)
+    check_hidden_automap(viewer)
 
     tap(viewer, HOME)
     click(viewer, PLAY_PAUSE)
@@ -350,6 +382,7 @@ def check_packet(args, root, library, games):
     _, faster = packet_status(viewer, args.timeout)
     require(faster["speed"] == "2" and faster["position"] == positioned["position"] and faster["paused"] == "1",
             "packet speed changed the paused position")
+    check_hidden_automap(viewer)
     check_hidden_scoreboard(viewer, faster["position"], args.timeout)
     tap(viewer, END)
     status, eof = packet_status(viewer, args.timeout)

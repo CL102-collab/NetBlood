@@ -2056,6 +2056,28 @@ static char *osd_strtoken(char *s, char **ptrptr, int *restart)
     return start;
 }
 
+bool OSD_CommandListContains(const char *commands, const char *name)
+{
+    std::string tokens(commands);
+    tokens.push_back('\0');
+    char *next = &tokens[0];
+    int restart = 1;
+
+    while (next)
+    {
+        bool const commandStart = restart != 0;
+        char const *token = osd_strtoken(nullptr, &next, &restart);
+        if (!commandStart || !token)
+            continue;
+        if (token[0] == '/' && token[1] == '/')
+            break;
+        if (!Bstrcasecmp(token, name))
+            return true;
+    }
+
+    return false;
+}
+
 #define MAXPARMS 256
 void OSD_Dispatch(const char *cmd, bool silent)
 {

@@ -63,6 +63,7 @@ constexpr Button buttons[] = {
 };
 
 constexpr const char *cameraLabels[] = { "1st Person", "Demo Cam", "3rd Person" };
+constexpr char mapCommand[] = "gamefunc_Map";
 
 struct Playback
 {
@@ -79,6 +80,7 @@ std::string openError;
 int focus = Open;
 bool uiHidden = false;
 bool scoreboardVisible = false, scoreboardKeyHeld = false;
+bool mapKeyHeld = false;
 Camera camera = Camera::FirstPerson;
 
 Camera nextCamera()
@@ -145,9 +147,18 @@ void step(const Playback &state, bool forward)
         seek(state.position - 1);
 }
 
+void resetAutomap()
+{
+    bool const mapVisible = ud.overhead_on != 0;
+    ud.overhead_on = ud.last_overhead = ud.scrollmode = 0;
+    if (mapVisible)
+        G_UpdateScreenArea();
+}
+
 void stop()
 {
     scoreboardVisible = false;
+    resetAutomap();
     if (source == Source::Offline)
         Demo_ClosePlayer();
     else if (source == Source::Packet)
@@ -442,8 +453,12 @@ void toggleUi()
 {
     uiHidden = !uiHidden;
     scoreboardKeyHeld = KB_KeyPressed(sc_F11);
+    mapKeyHeld = uiHidden && CONTROL_BoundKeyDown(mapCommand);
     if (!uiHidden)
+    {
         scoreboardVisible = false;
+        resetAutomap();
+    }
 }
 
 bool packetPlaybackMenu()
@@ -498,12 +513,18 @@ void input()
     bool const scoreboardKeyDown = KB_KeyPressed(sc_F11);
     bool const scoreboardKeyPressed = scoreboardKeyDown && !scoreboardKeyHeld;
     scoreboardKeyHeld = scoreboardKeyDown;
+    bool const mapKeyDown = uiHidden && CONTROL_BoundKeyDown(mapCommand);
+    bool const mapKeyPressed = mapKeyDown && !mapKeyHeld;
+    mapKeyHeld = mapKeyDown;
     if (OSD_GetRowsCur() > 0)
         return;
 
     if (uiHidden)
     {
-        if (scoreboardKeyPressed && packetPlaybackMenu() && rnet::inGame())
+        bool const packetReady = packetPlaybackMenu() && rnet::inGame();
+        if (mapKeyPressed && (packetReady || (source == Source::Offline && Demo_PlayerIsActive())))
+            G_CycleAutomap();
+        else if (scoreboardKeyPressed && packetReady)
             scoreboardVisible = !scoreboardVisible;
         return;
     }

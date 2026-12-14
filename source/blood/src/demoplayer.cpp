@@ -2,6 +2,7 @@
 
 #include "blood.h"
 #include "colmatch.h"
+#include "control.h"
 #include "demo.h"
 #include "gamemenu.h"
 #include "network.h"
@@ -76,6 +77,7 @@ Source source = Source::Idle;
 Camera selectedCamera = Camera::FirstPerson;
 int focus = Open;
 bool hidden = false;
+bool mapOverlay = false;
 
 Camera nextCamera()
 {
@@ -117,8 +119,29 @@ Playback playback()
     return {};
 }
 
+void resetMap()
+{
+    if (hidden && gViewMode == 4)
+        viewToggle(gViewMode);
+    mapOverlay = false;
+}
+
+void cycleMap()
+{
+    if (gViewMode == 3)
+    {
+        viewToggle(gViewMode);
+        mapOverlay = true;
+    }
+    else if (mapOverlay)
+        mapOverlay = false;
+    else
+        viewToggle(gViewMode);
+}
+
 void stop()
 {
+    resetMap();
     if (source == Source::Input)
         Demo_ClosePlayer();
     else if (source == Source::Packet)
@@ -330,11 +353,15 @@ void formatTime(char (&out)[24], uint64_t ticks, uint32_t rate)
 class DemoToolbar : public CGameMenuItem
 {
     bool scoreboardKeyHeld = false;
+    bool mapKeyHeld = false;
 
     bool Event(CGameMenuEvent &event) override
     {
         bool const scoreboardKeyPressed = event.at2 == sc_F11 && !scoreboardKeyHeld;
         scoreboardKeyHeld = KB_KeyPressed(sc_F11);
+        bool const mapKeyDown = CONTROL_BoundKeyDown("gamefunc_Map_Toggle");
+        bool const mapKeyPressed = mapKeyDown && !mapKeyHeld;
+        mapKeyHeld = mapKeyDown;
         if (event.at0 == kMenuEventInit)
         {
             stop();
@@ -360,6 +387,8 @@ class DemoToolbar : public CGameMenuItem
         {
             if (isHiddenPacketPlayback())
                 gShowScoreboard = false;
+            if (hidden)
+                resetMap();
             hidden = !hidden;
             return false;
         }
@@ -367,6 +396,8 @@ class DemoToolbar : public CGameMenuItem
         {
             if (scoreboardKeyPressed && isHiddenPacketPlayback() && gGameOptions.nGameType != kGameTypeSinglePlayer)
                 gShowScoreboard = !gShowScoreboard;
+            if (mapKeyPressed && gGameStarted && playback().active && (source != Source::Packet || netClientHasSnapshot()))
+                cycleMap();
             return false;
         }
 
@@ -537,6 +568,11 @@ bool isToolbarHidden()
 bool isHiddenPacketPlayback()
 {
     return isToolbarHidden() && source == Source::Packet && netGetPacketDemoPlayback().active;
+}
+
+bool isMapOverlay()
+{
+    return isToolbarHidden() && mapOverlay;
 }
 
 Camera camera()

@@ -11,5 +11,6 @@ CGameMenu *menu();
 bool isOpen();
 bool isToolbarHidden();
 bool isHiddenPacketPlayback();
+bool isMapOverlay();
 Camera camera();
 }

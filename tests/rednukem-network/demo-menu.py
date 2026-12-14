@@ -25,6 +25,7 @@ from run import (Game, Failure, ROOT, build_driver, expect_packet_map_mismatch, 
 
 KEY_ENTER = 40
 KEY_ESCAPE = 41
+KEY_TAB = 43
 KEY_SPACE = 44
 KEY_COMMA = 54
 KEY_PERIOD = 55
@@ -36,6 +37,7 @@ KEY_LEFT = 80
 KEY_F11 = 68
 KEY_F12 = 69
 KEY_Q = 20
+KEY_M = 16
 KEY_FIRE = 13  # SDL_SCANCODE_J
 
 PLAY_PAUSE = (159, 161)
@@ -46,6 +48,7 @@ HIDE_UI = (274, 22)
 CLOSE = (274, 45)
 TURN_POSITION = (130, 143)
 GAME_VIEW = (0.25, 1 / 3, 0.75, 0.5)
+MAP_WORLD = (0.08, 0.12, 0.92, 0.68)
 PLAYER_TITLE = (0.34, 0.02, 0.66, 0.125)
 MAP_TITLE = (0.19, 0.49, 0.81, 0.62)
 MAIN_LOGO = (0.34, 0.06, 0.66, 0.18)
@@ -252,8 +255,10 @@ def choose_demo(viewer, capture=False):
 
 
 def open_in_player(args, root, library, games, demo, name, check_idle_close=False, capture_audio=False,
-                   demo_cams=True, show_map_title=False):
+                   demo_cams=True, show_map_title=False, rebind_map=False):
     view_settings = STABLE_VIEW + f'cl_democams {int(demo_cams)}\nhud_showmapname {int(show_map_title)}\n'
+    if rebind_map:
+        view_settings += 'unbind Tab\nbind M "gamefunc_Map"\n'
     viewer = Game(name, args, root, library, network_options=False, launch_arguments=[],
                   capture_audio=capture_audio, autoexec_extra=view_settings)
     games.append(viewer)
@@ -295,6 +300,41 @@ def check_hidden_ui(viewer):
     require(same_region(with_ui, revealed, PLAYER_TITLE), 'Escape did not reveal the player UI a second time')
     require(same_region(with_ui, revealed), 'revealing the UI changed the paused recording view')
     return revealed
+
+
+def check_hidden_automap(viewer, map_key=KEY_TAB):
+    shown = screenshot(viewer, 'automap-toolbar-visible')
+    tap(viewer, map_key)
+    require(same_region(shown, screenshot(viewer, 'map-key-with-toolbar')),
+            'Map opened the automap while the toolbar was visible')
+
+    tap(viewer, KEY_ESCAPE)
+    world = screenshot(viewer, 'automap-hidden-3d')
+    require(not same_region(shown, world, PLAYER_TITLE) and same_region(shown, world),
+            'hiding the toolbar did not leave the paused 3D view')
+    if map_key != KEY_TAB:
+        tap(viewer, KEY_TAB)
+        require(same_region(world, screenshot(viewer, 'automap-unbound-tab'), MAP_WORLD),
+                'Tab opened the automap after Map was rebound to M')
+    tap(viewer, map_key)
+    overlay = screenshot(viewer, 'automap-overlay')
+    tap(viewer, map_key)
+    full = screenshot(viewer, 'automap-full')
+    require(not same_region(world, overlay, MAP_WORLD) and not same_region(full, overlay, MAP_WORLD)
+            and not same_region(world, full, MAP_WORLD), 'Map did not cycle through two distinct automap modes')
+    tap(viewer, map_key)
+    require(same_region(world, screenshot(viewer, 'automap-cycle-to-3d')),
+            'Map did not return to the paused 3D view')
+
+    tap(viewer, map_key, map_key, KEY_ESCAPE)
+    revealed = screenshot(viewer, 'automap-escape-to-toolbar')
+    require(not same_region(world, revealed, PLAYER_TITLE) and same_region(shown, revealed)
+            and same_region(shown, revealed, ELAPSED_TIME),
+            'Escape from the automap did not restore the toolbar and the paused 3D view')
+    tap(viewer, KEY_ESCAPE)
+    require(same_region(world, screenshot(viewer, 'automap-next-hidden-session')),
+            'hiding the toolbar again reopened the automap')
+    tap(viewer, KEY_ESCAPE)
 
 
 def close_to_attract(viewer, attract, player_frame, timeout):
@@ -402,6 +442,7 @@ def check_input_demo(args, root, library, games, demo):
     require(same_region(at_turn, after_browser, PLAYER_TITLE), 'Escape did not return from the browser to the toolbar')
     require(same_region(at_turn, after_browser) and same_region(at_turn, after_browser, ELAPSED_TIME),
             'canceling the file browser changed the paused recording')
+    check_hidden_automap(viewer)
 
     tap(viewer, KEY_HOME)
     require(same_region(at_start, screenshot(viewer, 'seek-back-to-start')),
@@ -508,7 +549,7 @@ def check_hidden_packet_scoreboard(viewer, position, timeout):
 
 
 def check_packet_demo(args, root, library, games, demo, packet_info, attract):
-    viewer = open_in_player(args, root, library, games, demo, 'packet-viewer', show_map_title=True)
+    viewer = open_in_player(args, root, library, games, demo, 'packet-viewer', show_map_title=True, rebind_map=True)
     viewer.wait(lambda text: 'NET content ready' in text, 'packet demo opened from browser', args.timeout)
     require(map_title_visible(viewer.path / 'demo-selection.png'), 'opening a packet demo did not show the map title')
     opening_load_screens = viewer.text().count(LOAD_SCREEN_MARKER)
@@ -570,6 +611,7 @@ def check_packet_demo(args, root, library, games, demo, packet_info, attract):
     require(faster['speed'] == '2' and faster['position'] == later['position'] and faster['paused'] == '1',
             'packet speed selection did not preserve the paused timeline position')
 
+    check_hidden_automap(viewer, KEY_M)
     check_hidden_packet_scoreboard(viewer, faster['position'], args.timeout)
     tap(viewer, KEY_END)
     _, at_end = packet_transport(viewer, args.timeout)
