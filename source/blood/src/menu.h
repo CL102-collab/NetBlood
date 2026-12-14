@@ -65,3 +65,4 @@ void NetworkPromptPassword(const char* reason);
 bool CanOpenGameMenu(CGameMenu const *pMenu);
 void QuickSaveGame(void);
 void QuickLoadGame(void);
+void ShowDeleteSaveMenu(int nSlot);

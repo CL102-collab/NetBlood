@@ -2182,7 +2182,6 @@ CGameMenuItemZEditBitmap::CGameMenuItemZEditBitmap()
     at2c = NULL;
     bScan = 0;
     at28 = 0;
-    at37 = 0;
     at35 = 1;
 }
 
@@ -2191,7 +2190,6 @@ CGameMenuItemZEditBitmap::CGameMenuItemZEditBitmap(char *a1, int a2, int a3, int
     at2c = NULL;
     bScan = 0;
     at35 = 1;
-    at37 = 0;
     m_pzText = a1;
     m_nFont = a2;
     m_nX = a3;
@@ -2415,7 +2413,7 @@ bool CGameMenuItemZEditBitmap::Event(CGameMenuEvent &event)
             return false;
         }
         strncpy(buffer, at20, at24);
-        if (at37)
+        if (!IsSaveGameSlotOccupied(at28))
             at20[0] = 0;
         buffer[at24-1] = 0;
         bScan = 1;
@@ -2425,9 +2423,15 @@ bool CGameMenuItemZEditBitmap::Event(CGameMenuEvent &event)
         if (bScan)
             BackChar();
         return false;
+    case kMenuEventDelete:
+        if (!bScan)
+        {
+            ShowDeleteSaveMenu(at28);
+            return false;
+        }
+        fallthrough__;
     case kMenuEventKey:
     case kMenuEventSpace:
-    case kMenuEventDelete:
     {
         char key;
         if (bScan && event.at2 < 128)

@@ -322,7 +322,6 @@ public:
     char bScan;
     char at35;
     char at36;
-    char at37;
     CGameMenuItemZEditBitmap();
     CGameMenuItemZEditBitmap(char *, int, int, int, int, char *, int, char, void(*)(CGameMenuItemZEditBitmap *, CGameMenuEvent *), int);
     void AddChar(char);

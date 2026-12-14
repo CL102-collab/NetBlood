@@ -39,6 +39,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "network.h"
 #include "osd.h"
 #include "osdcmds.h"
+#include "scancodes.h"
 #include "sfx.h"
 #include "screen.h"
 #include "sound.h"
@@ -338,6 +339,51 @@ CGameMenuItemZEditBitmap itemLoadGame8(NULL, 3, 196, 120, 114, strRestoreGameStr
 CGameMenuItemZEditBitmap itemLoadGame9(NULL, 3, 196, 130, 114, strRestoreGameStrings[8], 16, 1, LoadGame, 8);
 CGameMenuItemZEditBitmap itemLoadGame10(NULL, 3, 196, 140, 114, strRestoreGameStrings[9], 16, 1, LoadGame, 9);
 CGameMenuItemBitmapLS itemLoadGamePic(NULL, 3, 0, 0, 2518);
+
+static void ConfirmDeleteSave(CGameMenuItemChain *);
+static void CancelDeleteSave(CGameMenuItemChain *);
+
+namespace
+{
+class DeleteSaveChoice : public CGameMenuItemChain
+{
+public:
+    using CGameMenuItemChain::CGameMenuItemChain;
+
+    bool Event(CGameMenuEvent &event) override
+    {
+        if (event.at0 == kMenuEventKey && event.at2 == sc_Y)
+        {
+            ConfirmDeleteSave(nullptr);
+            return false;
+        }
+        if (event.at0 == kMenuEventKey && event.at2 == sc_N)
+            return true;
+        return CGameMenuItemChain::Event(event);
+    }
+
+    bool MouseEvent(CGameMenuEvent &event) override
+    {
+        // Only a click on a choice can confirm deletion.
+        if (!CGameMenuItemChain::MouseEvent(event))
+            return false;
+        if (event.at0 != kMenuEventEnter)
+            return true;
+        event.at0 = kMenuEventNone;
+        return false;
+    }
+};
+
+CGameMenu menuDeleteSave;
+int deleteSaveSlot = -1;
+char deleteSaveName[sizeof(strRestoreGameStrings[0]) + 2];
+CGameMenuItemTitle itemDeleteSaveTitle("DELETE SAVE", 1, 160, 20, 2038);
+CGameMenuItemText itemDeleteSavePrompt("Delete saved game?", 0, 160, 72, 1);
+CGameMenuItemText itemDeleteSaveName(deleteSaveName, 0, 160, 88, 1);
+DeleteSaveChoice itemDeleteSaveYes("Yes [Y]", 0, 20, 112, 280, 1, nullptr, -1, ConfirmDeleteSave, 0);
+DeleteSaveChoice itemDeleteSaveNo("No [N]", 0, 20, 126, 280, 1, nullptr, -1, CancelDeleteSave, 0);
+CGameMenuItemText itemDeleteSaveError(nullptr, 0, 160, 150, 1);
+}
 
 CGameMenu menuMultiUserMaps;
 
@@ -1233,44 +1279,15 @@ void SetupSaveGameMenu(void)
     menuSaveGame.Add(&itemBloodQAV, false);
 
     itemSaveGame1.at2c = &itemSaveGamePic;
-    if (!strcmp(strRestoreGameStrings[0], "<Empty>"))
-        itemSaveGame1.at37 = 1;
-
     itemSaveGame2.at2c = &itemSaveGamePic;
-    if (!strcmp(strRestoreGameStrings[1], "<Empty>"))
-        itemSaveGame2.at37 = 1;
-
     itemSaveGame3.at2c = &itemSaveGamePic;
-    if (!strcmp(strRestoreGameStrings[2], "<Empty>"))
-        itemSaveGame3.at37 = 1;
-
     itemSaveGame4.at2c = &itemSaveGamePic;
-    if (!strcmp(strRestoreGameStrings[3], "<Empty>"))
-        itemSaveGame4.at37 = 1;
-
     itemSaveGame5.at2c = &itemSaveGamePic;
-    if (!strcmp(strRestoreGameStrings[4], "<Empty>"))
-        itemSaveGame5.at37 = 1;
-
     itemSaveGame6.at2c = &itemSaveGamePic;
-    if (!strcmp(strRestoreGameStrings[5], "<Empty>"))
-        itemSaveGame6.at37 = 1;
-
     itemSaveGame7.at2c = &itemSaveGamePic;
-    if (!strcmp(strRestoreGameStrings[6], "<Empty>"))
-        itemSaveGame7.at37 = 1;
-
     itemSaveGame8.at2c = &itemSaveGamePic;
-    if (!strcmp(strRestoreGameStrings[7], "<Empty>"))
-        itemSaveGame8.at37 = 1;
-
     itemSaveGame9.at2c = &itemSaveGamePic;
-    if (!strcmp(strRestoreGameStrings[8], "<Empty>"))
-        itemSaveGame9.at37 = 1;
-
     itemSaveGame10.at2c = &itemSaveGamePic;
-    if (!strcmp(strRestoreGameStrings[9], "<Empty>"))
-        itemSaveGame10.at37 = 1;
 }
 
 void SetupLoadGameMenu(void)
@@ -1309,6 +1326,17 @@ void SetupLoadGameMenu(void)
     itemLoadGame9.at2c = &itemLoadGamePic;
     itemLoadGame10.at2c = &itemLoadGamePic;
     menuLoadGame.Add(&itemBloodQAV, false);
+}
+
+static void SetupDeleteSaveMenu(void)
+{
+    menuDeleteSave.Add(&itemDeleteSaveTitle, false);
+    menuDeleteSave.Add(&itemDeleteSavePrompt, false);
+    menuDeleteSave.Add(&itemDeleteSaveName, false);
+    menuDeleteSave.Add(&itemDeleteSaveYes, true);
+    menuDeleteSave.Add(&itemDeleteSaveNo, false);
+    menuDeleteSave.Add(&itemDeleteSaveError, false);
+    menuDeleteSave.Add(&itemBloodQAV, false);
 }
 
 void SetupSoundsMenu(void)
@@ -1796,6 +1824,7 @@ void SetupMenus(void)
     SetupControlsOldMenu();
     SetupSaveGameMenu();
     SetupLoadGameMenu();
+    SetupDeleteSaveMenu();
     SetupOptionsOldMenu();
     SetupCreditsMenu();
     SetupHelpOrderMenu();
@@ -3083,47 +3112,50 @@ void TenProcess(CGameMenuItem7EA1C *pItem)
     UNREFERENCED_PARAMETER(pItem);
 }
 
-static void UpdateSaveGameItemText(int nSlot)
-{
-    switch (nSlot) // set save slot text flag
-    {
-    case 0:
-        itemSaveGame1.at37 = 0;
-        break;
-    case 1:
-        itemSaveGame2.at37 = 0;
-        break;
-    case 2:
-        itemSaveGame3.at37 = 0;
-        break;
-    case 3:
-        itemSaveGame4.at37 = 0;
-        break;
-    case 4:
-        itemSaveGame5.at37 = 0;
-        break;
-    case 5:
-        itemSaveGame6.at37 = 0;
-        break;
-    case 6:
-        itemSaveGame7.at37 = 0;
-        break;
-    case 7:
-        itemSaveGame8.at37 = 0;
-        break;
-    case 8:
-        itemSaveGame9.at37 = 0;
-        break;
-    case 9:
-        itemSaveGame10.at37 = 0;
-        break;
-    default:
-        break;
-    }
-}
-
 short gQuickLoadSlot = -1;
 short gQuickSaveSlot = -1;
+
+void ShowDeleteSaveMenu(int nSlot)
+{
+    if (netIsLive() || gGameOptions.nGameType != kGameTypeSinglePlayer || !IsSaveGameSlotOccupied(nSlot))
+        return;
+
+    deleteSaveSlot = nSlot;
+    const char *name = strRestoreGameStrings[nSlot];
+    if (!name[0])
+        name = gSaveGameOptions[nSlot].zLevelName;
+    if (name[0])
+        Bsnprintf(deleteSaveName, sizeof(deleteSaveName), "\"%.*s\"", int(sizeof(strRestoreGameStrings[0]) - 1), name);
+    else
+        Bsnprintf(deleteSaveName, sizeof(deleteSaveName), "Slot %d", nSlot + 1);
+    itemDeleteSaveError.m_pzText = nullptr;
+    menuDeleteSave.SetFocusItem(&itemDeleteSaveYes);
+    gGameMenuMgr.Push(&menuDeleteSave, -1);
+}
+
+static void ConfirmDeleteSave(CGameMenuItemChain *)
+{
+    if (netIsLive() || gGameOptions.nGameType != kGameTypeSinglePlayer)
+    {
+        gGameMenuMgr.Pop();
+        return;
+    }
+    if (!DeleteSavedGame(deleteSaveSlot))
+    {
+        itemDeleteSaveError.m_pzText = "Could not delete the save.";
+        return;
+    }
+    if (gQuickSaveSlot == deleteSaveSlot)
+        gQuickSaveSlot = -1;
+    if (gQuickLoadSlot == deleteSaveSlot)
+        gQuickLoadSlot = -1;
+    gGameMenuMgr.Pop();
+}
+
+static void CancelDeleteSave(CGameMenuItemChain *)
+{
+    gGameMenuMgr.Pop();
+}
 
 void SaveGame(CGameMenuItemZEditBitmap *pItem, CGameMenuEvent *event)
 {
@@ -3152,7 +3184,6 @@ void SaveGame(CGameMenuItemZEditBitmap *pItem, CGameMenuEvent *event)
     gGameOptions.picEntry = gSavedOffset;
     gSaveGameOptions[nSlot] = gGameOptions;
     UpdateSavedInfo(nSlot);
-    UpdateSaveGameItemText(nSlot);
     gGameMenuMgr.Deactivate();
     viewSetMessage("Game saved");
     viewUpdatePages();
@@ -3182,7 +3213,6 @@ void QuickSaveGame(void)
     gGameOptions.picEntry = gSavedOffset;
     gSaveGameOptions[gQuickSaveSlot] = gGameOptions;
     UpdateSavedInfo(gQuickSaveSlot);
-    UpdateSaveGameItemText(gQuickSaveSlot);
     gGameMenuMgr.Deactivate();
     viewSetMessage("Game saved");
     viewUpdatePages();

@@ -68,5 +68,7 @@ extern SaveGameStats gSaveGameStats[10];
 void CaptureSaveGamePreview(void);
 int SaveGamePreviewTile(int nSlot);
 void UpdateSavedInfo(int nSlot);
+bool IsSaveGameSlotOccupied(int nSlot);
+bool DeleteSavedGame(int nSlot);
 void LoadSavedInfo(void);
 void LoadSaveSetup(void);

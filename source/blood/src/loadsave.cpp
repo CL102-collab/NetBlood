@@ -180,6 +180,16 @@ void ClearSavePreview(int nSlot)
         previewTileSlot = -1;
 }
 
+void ClearSavedInfo(int nSlot)
+{
+    ClearSavePreview(nSlot);
+    gSaveGameStats[nSlot] = {};
+    gSaveGameOptions[nSlot] = {};
+    gSaveGameOptions[nSlot].nSaveGameSlot = -1;
+    Bstrncpyz(strRestoreGameStrings[nSlot], "<Empty>", sizeof(strRestoreGameStrings[0]));
+    restoreGameDifficulty[nSlot] = 2;
+}
+
 void CacheSavePreview(int nSlot, const uint8_t *pixels)
 {
     ClearSavePreview(nSlot);
@@ -793,20 +803,53 @@ void MyLoadSave::Save(void)
     Write(&skyInfo, sizeof(skyInfo));
 }
 
+bool IsSaveGameSlotOccupied(int nSlot)
+{
+    return (unsigned)nSlot < ARRAY_SIZE(gSaveGameOptions) && gSaveGameOptions[nSlot].nSaveGameSlot == nSlot;
+}
+
+bool DeleteSavedGame(int nSlot)
+{
+    if (!IsSaveGameSlotOccupied(nSlot))
+        return false;
+
+    char fileName[BMAX_PATH];
+    if (G_ModDirSnprintf(fileName, sizeof(fileName), "game00%02d.sav", nSlot))
+    {
+        LOG_F(ERROR, "Could not delete save slot %d: save filename is too long.", nSlot + 1);
+        return false;
+    }
+
+#ifdef _WIN32
+    int const result = _unlink(fileName);
+#else
+    int const result = unlink(fileName);
+#endif
+    if (result != 0)
+    {
+        LOG_F(ERROR, "Could not delete save file \"%s\": %s.", fileName, strerror(errno));
+        return false;
+    }
+
+    ClearSavedInfo(nSlot);
+    return true;
+}
+
 void LoadSavedInfo(void)
 {
-    for (int nSlot = 0; nSlot < 10; nSlot++)
-    {
-        ClearSavePreview(nSlot);
-        gSaveGameStats[nSlot] = {};
-    }
+    constexpr int nSlots = ARRAY_SIZE(gSaveGameOptions);
+    for (int nSlot = 0; nSlot < nSlots; nSlot++)
+        ClearSavedInfo(nSlot);
     int const bakpathsearchmode = pathsearchmode;
     pathsearchmode = 1;
     auto pList = klistpath((g_modDir[0] != '/') ? g_modDir : "./", "game*.sav", BUILDVFS_FIND_FILE);
     for (auto pIterator = pList; pIterator != NULL; pIterator = pIterator->next)
     {
+        char fileName[BMAX_PATH];
+        if (G_ModDirSnprintf(fileName, sizeof(fileName), "%s", pIterator->name))
+            continue;
         uint32_t uINICRC = 0;
-        int hFile = kopen4loadfrommod(pIterator->name, 0);
+        int hFile = kopen4load(fileName, 0);
         if (hFile == -1)
             continue;
         int id = 0;
