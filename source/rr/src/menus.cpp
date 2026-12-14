@@ -6580,10 +6580,12 @@ static void Menu_DrawServerBrowser(const vec2_t origin)
         const auto& server = MenuServerEntries[i];
         Menu_Text(origin.x + (columns[5]<<16), y, &MF_Minifont, server.info.passworded ? "Yes" : "No", status, clipTop, clipBottom);
 
-        const int x = xdim_from_320_16(origin.x + (24<<16));
-        const int flagY = ydim_from_200_16(y - (4<<16));
-        const int right = xdim_from_320_16(origin.x + (36<<16));
-        const int flagBottom = ydim_from_200_16(y + (4<<16));
+        // Keep the flag inside the text row and to the left of the selection cursor.
+        const int32_t flagHalfHeight = std::min<int32_t>(4<<16, (rowBottom - rowTop) / 2);
+        const int x = xdim_from_320_16(origin.x + (14<<16));
+        const int flagY = ydim_from_200_16(y - flagHalfHeight);
+        const int right = xdim_from_320_16(origin.x + (26<<16));
+        const int flagBottom = ydim_from_200_16(y + flagHalfHeight);
         if (x >= 0 && right <= xdim && flagY >= clipTop && flagBottom <= clipBottom)
             rnet::social::drawCountryFlag(netCountryFlag(server.country.c_str()), x, flagY, right - x, flagBottom - flagY);
     }
