@@ -819,6 +819,8 @@ void UpdatePlayerName(CGameMenuItemZEdit *pItem, CGameMenuEvent *pEvent);
 
 CGameMenuItemTitle itemOptionsPlayerTitle("PLAYER SETUP", 1, 160, 20, 2038);
 CGameMenuItemZEdit itemOptionsPlayerName("PLAYER NAME:", 3, 66, 60, 180, szPlayerName, MAXPLAYERNAME, 0, UpdatePlayerName, 0);
+static CGameMenuItemZBool itemOptionsPlayerDemoAutorecord("Demo Autorecording", 3, 66, 75, 180, true,
+    [](CGameMenuItemZBool *item) { OSD_Dispatch(item->at20 ? "demo_autorecord on" : "demo_autorecord off"); }, nullptr, nullptr);
 
 #define JOYSTICKITEMSPERPAGE 16 // this must be an even value, as double tap inputs rely on odd index position
 #define MAXJOYSTICKBUTTONPAGES (max(1, (MAXJOYBUTTONSANDHATS*2 / JOYSTICKITEMSPERPAGE))) // we double all buttons/hats so each input can be bind for double tap
@@ -1607,6 +1609,8 @@ void SetupOptionsMenu(void)
 
     menuOptionsPlayer.Add(&itemOptionsPlayerTitle, false);
     menuOptionsPlayer.Add(&itemOptionsPlayerName, true);
+    itemOptionsPlayerDemoAutorecord.pPreDrawCallback = [](CGameMenuItem *) { itemOptionsPlayerDemoAutorecord.at20 = gDemoAutorecord != 0; };
+    menuOptionsPlayer.Add(&itemOptionsPlayerDemoAutorecord, false);
     menuOptionsPlayer.Add(&itemBloodQAV, false);
 }
 

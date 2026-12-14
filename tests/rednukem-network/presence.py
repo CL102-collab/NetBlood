@@ -150,7 +150,7 @@ def main():
         require(echo.requests and all(row['source'][1] == port for row in echo.requests),
                 'STUN requests did not originate from the bound game UDP port')
         result['phases']['same-socket-stun'] = echo.requests
-        client = game('client', playback=True)
+        client = game('client', playback=True, autoexec_extra='demo_autorecord off\n')
         client.wait(lambda text: 'E1L1: NETWORK ROOM ONE' in text, 'offline fixture map', args.timeout)
         handshake = peer.wait(lambda row: row['opcode'] == 0, 'built-in application handshake', args.timeout)
         require(handshake['value'].get('client_id') == DUKE_APPLICATION_ID,

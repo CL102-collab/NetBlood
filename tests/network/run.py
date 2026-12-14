@@ -82,11 +82,13 @@ class Game:
             f"Renderer = {renderer if renderer is not None else 0}\n"
             "ScreenWidth = 640\nScreenHeight = 480\n"
         )
+        autorecord = getattr(args, "demo_autorecord", False)
         (self.path / "autoexec.cfg").write_text(
             'r_maxfps 60\nnet_lagometer 1\n'
             'bind I norepeat "exec command.cfg"\n'
             'bind W "gamefunc_Move_Forward"\n'
             'bind J "gamefunc_Weapon_Fire"\n'
+            + (f"demo_autorecord {int(autorecord)}\n" if autorecord is not None else "")
         )
         environment = os.environ.copy()
         environment.update(SDL_AUDIODRIVER="dummy", NETWORK_TEST_EVENTS=str(self.fifo), NBLOOD_LOG_DEBUG="1",

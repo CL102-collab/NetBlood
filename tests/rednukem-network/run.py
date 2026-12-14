@@ -75,7 +75,7 @@ class Game(shared.Game):
     def __init__(self, name, args, root, library, port=None, dedicated=False, playback=False,
                  capacity=8, password=FIXTURE_PASSWORD, extra_arguments=(),
                  network_options=True, autoexec_extra='', launch_arguments=None, audio=False, capture_audio=False,
-                 startup_music=False):
+                 startup_music=False, use_duke3d_base=False):
         self.name = name
         self.path = root / name
         self.path.mkdir()
@@ -106,9 +106,12 @@ class Game(shared.Game):
         command = [str(args.binary), '-usecwd', '-nosetup', '-noautoload']
         if not startup_music:
             command += ['-nologo', '-nm']
+        base_grp, extra_grp = 'fixture.grp', args.grp.name
+        if use_duke3d_base:
+            base_grp, extra_grp = extra_grp, base_grp
         command += ['-cfg', 'network.cfg', '-j', str(args.assets), '-j', str(args.grp.parent),
                     '-j', str(root / 'fixture'),
-                    '-gamegrp', 'fixture.grp', '-g', args.grp.name, '-x', 'fixture.con']
+                    '-gamegrp', base_grp, '-g', extra_grp, '-x', 'fixture.con']
         if not (audio or capture_audio):
             command += ['-ns']
         if network_options:

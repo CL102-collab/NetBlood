@@ -78,6 +78,7 @@ char        gNetAddress[254]; // Full DNS hostname (253 bytes) plus terminator.
 int gNetPort = kNetDefaultPort;
 char gNetStunServer[300] = "auto";
 char gNetPassword[129] = {};
+int32_t gDemoAutorecord = 1;
 
 
 PKT_STARTGAME gPacketStartGame;
@@ -109,6 +110,7 @@ PKT_STARTGAME gPacketStartGame;
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -265,6 +267,7 @@ void failPacketDemo(std::string error)
 }
 int                          recordSlot          = -1;
 bool                         recordNeedsWelcome = false, recordResetClock = false;
+bool                         autoRecording = false, autoRecordAttempted = false;
 CachedSnapshot               recordingBaseline;
 uint64_t                     sentMessages = 0, receivedMessages = 0, malformedMessages = 0, duplicateMessages = 0;
 std::deque<CachedSnapshot>   snapshotCache;
@@ -3517,6 +3520,7 @@ void netDeinitialize(void)
     cinematicBarrier.reset();
     nextCinematicId = 0;
     netStopPacketRecording();
+    autoRecordAttempted = false;
     netDemoStopPlayback();
     demoPlayback = false;
     packetDemo = {};
@@ -3887,6 +3891,22 @@ static void pumpPacketDemo()
     }
 }
 
+static bool startPacketRecording(const char *path, bool automatic);
+
+static void maybeStartAutoPacketRecording(uint16_t roster)
+{
+    if (gDedicated || !gDemoAutorecord || !(roster & (roster - 1)))
+    {
+        autoRecordAttempted = false;
+        return;
+    }
+    if (autoRecordAttempted || netDemoIsRecording())
+        return;
+
+    autoRecordAttempted = true;
+    startPacketRecording(nullptr, true);
+}
+
 void netClientPump()
 {
     bool wasRecording = netDemoIsRecording();
@@ -3956,6 +3976,8 @@ void netClientPump()
         }
         if (clientTransportConnected)
         {
+            if (clientLoaded && clientSnapshotReady && gGameStarted && !gStartNewGame)
+                maybeStartAutoPacketRecording(lastClientSnapshot.mask);
             bool const expectingSnapshots = clientSnapshotReady && !gStartNewGame && !netIntermissionActive() && !netCinematicActive();
             netLagometerSnapshotAge(expectingSnapshots ? timerGetTicks() - lastSnapshotTime : 0);
         }
@@ -4415,8 +4437,13 @@ void netServerEndTick()
     if (id == 1 || id % 30 == 0)
         VLOG_F(LOG_DEBUG, "NET server snapshot=%u tick=%u hash=%08x bytes=%u", id, serverTick, netSnapshotHash(state), unsigned(state.size()));
     cacheSnapshot(id, state);
-    if (netDemoIsRecording() && !recordServerSnapshot(state, id))
-        LOG_F(ERROR, "NET server packet recording failed: %s", netDemoLastError().c_str());
+    if (netDemoIsRecording())
+    {
+        if (!recordServerSnapshot(state, id))
+            LOG_F(ERROR, "NET server packet recording failed: %s", netDemoLastError().c_str());
+    }
+    else if (ready2send && mapGeneration)
+        maybeStartAutoPacketRecording(playerMask());
     netUpdate();
 }
 void netGetInput(void)
@@ -4834,8 +4861,13 @@ bool netIsPacketDemoExtension(const char *extension)
     return extension && (!Bstrcasecmp(extension, kPacketDemoExtension) || !Bstrcasecmp(extension, ".nbpd"));
 }
 
-bool netStartPacketRecording(const char *path)
+static bool startPacketRecording(const char *path, bool automatic)
 {
+    if (netDemoIsRecording())
+    {
+        LOG_F(ERROR, "NET packet recording is already active");
+        return false;
+    }
     if (demoPlayback || (!netIsServer() && (!netIsClient() || !clientSnapshotReady)))
     {
         LOG_F(ERROR, "NET packet recording requires an active network game");
@@ -4860,36 +4892,55 @@ bool netStartPacketRecording(const char *path)
         && !netIsPacketDemoExtension(Bstrrchr(recordingPath.c_str(), '.')))
         recordingPath += kPacketDemoExtension;
     std::string error;
-    if (!netDemoStartRecording(recordingPath.c_str(), info, error))
+    if (!netDemoStartRecording(recordingPath.c_str(), info, error, automatic ? &recordingPath : nullptr))
     {
         LOG_F(ERROR, "NET demo: %s", error.c_str());
         return false;
     }
     recordingBaseline = {};
+    bool started = false;
     if (netIsServer())
     {
         Bytes state;
-        if (!netSnapshotCapture(state, playerMask(), error))
+        if (netSnapshotCapture(state, playerMask(), error))
         {
-            netDemoStopRecording();
-            return false;
+            if (!snapshotId)
+                snapshotId = 1;
+            recordNeedsWelcome = true;
+            recordResetClock = false;
+            started = recordServerSnapshot(state, snapshotId);
         }
-        if (!snapshotId)
-            snapshotId = 1;
-        recordNeedsWelcome = true;
-        recordResetClock   = false;
-        return recordServerSnapshot(state, snapshotId);
+        else
+            LOG_F(ERROR, "NET demo snapshot: %s", error.c_str());
     }
-    const Bytes *state = findSnapshot(clientSnapshot);
-    if (!state || !netDemoRecordPacket(serverTick, lastWelcome) || !recordClientSnapshot(*state))
+    else
+    {
+        const Bytes *state = findSnapshot(clientSnapshot);
+        started = state && netDemoRecordPacket(serverTick, lastWelcome) && recordClientSnapshot(*state) && recordPresentationBaseline();
+    }
+    if (!started)
+    {
+        netStopPacketRecording();
+        if (automatic)
+            std::remove(recordingPath.c_str());
         return false;
-    return recordPresentationBaseline();
+    }
+    autoRecording = automatic;
+    if (automatic)
+        LOG_F(INFO, "NET demo autorecording to %s", recordingPath.c_str());
+    if (!gDedicated)
+        viewSetSystemMessage("Demo recording started");
+    return true;
 }
+
+bool netStartPacketRecording(const char *path) { return startPacketRecording(path, false); }
+bool netIsAutoPacketRecording() { return autoRecording && netDemoIsRecording(); }
 
 void netStopPacketRecording()
 {
     bool wasRecording = netDemoIsRecording();
     netDemoStopRecording();
+    autoRecording = false;
     recordingBaseline = {};
     if (wasRecording && !netDemoLastError().empty())
         LOG_F(ERROR, "NET demo recording failed: %s", netDemoLastError().c_str());

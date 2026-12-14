@@ -388,7 +388,7 @@ void CDemo::Write(GINPUT *pPlayerInputs)
         for (int i = 0; i < kInputDemoPlayerSlots; ++i)
             atf.connectPoints[i] = B_LITTLE16(atf.connectPoints[i]);
 #endif
-        fwrite(&atf, sizeof(DEMOHEADER), 1, hRFile);
+        bool const headerWritten = fwrite(&atf, sizeof(DEMOHEADER), 1, hRFile) == 1;
 #if B_BIG_ENDIAN == 1
         m_gameOptions.nEpisode = B_LITTLE32(m_gameOptions.nEpisode);
         m_gameOptions.nLevel = B_LITTLE32(m_gameOptions.nLevel);
@@ -403,7 +403,8 @@ void CDemo::Write(GINPUT *pPlayerInputs)
         m_gameOptions.nItemRespawnTime = B_LITTLE32(m_gameOptions.nItemRespawnTime);
         m_gameOptions.nSpecialRespawnTime = B_LITTLE32(m_gameOptions.nSpecialRespawnTime);
 #endif
-        fwrite(&m_gameOptions, sizeof(GAMEOPTIONS), 1, hRFile);
+        if (fwrite(&m_gameOptions, sizeof(GAMEOPTIONS), 1, hRFile) == 1 && headerWritten)
+            viewSetSystemMessage("Demo recording started");
     }
     for (int p = connecthead; p >= 0; p = connectpoint2[p])
     {

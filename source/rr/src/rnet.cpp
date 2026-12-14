@@ -77,6 +77,7 @@ bool passwordPromptQueued = false, passwordWasIncorrect = false;
 bool mapQueued = false, freshMap = false, haveWelcome = false, transportConnected = false;
 bool recordWelcomePending = false, recordWelcomeRebase = false, playbackFinished = false;
 bool recordMapPending = false;
+bool autoRecordAttempted = false, automaticRecording = false;
 bool contentLoadPending = false;
 struct PlaybackControl
 {
@@ -853,6 +854,7 @@ static void resetSession(const std::string& reason, bool returnToMain) {
     cancelPasswordPrompt();
     Bmemset(serverPassword, 0, sizeof(serverPassword));
     presence::detachHost(); rules::shutdown(); content::shutdown(); netDemoStopRecording(); netDemoStopPlayback();
+    autoRecordAttempted = automaticRecording = false;
     if (host()) {
         for (size_t p = 0; p < host()->peerCount; ++p) if (host()->peers[p].state == ENET_PEER_STATE_CONNECTED) enet_peer_disconnect_now(&host()->peers[p], 0);
         enet_host_destroy(host());
@@ -1010,12 +1012,30 @@ void updateConnections() {
     presence::applyPendingJoin();
     if (!pendingConnect.empty()) beginConnect();
 }
+
+static bool startRecord(const char* path, bool automatic);
+
+static void maybeStartAutorecord()
+{
+    if (!g_demoAutorecord || autoRecordAttempted || netDemoIsRecording() || dedicated() || playback()
+        || !inGame() || !playing(local))
+        return;
+
+    for (int p = 0; p < MAXPLAYERS; ++p) {
+        if (p == local || !playing(p)) continue;
+        autoRecordAttempted = true;
+        startRecord(nullptr, true);
+        break;
+    }
+}
+
 void gameTick() {
     if (!initialized) return;
     updateConnections();
     if (contentLoadPending && !rules::cinematicPlaying()) contentReady(-1);
     if (mapQueued && server() && !loading) changeMap();
     if (!active() || loading) return;
+    maybeStartAutorecord();
     constexpr auto MillisecondsPerSecond = 1000.0;
     constexpr auto TickInterval = MillisecondsPerSecond / TickRate;
     constexpr uint32_t TickCatchUpBudget = 8;
@@ -1122,8 +1142,9 @@ void status() {
         OSD_Printf("NET demo position=%" PRIu64 " duration=%" PRIu64 " paused=%d seeking=%d speed=%g\n",
                    demo.position, demo.duration, demo.paused, demo.seeking, demo.speed);
 }
-bool record(const char* path) {
+static bool startRecord(const char* path, bool automatic) {
     if (!inGame() || playback()) { OSD_Printf("Join a live game before recording.\n"); return false; }
+    if (netDemoIsRecording()) { OSD_Printf("NET record error: A packet demo is already recording or playing\n"); return false; }
     recordView = dedicated() ? -1 : local;
     if (dedicated()) for (int p = 0; p < MAXPLAYERS; ++p) if (playing(p)) { recordView = p; break; }
     if (recordView < 0) { OSD_Printf("Recording needs an active player's viewpoint.\n"); return false; }
@@ -1138,15 +1159,41 @@ bool record(const char* path) {
         filename += ".rnpd";
 
     std::string error;
-    if (!netDemoStartRecording(filename.c_str(), info, error)) { OSD_Printf("NET record error: %s\n", error.c_str()); return false; }
-    remember(Welcome, server() ? welcome(recordView) : welcomeBytes);
-    rememberState();
-    if (server()) snapshots();
-    else rememberSnapshot(history[lastApplied % HistorySize], inputSequence);
-    OSD_Printf("NET recording %s\n", filename.c_str()); return true;
+    if (!netDemoStartRecording(filename.c_str(), info, error, automatic ? &filename : nullptr)) {
+        OSD_Printf("NET record error: %s\n", error.c_str());
+        return false;
+    }
+    recordedSnapshot = 0;
+    if (remember(Welcome, server() ? welcome(recordView) : welcomeBytes)) {
+        rememberState();
+        if (server()) snapshots();
+        else rememberSnapshot(history[lastApplied % HistorySize], inputSequence);
+    }
+    if (!netDemoIsRecording() || !recordedSnapshot) {
+        error = netDemoLastError();
+        netDemoStopRecording();
+        if (automatic) std::remove(filename.c_str());
+        OSD_Printf("NET recording error: %s\n", error.empty() ? "Could not write the recording baseline." : error.c_str());
+        return false;
+    }
+    automaticRecording = automatic;
+    OSD_Printf("NET recording %s%s\n", filename.c_str(), automatic ? " (automatic)" : "");
+    if (!dedicated()) G_AddUserQuote("Demo recording started");
+    return true;
+}
+bool record(const char* path) {
+    if (automaticRecording && netDemoIsRecording()) {
+        OSD_Printf("NET automatic recording continues until disconnect.\n");
+        return false;
+    }
+    return startRecord(path, false);
 }
 void stopRecord() {
     bool const wasRecording = netDemoIsRecording();
+    if (automaticRecording && wasRecording) {
+        OSD_Printf("NET automatic recording continues until disconnect.\n");
+        return;
+    }
     netDemoStopRecording();
     if (wasRecording && !netDemoLastError().empty())
         OSD_Printf("NET recording error: %s\n", netDemoLastError().c_str());

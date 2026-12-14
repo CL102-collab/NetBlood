@@ -1,6 +1,7 @@
 // Rednukem packet demos. Copyright (C) 2026 NBlood contributors.
 // SPDX-License-Identifier: GPL-2.0-only
 #include "rnet_demo.h"
+#include "packetdemo_auto.h"
 #include "packetdemo_stream.h"
 
 #include <cstdio>
@@ -178,7 +179,7 @@ void TakePending(std::vector<uint8_t> &packet)
 }
 } // namespace
 
-bool netDemoStartRecording(const char *path, const NetDemoInfo &info, std::string &error)
+bool netDemoStartRecording(const char *path, const NetDemoInfo &info, std::string &error, std::string *autoPath)
 {
     error.clear();
     if (gRecorder.file || gPlayback.file)
@@ -187,14 +188,14 @@ bool netDemoStartRecording(const char *path, const NetDemoInfo &info, std::strin
         return false;
     }
     gError.clear();
-    if (!path || !*path || !info.protocolVersion || !info.tickRate || info.tickRate > 1000
+    if ((!autoPath && (!path || !*path)) || !info.protocolVersion || !info.tickRate || info.tickRate > 1000
         || info.localSlot < -1 || info.localSlot >= 16 || info.mapName.empty()
         || info.mapName.size() > kMaxMapNameBytes || info.mapName.find('\0') != std::string::npos)
     {
         error = gError = "Invalid packet demo metadata";
         return false;
     }
-    gRecorder.file = std::fopen(path, "wb");
+    gRecorder.file = autoPath ? packetdemo::openAutoRecording(".rnpd", *autoPath) : std::fopen(path, "wb");
     if (!gRecorder.file)
     {
         error = gError = "Could not create packet demo";
@@ -217,6 +218,7 @@ bool netDemoStartRecording(const char *path, const NetDemoInfo &info, std::strin
     if (!Write(gRecorder, header.data(), header.size()) || !Write(gRecorder, metadata.data(), metadata.size()))
     {
         error = gError;
+        if (autoPath) std::remove(autoPath->c_str());
         return false;
     }
     return true;

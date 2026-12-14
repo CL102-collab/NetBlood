@@ -601,8 +601,14 @@ Left and Right seek one second when the timeline is focused. Space toggles
 playback, Home and End go to the beginning and end, and comma and period
 step backward and forward one tick.
 
-Record the accepted server stream from a connected client or a host. The game
-adds `.nbpk` unless the path already ends in `.nbpk` or `.nbpd`.
+**Demo Autorecording** in **Player Setup** defaults to **On**. Clients and listen
+hosts begin recording when at least two players are in the game and finish when
+the local player disconnects or stops hosting. The files are named
+`auto-YYYYMMDD-HHMMSS-NNN.nbpk`. Use `demo_autorecord off` to disable future
+automatic recordings. The game saves this setting in its cvars config file.
+
+Start a manual recording while alone in a live game, or with autorecording off.
+The game adds `.nbpk` unless the path already ends in `.nbpk` or `.nbpd`.
 
 ```text
 net_record match

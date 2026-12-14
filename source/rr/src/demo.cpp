@@ -65,6 +65,7 @@ int32_t demorec_diffcompress_cvar=1;
 int32_t demorec_synccompress_cvar=1;
 int32_t demorec_seeds_cvar=1;
 int32_t demoplay_showsync=1;
+int32_t g_demoAutorecord = 1;
 
 static int32_t demo_synccompress=1, demorec_seeds=1, demo_hasseeds;
 

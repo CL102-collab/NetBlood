@@ -1290,6 +1290,26 @@ static int osdcmd_printtimes(osdcmdptr_t UNUSED(parm))
     return OSDCMD_OK;
 }
 
+static int osdcmd_demo_autorecord(osdcmdptr_t parm)
+{
+    if (parm->numparms == 0)
+        return osdcmd_cvar_set(parm);
+    if (parm->numparms != 1)
+        return OSDCMD_SHOWHELP;
+
+    char const *value = parm->parms[0];
+    if (!Bstrcasecmp(value, "on"))
+        value = "1";
+    else if (!Bstrcasecmp(value, "off"))
+        value = "0";
+    else if (Bstrcmp(value, "0") && Bstrcmp(value, "1"))
+        return OSDCMD_SHOWHELP;
+
+    osdfuncparm_t parameters = *parm;
+    parameters.parms = &value;
+    return osdcmd_cvar_set(&parameters);
+}
+
 static int osdcmd_cvar_set_game(osdcmdptr_t parm)
 {
     int const previousUpscaleFactor = ud.detail;
@@ -1631,6 +1651,15 @@ int32_t registerosdcommands(void)
         OSD_RegisterFunction("map","map <mapfile>: loads the given user map", osdcmd_map);
         OSD_RegisterFunction("demo","demo <demofile or demonum>: starts the given demo", osdcmd_demo);
     }
+
+    static osdcvardata_t demoAutorecord = {
+        "demo_autorecord", "demo_autorecord [on|off]: automatically record live multiplayer demos",
+        (void *)&g_demoAutorecord, CVAR_BOOL, 0, 1,
+    };
+    // Keep an Off value restored before CVar registration in the next settings.cfg.
+    if (!g_demoAutorecord)
+        demoAutorecord.flags |= CVAR_MODIFIED;
+    OSD_RegisterCvar(&demoAutorecord, osdcmd_demo_autorecord);
 
     OSD_RegisterFunction("addpath","addpath <path>: adds path to game filesystem", osdcmd_addpath);
     OSD_RegisterFunction("bind",R"(bind <key> <string>: associates a keypress with a string of console input. Type "bind showkeys" for a list of keys and "listsymbols" for a list of valid console commands.)", osdcmd_bind);

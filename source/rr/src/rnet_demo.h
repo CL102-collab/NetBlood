@@ -24,7 +24,7 @@ struct NetDemoInfo
 constexpr uint32_t kNetDemoFormatVersion = 4;
 constexpr uint32_t kNetDemoMaxPacketBytes = 16u * 1024u * 1024u + 4096u;
 
-bool netDemoStartRecording(const char *path, const NetDemoInfo &info, std::string &error);
+bool netDemoStartRecording(const char *path, const NetDemoInfo &info, std::string &error, std::string *autoPath = nullptr);
 // resetClock marks a map-generation Welcome whose tick counter restarts. Its
 // presentation time follows the preceding map without rewinding the demo clock.
 // Checkpoint-only packets restore context around a regular full snapshot

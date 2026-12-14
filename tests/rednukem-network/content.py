@@ -59,15 +59,20 @@ def main():
     games=[];result={'passed':False,'failures':[],'binary_sha256':hashlib.sha256(args.binary.read_bytes()).hexdigest()}
     print(f'Rednukem content evidence: {root}',flush=True)
     try:
-        server=ContentGame('server',args,root,library,port,dedicated=True,
-                    extra_arguments=['-g',str(addon_path),'-x','addon.con'])
+        # Use the same base archive that the client selects after activating the addon.
+        server=ContentGame('server',args,root,library,port,dedicated=True,use_duke3d_base=True,
+                           extra_arguments=['-g',str(addon_path),'-x','addon.con'])
         games.append(server)
         server.wait(lambda text:'NET server role=dedicated' in text,'server startup',args.timeout)
-        client=ContentGame('client',args,root,library,port,autoexec_extra='discord_enabled 0\ncl_autoaim 3\n');games.append(client)
+        client=ContentGame('client',args,root,library,port,use_duke3d_base=True,
+                           autoexec_extra='discord_enabled 0\ncl_autoaim 3\ndemo_autorecord off\n')
+        games.append(client)
         client.wait(lambda text:'NET content ready ' in text,'download, restart, reconnect and level load',args.timeout)
         poll_status(client,lambda row:row['state']=='playing','authoritative play after restart',args.timeout)
         client.command_text('discord_status')
         require('DISCORD status=disabled' in client.text(),'addon restart lost the Discord opt-out')
+        client.command_text('demo_autorecord')
+        require("'demo_autorecord' is '0'" in client.text(),'addon restart lost the demo autorecording opt-out')
         for game in (server, client):
             game.status()
             require(records(game.text(), 'NET autoaim ')[-1]['mode'] == '3',

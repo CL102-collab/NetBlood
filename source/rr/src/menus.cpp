@@ -1598,6 +1598,8 @@ static char const *MEOSN_PLAYER_TEAM[] = { "Blue", "Red", "Green", "Gray", };
 static MenuOptionSet_t MEOS_PLAYER_TEAM = MAKE_MENUOPTIONSET( MEOSN_PLAYER_TEAM, NULL, 0x2 );
 static MenuOption_t MEO_PLAYER_TEAM = MAKE_MENUOPTION( &MF_Bluefont, &MEOS_PLAYER_TEAM, &ud.team );
 static MenuEntry_t ME_PLAYER_TEAM = MAKE_MENUENTRY( "Team", &MF_Bluefont, &MEF_PlayerNarrow, &MEO_PLAYER_TEAM, Option );
+static MenuOption_t MEO_PLAYER_DEMO_AUTORECORD = MAKE_MENUOPTION( &MF_Bluefont, &MEOS_OffOn, &g_demoAutorecord );
+static MenuEntry_t ME_PLAYER_DEMO_AUTORECORD = MAKE_MENUENTRY( "Demo Autorecording", &MF_Bluefont, &MEF_VideoSetup, &MEO_PLAYER_DEMO_AUTORECORD, Option );
 #ifndef EDUKE32_SIMPLE_MENU
 static MenuLink_t MEO_PLAYER_MACROS = { MENU_MACROS, MA_Advance, };
 static MenuEntry_t ME_PLAYER_MACROS = MAKE_MENUENTRY( "Multiplayer macros", &MF_Bluefont, &MEF_SmallOptions, &MEO_PLAYER_MACROS, Link );
@@ -1609,6 +1611,8 @@ static MenuEntry_t *MEL_PLAYER[] = {
     &ME_PLAYER_COLOR,
     &ME_Space4_Bluefont,
     &ME_PLAYER_TEAM,
+    &ME_Space4_Bluefont,
+    &ME_PLAYER_DEMO_AUTORECORD,
 #ifndef EDUKE32_SIMPLE_MENU
     &ME_Space8_Bluefont,
     &ME_PLAYER_MACROS,

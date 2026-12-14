@@ -347,7 +347,14 @@ With the timeline focused, Left and Right seek one second at a time.
 Space toggles playback, Home and End seek to the beginning and end, and
 comma and period step backward and forward one tick.
 
-Record a live session from a client or host with:
+**Demo Autorecording** in **Player Setup** defaults to **On**. Clients and listen
+hosts begin recording when at least two players are in the game and finish when
+the local player disconnects or stops hosting. The files are named
+`auto-YYYYMMDD-HHMMSS-NNN.rnpd`. Use `demo_autorecord off` to disable future
+automatic recordings. The game saves this setting in its cvars config file.
+
+Use `net_record` to start a manual recording while alone in a live game or with
+autorecording off.
 
 ```text
 net_record match

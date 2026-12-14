@@ -142,7 +142,9 @@ static int osdcmd_net_disconnect(osdcmdptr_t parm)
 static int osdcmd_net_record(osdcmdptr_t parm)
 {
     if (parm->numparms != 1) return OSDCMD_SHOWHELP;
-    if (!netStartPacketRecording(parm->parms[0]))
+    if (netIsAutoPacketRecording())
+        OSD_Printf("net_record: an automatic demo is already recording until you disconnect.\n");
+    else if (!netStartPacketRecording(parm->parms[0]))
         OSD_Printf("net_record: could not start packet recording.\n");
     return OSDCMD_OK;
 }
@@ -150,8 +152,31 @@ static int osdcmd_net_record(osdcmdptr_t parm)
 static int osdcmd_net_stoprecord(osdcmdptr_t parm)
 {
     if (parm->numparms) return OSDCMD_SHOWHELP;
-    netStopPacketRecording();
+    if (netIsAutoPacketRecording())
+        OSD_Printf("net_stoprecord: automatic recording continues until you disconnect.\n");
+    else
+        netStopPacketRecording();
     return OSDCMD_OK;
+}
+
+static int osdcmd_demo_autorecord(osdcmdptr_t parm)
+{
+    if (!parm->numparms)
+        return osdcmd_cvar_set(parm);
+    if (parm->numparms != 1)
+        return OSDCMD_SHOWHELP;
+
+    const char *value = parm->parms[0];
+    if (!Bstrcasecmp(value, "on"))
+        value = "1";
+    else if (!Bstrcasecmp(value, "off"))
+        value = "0";
+    else if (Bstrcmp(value, "0") && Bstrcmp(value, "1"))
+        return OSDCMD_SHOWHELP;
+
+    osdfuncparm_t normalized = *parm;
+    normalized.parms = &value;
+    return osdcmd_cvar_set(&normalized);
 }
 
 static int osdcmd_net_playback(osdcmdptr_t parm)
@@ -1377,6 +1402,11 @@ int32_t registerosdcommands(void)
                 OSD_RegisterCvar(&cv, osdcmd_cvar_set); break;
         }
     }
+    static osdcvardata_t demoAutorecord = {
+        "demo_autorecord", "demo_autorecord [on|off]: automatically record live multiplayer demos",
+        (void *)&gDemoAutorecord, CVAR_BOOL, 0, 1
+    };
+    OSD_RegisterCvar(&demoAutorecord, osdcmd_demo_autorecord);
 #ifndef NETCODE_DISABLE
     OSD_RegisterNetEmulationCommands();
 #endif

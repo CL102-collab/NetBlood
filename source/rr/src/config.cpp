@@ -21,6 +21,8 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 //-------------------------------------------------------------------------
 
 #include "duke3d.h"
+#include "demo.h"
+#include "rnet_content.h"
 #include "scriplib.h"
 #include "osdcmds.h"
 #include "renderlayer.h"
@@ -882,6 +884,11 @@ int32_t CONFIG_ReadSetup(void)
     SCRIPT_GetNumber(ud.config.scripthandle, "Network", "Lagometer", &gNetLagometer);
     gNetLagometer = !!gNetLagometer;
     // An addon restart skips executable settings scripts.
+    if (rnet::content::restartActive())
+    {
+        SCRIPT_GetNumber(ud.config.scripthandle, "Network", "DemoAutorecord", &g_demoAutorecord);
+        g_demoAutorecord = !!g_demoAutorecord;
+    }
     int32_t savedAutoAim = 0;
     if (!SCRIPT_GetNumber(ud.config.scripthandle, "Controls", "AutoAim", &savedAutoAim) && unsigned(savedAutoAim) <= 3)
         ud.config.AutoAim = savedAutoAim;
@@ -997,6 +1004,7 @@ void CONFIG_WriteSetup(uint32_t flags)
         return;
     }
 
+    SCRIPT_PutNumber(ud.config.scripthandle, "Network", "DemoAutorecord", g_demoAutorecord, FALSE, FALSE);
     SCRIPT_PutNumber(ud.config.scripthandle, "Screen Setup", "MaxRefreshFreq", maxrefreshfreq, FALSE, FALSE);
     if (g_windowPosValid)
     {
