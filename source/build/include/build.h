@@ -870,6 +870,7 @@ static FORCE_INLINE int32_t getpskyidx(int32_t picnum)
 EXTERN psky_t * tileSetupSky(int32_t tilenum);
 
 EXTERN char parallaxtype;
+EXTERN bool g_mirrorParallaxSky;
 EXTERN int32_t parallaxyoffs_override, parallaxyscale_override;
 extern int16_t pskybits_override;
 

@@ -26,6 +26,7 @@ Ken Silverman's official web site: http://www.advsys.net/ken
 
 #include <string>
 #include <cmath>
+#include <limits>
 
 #ifdef POLYMOST2
 int32_t r_enablepolymost2 = 0;
@@ -6010,16 +6011,22 @@ void fgetzsofslope(usectorptr_t sec, float dax, float day, float* ceilz, float *
         *florz += (sec->floorheinum*j)/i;
 }
 
-static int clipSkyColumnEdge(vec2f_t const *input, int count, float edge, bool keepRight, vec2f_t *output)
+template<float vec2f_t::*Axis>
+static int clipSkyEdge(vec2f_t const *input, int count, float edge, bool keepGreater, vec2f_t *output)
 {
     int clippedCount = 0;
     for (int i = 0, j = count - 1; i < count; j = i++)
     {
         auto const a = input[j], b = input[i];
-        bool const aInside = keepRight ? a.x >= edge : a.x <= edge;
-        bool const bInside = keepRight ? b.x >= edge : b.x <= edge;
+        bool const aInside = keepGreater ? a.*Axis >= edge : a.*Axis <= edge;
+        bool const bInside = keepGreater ? b.*Axis >= edge : b.*Axis <= edge;
         if (aInside != bInside)
-            output[clippedCount++] = { edge, a.y + (b.y - a.y) * (edge - a.x) / (b.x - a.x) };
+        {
+            float const distance = edge - a.*Axis, span = b.*Axis - a.*Axis;
+            vec2f_t crossing = { a.x + (b.x - a.x) * distance / span, a.y + (b.y - a.y) * distance / span };
+            crossing.*Axis = edge;
+            output[clippedCount++] = crossing;
+        }
         if (bInside)
             output[clippedCount++] = b;
     }
@@ -6097,13 +6104,16 @@ static void polymost_classicSkyRender(vec2f_t const *polygon, int count)
     auto const savedVisFactor = polymost1VisFactor;
     auto const savedClamp = polymost_getClamp();
     auto const savedNpot = polymost1NPOTEmulation;
+    auto const savedHalfTexelSize = polymost1HalfTexelSize;
     auto const savedPal = globalpal;
+    bool const mirrorSky = g_mirrorParallaxSky;
     if (!palookup[globalpal])
         globalpal = 0;
     polymost_setFogEnabled(false);
     polymost_setVisibility(0.f);
     polymost_usePaletteIndexing(true);
-    polymost_setClamp(0);
+    // Indexed ART is uploaded transposed, so logical V uses the shader's S clamp.
+    polymost_setClamp(mirrorSky ? 1 : 0);
     polymost_updatePalette();
     glColor4f(1.f, 1.f, 1.f, 1.f);
     if (ambientOcclusionWorld)
@@ -6112,7 +6122,7 @@ static void polymost_classicSkyRender(vec2f_t const *polygon, int count)
     int activeTile = -1, activeShade = -1;
     int const batchLimit = clamp(drawpolyVertsBufferLength / 5, 3, kSkyDrawBatchVerts);
     double const yScale = sky.yPeriod / 4294967296.0;
-    double const vBase = sky.yOffset * yScale;
+    double const vBase = (mirrorSky ? sky.yOffset : uint32_t(sky.yOffset)) * yScale;
     for (int x = firstColumn; x < endColumn; ++x)
     {
         int32_t texX, depth;
@@ -6124,8 +6134,8 @@ static void polymost_classicSkyRender(vec2f_t const *polygon, int count)
             continue;
 
         vec2f_t leftClipped[MAX_DRAWPOLY_VERTS + 1], column[MAX_DRAWPOLY_VERTS + 2];
-        int const leftCount = clipSkyColumnEdge(screen, count, float(x), true, leftClipped);
-        int const columnCount = clipSkyColumnEdge(leftClipped, leftCount, float(x + 1), false, column);
+        int const leftCount = clipSkyEdge<&vec2f_t::x>(screen, count, float(x), true, leftClipped);
+        int const columnCount = clipSkyEdge<&vec2f_t::x>(leftClipped, leftCount, float(x + 1), false, column);
         if (columnCount < 3)
             continue;
 
@@ -6142,7 +6152,10 @@ static void polymost_classicSkyRender(vec2f_t const *polygon, int count)
             auto const pth = texcache_fetchIndexedArt(tile);
             polymost_bindPth(pth);
             buildgl_bindSamplerObject(0, pth->flags);
-            if (sky.yPeriod != size.y)
+            // Standalone ART textures also need a half-texel inset at the reflected edge.
+            if (mirrorSky && polymost1HalfTexelSize.x == 0.f)
+                polymost_setHalfTexelSize({ 0.5f / size.y, 0.f });
+            if (!mirrorSky && sky.yPeriod != size.y)
                 polymost_npotEmulation(true, float(sky.yPeriod) / size.y, 1.f / size.x);
             else
                 polymost_npotEmulation(false, 1.f, 0.f);
@@ -6156,23 +6169,68 @@ static void polymost_classicSkyRender(vec2f_t const *polygon, int count)
 
         float const u = ((uint32_t(texX + global_cf_xpanning) % size.x) + 0.5f) / size.x;
         double const vStep = int32_t(uint32_t(sky.yScale) * uint32_t(depth)) * yScale;
-        auto const emitVertex = [&](vec2f_t vertex) {
+        auto const textureV = [&](float y) {
             // Fragments land at y + 0.5. Classic advances to row y + 1.
-            double const row = vBase + (vertex.y - sky.horizon + 0.5) * vStep;
+            return (vBase + (y - sky.horizon + 0.5) * vStep) / size.y;
+        };
+        auto const emitVertex = [&](vec2f_t vertex, int64_t band) {
+            double v = textureV(vertex.y);
+            if (mirrorSky)
+            {
+                // Nearest sampling of a descending strip must use the preceding texel at an integer row.
+                if (band % 2 != 0)
+                    v = band + 1 - v - std::numeric_limits<float>::epsilon();
+                else
+                    v -= band;
+            }
             if (rolled)
                 vertex = roll(vertex, gstang);
             polymost_bufferVert({ (vertex.x - centerX) / halfWidth, (centerY - vertex.y) / halfHeight, 1.f },
-                                { u, float(row / size.y) });
+                                { u, float(v) });
         };
-        for (int i = 1; i + 1 < columnCount; ++i)
+        auto const drawStrip = [&](vec2f_t const *vertices, int vertexCount, int64_t band) {
+            for (int i = 1; i + 1 < vertexCount; ++i)
+            {
+                if (drawpolyVertsCnt + 3 > batchLimit)
+                    polymost_finishBufferedDrawing(GL_TRIANGLES);
+                if (!drawpolyVertsCnt)
+                    polymost_startBufferedDrawing(batchLimit);
+                emitVertex(vertices[0], band);
+                emitVertex(vertices[i], band);
+                emitVertex(vertices[i + 1], band);
+            }
+        };
+
+        if (!mirrorSky)
         {
-            if (drawpolyVertsCnt + 3 > batchLimit)
-                polymost_finishBufferedDrawing(GL_TRIANGLES);
-            if (!drawpolyVertsCnt)
-                polymost_startBufferedDrawing(batchLimit);
-            emitVertex(column[0]);
-            emitVertex(column[i]);
-            emitVertex(column[i + 1]);
+            drawStrip(column, columnCount, 0);
+            continue;
+        }
+
+        // Split at the reflection boundaries so the GPU interpolates each strip independently.
+        double lowV = textureV(column[0].y), highV = lowV;
+        for (int i = 1; i < columnCount; ++i)
+        {
+            double const v = textureV(column[i].y);
+            lowV = min(lowV, v);
+            highV = max(highV, v);
+        }
+
+        int64_t const firstBand = int64_t(std::floor(lowV)), lastBand = int64_t(std::floor(highV));
+        if (firstBand == lastBand)
+        {
+            drawStrip(column, columnCount, firstBand);
+            continue;
+        }
+
+        auto const yAtBand = [&](int64_t band) { return float((band * size.y - vBase) / vStep + sky.horizon - 0.5); };
+        for (int64_t band = firstBand; band <= lastBand; ++band)
+        {
+            float const firstY = yAtBand(band), lastY = yAtBand(band + 1);
+            vec2f_t lower[MAX_DRAWPOLY_VERTS + 3], strip[MAX_DRAWPOLY_VERTS + 4];
+            int const lowerCount = clipSkyEdge<&vec2f_t::y>(column, columnCount, min(firstY, lastY), true, lower);
+            int const stripCount = clipSkyEdge<&vec2f_t::y>(lower, lowerCount, max(firstY, lastY), false, strip);
+            drawStrip(strip, stripCount, band);
         }
     }
     if (drawpolyVertsCnt)
@@ -6181,6 +6239,8 @@ static void polymost_classicSkyRender(vec2f_t const *polygon, int count)
     if (ambientOcclusionWorld)
         glStencilFunc(GL_ALWAYS, kAmbientOcclusionWorldStencil | ambientOcclusionSpriteStencil, kAmbientOcclusionStencil);
     polymost_npotEmulation(savedNpot.z != 0.f, savedNpot.y, savedNpot.x);
+    if (mirrorSky)
+        polymost_setHalfTexelSize(savedHalfTexelSize);
     polymost_setClamp(savedClamp);
     polymost_usePaletteIndexing(savedPalette);
     polymost_setFogEnabled(savedFog);

@@ -4425,6 +4425,7 @@ void viewDrawScreen(bool worldOnly)
     int nPalette = 0;
     static ClockTicks lastUpdate;
     int defaultHoriz = gCenterHoriz ? 100 : 90;
+    g_mirrorParallaxSky = gCenterHoriz || gFov > 90;
     bool isCamera = false;
     int nCamScrAng = 0;
     PLAYER *originalView = nullptr;

@@ -229,7 +229,7 @@ int32_t animateoffs(int tilenum, int fakevar);
 struct ClassicSkyMapping
 {
     int32_t horizon, angleShift, yScale, yShift, yPeriod;
-    uint32_t yOffset;
+    int64_t yOffset; // Unwrapped vertical position in units of 2^-32 sky periods.
 
     void column(int32_t x, int32_t &texX, int32_t &depth) const;
 };

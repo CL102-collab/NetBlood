@@ -3102,9 +3102,31 @@ static void florscan(int32_t x1, int32_t x2, int32_t sectnum)
 //
 // wallscan (internal)
 //
+static inline int32_t mirroredSkyRow(uint64_t position, int32_t mappedHeight, int32_t tileHeight)
+{
+    uint32_t phase = uint32_t(position);
+    if (mappedHeight == tileHeight)
+    {
+        // The extra cycle bit identifies the reflected half of the repeat.
+        if (position & (UINT64_C(1) << 32))
+            phase = ~phase;
+        return (uint64_t(phase) * tileHeight) >> 32;
+    }
+
+    // Legacy non-power-of-two skies can map a larger period than the ART height.
+    int64_t const row = int64_t(int32_t(position >> 32)) * mappedHeight
+                      + int64_t((uint64_t(phase) * mappedHeight) >> 32);
+    int32_t const repeatHeight = 2 * tileHeight;
+    int32_t repeatRow = row % repeatHeight;
+    if (repeatRow < 0)
+        repeatRow += repeatHeight;
+    return min(repeatRow, repeatHeight - 1 - repeatRow);
+}
+
 static void wallscan(int32_t x1, int32_t x2,
                      const int16_t *uwal, const int16_t *dwal,
-                     const int32_t *swal, const int32_t *lwal)
+                     const int32_t *swal, const int32_t *lwal,
+                     ClassicSkyMapping const *mirroredSky = nullptr)
 {
     int32_t x;
     intptr_t fpalookup;
@@ -3140,9 +3162,33 @@ static void wallscan(int32_t x1, int32_t x2,
     tsiz.x <<= upscale.x;
     tsiz.y <<= upscale.y;
 
+    int32_t const tileHeight = tsiz.y;
     tweak_tsizes(&tsiz);
 
     fpalookup = FP_OFF(palookup[globalpal]);
+
+    if (mirroredSky && !globalht)
+    {
+        for (x = x1; x <= x2; ++x)
+        {
+            int32_t const first = max(uwal[x], umost[x]);
+            int32_t const end = min(dwal[x], dmost[x]);
+            if (first >= end)
+                continue;
+
+            intptr_t column;
+            calc_bufplc(&column, lwal[x], tsiz);
+            auto const src = reinterpret_cast<uint8_t const *>(column);
+            auto const pal = reinterpret_cast<uint8_t const *>(fpalookup + getpalookupsh(mulscale16(swal[x], globvis)));
+            auto const dst = reinterpret_cast<uint8_t *>(frameoffset + x);
+            int32_t const step = int32_t(uint32_t(swal[x]) * uint32_t(mirroredSky->yScale));
+            uint64_t position = uint64_t(mirroredSky->yOffset) + uint64_t(step) * (first - mirroredSky->horizon + 1);
+            for (int32_t y = first; y < end; ++y, position += step)
+                dst[ylookup[y]] = pal[src[mirroredSkyRow(position, mirroredSky->yPeriod, tileHeight)]];
+        }
+        faketimerhandler();
+        return;
+    }
 
     setupvlineasm(globalshiftval);
 
@@ -4192,6 +4238,7 @@ ClassicSkyMapping classicSkyMapping(int32_t picnum, vec2_16_t upscale, int32_t y
                                     int32_t skyBits, int32_t horizonScale, int32_t yOffset, int32_t tileYScale)
 {
     int32_t const height = tilesiz[picnum].y << upscale.y;
+    int64_t const centerRow = (height >> 1) + int64_t(yOffset);
     int32_t logHeight = (picsiz[picnum] >> 4) + upscale.y;
     bool const legacyHeight = oldnonpow2(picnum);
     if (legacyHeight && pow2long[logHeight] != height)
@@ -4205,7 +4252,8 @@ ClassicSkyMapping classicSkyMapping(int32_t picnum, vec2_16_t upscale, int32_t y
     {
         sky.yPeriod = height;
         sky.yScale = (65536 << upscale.y) / height;
-        sky.yOffset = divscale32((height >> 1) + yOffset, height);
+        constexpr int64_t period = INT64_C(1) << 32;
+        sky.yOffset = (centerRow / height) * period + (centerRow % height) * period / height;
     }
     else
 #endif
@@ -4213,9 +4261,9 @@ ClassicSkyMapping classicSkyMapping(int32_t picnum, vec2_16_t upscale, int32_t y
         sky.yPeriod = pow2long[logHeight];
         sky.yShift = 32 - logHeight;
         sky.yScale = 8 << (sky.yShift + upscale.y - 19);
-        sky.yOffset = uint64_t((height >> 1) + yOffset) << sky.yShift;
+        sky.yOffset = centerRow * (INT64_C(1) << sky.yShift);
     }
-    sky.yOffset += uint32_t(ypanning) << 24;
+    sky.yOffset += int64_t(ypanning) * (1 << 24);
     sky.yScale = divscale16(sky.yScale, tileYScale);
     return sky;
 }
@@ -4290,8 +4338,12 @@ static void parascan(char dastat, int32_t bunch)
     if (sky.yShift == 0)
         globaltilesizy = sky.yPeriod;
     globalyscale = sky.yScale;
-    globalzd = sky.yOffset;
+    globalzd = uint32_t(sky.yOffset);
     globalhoriz = sky.horizon;
+
+    auto const scanSky = [&](int32_t left, int32_t right) {
+        wallscan(left, right, topptr, botptr, swplc, lplc, g_mirrorParallaxSky ? &sky : nullptr);
+    };
 
     x = -1;
 
@@ -4318,7 +4370,7 @@ static void parascan(char dastat, int32_t bunch)
             globalpicnum = l + dapskyoff[lplc[x]>>m];
 
             if (((lplc[x]^lplc[xb1[z]-1])>>m) == 0)
-                wallscan(x,xb1[z]-1,topptr,botptr,swplc,lplc);
+                scanSky(x, xb1[z]-1);
             else
             {
                 j = x;
@@ -4327,14 +4379,14 @@ static void parascan(char dastat, int32_t bunch)
                     n = l + dapskyoff[lplc[x]>>m];
                     if (n != globalpicnum)
                     {
-                        wallscan(j,x-1,topptr,botptr,swplc,lplc);
+                        scanSky(j, x-1);
                         j = x;
                         globalpicnum = n;
                     }
                     x++;
                 }
                 if (j < x)
-                    wallscan(j,x-1,topptr,botptr,swplc,lplc);
+                    scanSky(j, x-1);
             }
 
             globalpicnum = l;
@@ -4348,7 +4400,7 @@ static void parascan(char dastat, int32_t bunch)
         globalpicnum = l + dapskyoff[lplc[x]>>m];
 
         if (((lplc[x]^lplc[xb2[bunchlast[bunch]]])>>m) == 0)
-            wallscan(x,xb2[bunchlast[bunch]],topptr,botptr,swplc,lplc);
+            scanSky(x, xb2[bunchlast[bunch]]);
         else
         {
             j = x;
@@ -4357,14 +4409,14 @@ static void parascan(char dastat, int32_t bunch)
                 n = l + dapskyoff[lplc[x]>>m];
                 if (n != globalpicnum)
                 {
-                    wallscan(j,x-1,topptr,botptr,swplc,lplc);
+                    scanSky(j, x-1);
                     j = x;
                     globalpicnum = n;
                 }
                 x++;
             }
             if (j <= x)
-                wallscan(j,x-1,topptr,botptr,swplc,lplc);
+                scanSky(j, x-1);
         }
         globalpicnum = l;
     }
