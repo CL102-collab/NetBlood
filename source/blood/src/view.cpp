@@ -4409,6 +4409,13 @@ int gLastPal = 0;
 
 int32_t g_frameRate;
 
+static bool viewUsesLocalPrediction()
+{
+    // Packet demos have snapshots but no local commands to advance prediction.
+    return !netIsDemoPlayback() && (netPredictActive() || (!netIsLive() && numplayers > 1))
+        && gView == gMe && gPrediction && gMe->pXSprite->health > 0;
+}
+
 void viewDrawScreen(bool worldOnly)
 {
     if (!worldOnly && (viewRenderSize != vec2_t{ xdim, ydim } || playerHudHeight != viewPlayerSlotHeight()))
@@ -4544,7 +4551,7 @@ void viewDrawScreen(bool worldOnly)
         if (!intermission && (gViewInterpolate || netPredictActive()))
         {
             if (netPredictActive() && !gViewInterpolate) gInterpolate = 65536;
-            if ((netPredictActive() || (!netIsLive() && numplayers > 1)) && gView == gMe && gPrediction && gMe->pXSprite->health > 0)
+            if (viewUsesLocalPrediction())
             {
                 nSectnum = predict.at68;
                 // Rebase each endpoint from its snapshot floor to the floor
@@ -5067,7 +5074,7 @@ RORHACK:
                 fix16_t cA = gView->q16ang;
                 if (gViewInterpolate && !intermission)
                 {
-                    if ((netPredictActive() || (!netIsLive() && numplayers > 1)) && gView == gMe && gPrediction && gMe->pXSprite->health > 0)
+                    if (viewUsesLocalPrediction())
                     {
                         cX = interpolate(predictOld.at50, predict.at50, gInterpolate);
                         cY = interpolate(predictOld.at54, predict.at54, gInterpolate);

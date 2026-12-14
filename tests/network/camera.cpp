@@ -24,7 +24,10 @@ POWERUPINFO gPowerUpInfo[kMaxPowerUps];
 CGameMessageMgr::CGameMessageMgr() {}
 static spritetype localSprite;
 static XSPRITE localXSprite;
-bool netPredictActive() { return true; }
+static bool predictionActive = true, liveSession = true, packetDemoPlayback = false;
+bool netPredictActive() { return predictionActive; }
+bool netIsLive() { return liveSession; }
+bool netIsDemoPlayback() { return packetDemoPlayback; }
 
 namespace
 {
@@ -206,6 +209,20 @@ void movingFloor()
     check(predict.at64 == -5000 && camera(65536)[11] == localSprite.z,
           "a jump keeps its independent velocity and is not carried by the rendered floor");
 }
+
+void packetDemoCamera()
+{
+    playerPose(0);
+    check(viewUsesLocalPrediction(), "a live client's local camera uses prediction");
+
+    packetDemoPlayback = true;
+    check(!viewUsesLocalPrediction(), "the recorded player's camera uses buffered snapshots during packet playback");
+
+    packetDemoPlayback = false;
+    predictionActive = liveSession = false;
+    numplayers = 2;
+    check(viewUsesLocalPrediction(), "legacy multiplayer input playback uses local view history");
+}
 }
 
 int main()
@@ -213,5 +230,6 @@ int main()
     zeroErrorAcknowledgement();
     mouseLookAndDiscontinuity();
     movingFloor();
-    std::printf("camera prediction: %u checks passed (production VIEW initialization and interpolation)\n", checks);
+    packetDemoCamera();
+    std::printf("camera prediction: %u checks passed (production VIEW initialization, interpolation, and camera selection)\n", checks);
 }
