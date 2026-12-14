@@ -28,6 +28,9 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "renderlayer.h"
 #include "cmdline.h"
 #include "../../blood/src/netlag.h"
+#ifndef NETCODE_DISABLE
+# include "netmaster.h"
+#endif
 
 #ifdef __ANDROID__
 # include "android.h"
@@ -44,6 +47,31 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "_functio.h"
 
 hashtable_t h_gamefuncs    = { NUMGAMEFUNCTIONS<<1, NULL };
+
+#ifndef NETCODE_DISABLE
+static std::string masterServers = netmaster::kDefaultMasters;
+static netmaster::Registration configuredMasterRegistration;
+
+const char *CONFIG_MasterServers()
+{
+    return masterServers.c_str();
+}
+
+netmaster::Registration CONFIG_MasterRegistration()
+{
+    return netmaster::registrationWithDefaults(configuredMasterRegistration, netmaster::Game::Rednukem);
+}
+
+static void CONFIG_ReadMasterSetting(const char *key, std::string &value, size_t limit = std::string::npos)
+{
+    char *configuredValue = nullptr;
+    if (!SCRIPT_GetStringPtr(ud.config.scripthandle, "Network", key, &configuredValue))
+    {
+        value.assign(configuredValue, std::min(Bstrlen(configuredValue), limit));
+        Xfree(configuredValue);
+    }
+}
+#endif
 
 int32_t CONFIG_FunctionNameToNum(const char *func)
 {
@@ -211,6 +239,10 @@ void CONFIG_SetDefaults(void)
     int32_t i;
 
     ud.config.scripthandle = -1;
+#ifndef NETCODE_DISABLE
+    masterServers = netmaster::kDefaultMasters;
+    configuredMasterRegistration = {};
+#endif
 #ifdef __ANDROID__
     droidinput.forward_sens = 5.f;
     droidinput.strafe_sens = 5.f;
@@ -883,6 +915,11 @@ int32_t CONFIG_ReadSetup(void)
     SCRIPT_GetNumber(ud.config.scripthandle, "Misc", "Executions",&ud.executions);
     SCRIPT_GetNumber(ud.config.scripthandle, "Network", "Lagometer", &gNetLagometer);
     gNetLagometer = !!gNetLagometer;
+#ifndef NETCODE_DISABLE
+    CONFIG_ReadMasterSetting("MasterServers", masterServers, netmaster::kMasterConfigSize - 1);
+    CONFIG_ReadMasterSetting("MasterGameName", configuredMasterRegistration.game);
+    CONFIG_ReadMasterSetting("MasterGameCipher", configuredMasterRegistration.cipher);
+#endif
     // An addon restart skips executable settings scripts.
     if (rnet::content::restartActive())
     {
@@ -970,6 +1007,13 @@ void CONFIG_WriteSetup(uint32_t flags)
 
     SCRIPT_PutNumber(ud.config.scripthandle, "Misc", "Executions",ud.executions,FALSE,FALSE);
     SCRIPT_PutNumber(ud.config.scripthandle, "Network", "Lagometer", gNetLagometer, FALSE, FALSE);
+#ifndef NETCODE_DISABLE
+    SCRIPT_PutString(ud.config.scripthandle, "Network", "MasterServers", CONFIG_MasterServers());
+    if (!configuredMasterRegistration.game.empty())
+        SCRIPT_PutString(ud.config.scripthandle, "Network", "MasterGameName", configuredMasterRegistration.game.c_str());
+    if (!configuredMasterRegistration.cipher.empty())
+        SCRIPT_PutString(ud.config.scripthandle, "Network", "MasterGameCipher", configuredMasterRegistration.cipher.c_str());
+#endif
     SCRIPT_PutNumber(ud.config.scripthandle, "Controls", "AutoAim", clamp(ud.config.AutoAim, 0, 3), FALSE, FALSE);
 
     SCRIPT_PutNumber(ud.config.scripthandle, "Setup","ConfigVersion",BYTEVERSION_EDUKE32,FALSE,FALSE);

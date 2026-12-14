@@ -99,6 +99,7 @@ project.xcworkspace/
 .DS_Store
 ._*
 /source/voidwrap/sdk/
+/source/build/include/netmaster_defaults.generated.h
 
 /autoload
 /movie

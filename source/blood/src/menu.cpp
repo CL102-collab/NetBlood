@@ -36,6 +36,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "menu.h"
 #include "messages.h"
 #include "netserver.h"
+#include "neturi.h"
 #include "network.h"
 #include "osd.h"
 #include "osdcmds.h"
@@ -45,9 +46,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "sound.h"
 #include "view.h"
 
-#ifdef __linux__
 #include <algorithm>
-#endif
 
 void SaveGame(CGameMenuItemZEditBitmap *, CGameMenuEvent *);
 
@@ -224,6 +223,9 @@ CGameMenu menuNetwork;
 CGameMenu menuNetworkHost;
 CGameMenu menuNetworkJoin;
 static CGameMenu menuNetworkPassword;
+#ifndef NETCODE_DISABLE
+static CGameMenu menuServerBrowser;
+#endif
 
 CGameMenuItemQAV itemBloodQAV("", 3, 160, 100, "BDRIP", true);
 CGameMenuItemQAV itemCreditsQAV("", 3, 160, 100, "CREDITS", false, true);
@@ -957,6 +959,182 @@ static CGameMenuItemText itemNetworkPasswordReason(zNetworkPasswordReason, 3, 16
 static CGameMenuItemNetworkEdit itemNetworkPasswordEdit("PASSWORD:", 90, gNetPassword, sizeof(gNetPassword), NetworkPasswordEntered);
 static CGameMenuItemChain itemNetworkPasswordConnect("CONNECT", 3, 66, 115, 180, 1, NULL, -1, NetworkRetryPassword, 0);
 static CGameMenuItemChain itemNetworkPasswordCancel("CANCEL", 3, 66, 135, 180, 1, NULL, -1, NetworkCancelPassword, 0);
+
+#ifndef NETCODE_DISABLE
+class CGameMenuItemServerBrowser : public CGameMenuItem
+{
+    static constexpr int pageRows = 9;
+    static constexpr int firstRowY = 58;
+    static constexpr int rowHeight = 11;
+
+    netmaster::Browser browser;
+    std::vector<netmaster::Entry> rows;
+    std::string status;
+    bool waiting = false;
+    int selected = 0;
+    int first = 0;
+
+    void select(int row)
+    {
+        selected = ClipRange(row, 0, ClipLow(int(rows.size()) - 1, 0));
+        first = ClipRange(first, ClipLow(selected - pageRows + 1, 0), selected);
+    }
+
+    void join()
+    {
+        neturi::Endpoint endpoint;
+        std::string error;
+        if (!neturi::parse("netblood://" + rows[selected].endpoint, endpoint, error))
+        {
+            status = "Invalid server address.";
+            return;
+        }
+        browser.cancel();
+        // A saved password may belong to a different server. Let the usual
+        // password prompt handle a challenge from this endpoint.
+        gNetPassword[0] = 0;
+        NetworkJoinEndpoint(endpoint.host.c_str(), endpoint.port);
+    }
+
+    static void column(std::string text, int x, int y, int width, int shade)
+    {
+        int textWidth;
+        gMenuTextMgr.GetFontInfo(3, text.c_str(), &textWidth, nullptr);
+        if (textWidth > width)
+        {
+            auto shortened = text;
+            do
+            {
+                text.pop_back();
+                shortened = text + "...";
+                gMenuTextMgr.GetFontInfo(3, shortened.c_str(), &textWidth, nullptr);
+            } while (!text.empty() && textWidth > width);
+            text = std::move(shortened);
+        }
+        gMenuTextMgr.DrawText(text.c_str(), 3, x, y, shade, 0, true);
+    }
+
+public:
+    void refresh()
+    {
+        if (waiting && browser.pending()) return;
+        const auto registration = netmaster::registrationWithDefaults(gNetMasterRegistration, netmaster::Game::NBlood);
+        browser.refresh(registration, gNetMasterServers);
+        rows.clear();
+        status = "Finding servers...";
+        waiting = true;
+        selected = first = 0;
+        pMenu->SetFocusItem(this);
+    }
+
+    bool Event(CGameMenuEvent &event) override
+    {
+        switch (event.at0)
+        {
+        case kMenuEventInit:
+            refresh();
+            break;
+        case kMenuEventDeInit:
+            browser.cancel();
+            break;
+        case kMenuEventKey:
+            if (event.at2 == sc_R) refresh();
+            break;
+        case kMenuEventUp:
+        case kMenuEventDown:
+            if (event.at0 == kMenuEventUp ? selected == 0 : selected + 1 >= int(rows.size()))
+                return CGameMenuItem::Event(event);
+            select(selected + (event.at0 == kMenuEventUp ? -1 : 1));
+            break;
+        case kMenuEventTop:
+            select(selected - pageRows);
+            break;
+        case kMenuEventBottom:
+            select(selected + pageRows);
+            break;
+        case kMenuEventEnter:
+            if (!rows.empty()) join();
+            else if (!waiting) refresh();
+            break;
+        default:
+            return CGameMenuItem::Event(event);
+        }
+        return false;
+    }
+
+    void Draw() override
+    {
+        if (waiting && !browser.pending())
+        {
+            rows = browser.entries();
+            status = browser.error();
+            if (rows.empty() && status.empty()) status = "No servers found.";
+            waiting = false;
+        }
+
+        column("ADDRESS", 28, 44, 99, 0);
+        column("PING MS", 128, 44, 35, 0);
+        column("PLAYERS", 164, 44, 38, 0);
+        column("MODE", 204, 44, 43, 0);
+        column("MAP", 249, 44, 42, 0);
+        column("PASS", 292, 44, 24, 0);
+
+        const char *countries[pageRows];
+        int const count = std::min(int(rows.size()) - first, pageRows);
+        bool click = false;
+        for (int i = 0; i < count; ++i)
+        {
+            int const y = firstRowY + i * rowHeight;
+            int const index = first + i;
+            auto const &row = rows[index];
+            auto insideRow = [&](const vec2_t &point)
+            {
+                return !gGameMenuMgr.MouseOutsideBounds(&point, 4 << 16, y << 16, 312 << 16, rowHeight << 16);
+            };
+            if (MOUSEACTIVECONDITIONAL(insideRow(gGameMenuMgr.m_mousepos)))
+            {
+                if (MOUSEWATCHPOINTCONDITIONAL(insideRow(gGameMenuMgr.m_prevmousepos)))
+                {
+                    pMenu->SetFocusItem(this);
+                    selected = index;
+                }
+                if (!gGameMenuMgr.m_mousecaught && g_mouseClickState == MOUSE_RELEASED && insideRow(gGameMenuMgr.m_mousedownpos))
+                {
+                    pMenu->SetFocusItem(this);
+                    selected = index;
+                    gGameMenuMgr.m_mousecaught = 1;
+                    click = true;
+                }
+            }
+            bool const focus = selected == index && pMenu->IsFocusItem(this);
+            int const shade = focus ? -12 : 20;
+            if (focus) column(">", 4, y, 7, shade);
+            column(row.endpoint, 28, y, 98, shade);
+            column(row.ping < 0 ? "-" : std::to_string(row.ping), 128, y, 35, shade);
+            column(std::to_string(row.info.players) + "/" + std::to_string(row.info.maxPlayers), 164, y, 38, shade);
+            column(row.info.mode, 204, y, 44, shade);
+            column(row.info.map, 249, y, 42, shade);
+            column(row.info.passworded ? "Yes" : "No", 292, y, 24, shade);
+            countries[i] = row.country.c_str();
+        }
+        if (count)
+        {
+            viewDrawMenuFlags(countries, count, 13, firstRowY + 1, rowHeight);
+            auto const &row = rows[selected];
+            column(row.endpoint + "   " + row.info.map, 12, 160, 296, 0);
+            viewDrawText(3, "ENTER TO JOIN", 308, 176, 0, 0, 2, true);
+        }
+        if (!status.empty()) column(status, 12, rows.empty() ? 68 : 185, 296, 0);
+        if (click) join();
+    }
+};
+
+static CGameMenuItemServerBrowser itemServerBrowser;
+static CGameMenuItemChain itemNetworkBrowser("SERVER BROWSER", 1, 0, 120, 320, 1, &menuServerBrowser, -1, NULL, 0);
+static CGameMenuItemTitle itemServerBrowserTitle("SERVER BROWSER", 1, 160, 20, 2038);
+static CGameMenuItemChain itemServerBrowserRefresh("REFRESH (R)", 3, 12, 176, 88, 0, NULL, -1,
+    [](CGameMenuItemChain *) { itemServerBrowser.refresh(); }, 0);
+#endif
 
 // There is no better way to do this than manually.
 
@@ -2962,6 +3140,13 @@ void SetupNetworkMenu(void)
     menuNetwork.Add(&itemNetworkTitle, false);
     menuNetwork.Add(&itemNetworkHost, true);
     menuNetwork.Add(&itemNetworkJoin, false);
+#ifndef NETCODE_DISABLE
+    menuNetwork.Add(&itemNetworkBrowser, false);
+    menuServerBrowser.Add(&itemServerBrowserTitle, false);
+    menuServerBrowser.Add(&itemServerBrowser, true);
+    menuServerBrowser.Add(&itemServerBrowserRefresh, false);
+    menuServerBrowser.Add(&itemBloodQAV, false);
+#endif
     menuNetwork.Add(&itemBloodQAV, false);
 
     menuNetworkHost.Add(&itemNetworkHostTitle, false);

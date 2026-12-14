@@ -48,4 +48,10 @@ int32_t CONFIG_AnalogNameToNum(const char *func);
 const char *CONFIG_AnalogNumToName(int32_t func);
 void CONFIG_SetDefaults(void);
 
+#ifndef NETCODE_DISABLE
+namespace netmaster { struct Registration; }
+const char *CONFIG_MasterServers();
+netmaster::Registration CONFIG_MasterRegistration();
+#endif
+
 #endif

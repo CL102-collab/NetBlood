@@ -25,6 +25,9 @@ validation. The same limitation applies to Atomic Edition's episode 4 intro.
 
 ## Hosting and joining
 
+See [Server browser and public listings](server-browser.md) to find or advertise
+internet games.
+
 The same executable provides both a graphical host and a dedicated server:
 
 ```sh

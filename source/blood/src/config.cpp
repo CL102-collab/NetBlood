@@ -34,6 +34,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "config.h"
 #include "gamedefs.h"
 #include "globals.h"
+#include "network.h"
 #include "screen.h"
 #include "sound.h"
 #include "tile.h"
@@ -252,6 +253,8 @@ void CONFIG_SetDefaults(void)
 {
     scripthandle = -1;
     scoreboardBindingInitialized = 0;
+    Bstrncpyz(gNetMasterServers, netmaster::kDefaultMasters, sizeof(gNetMasterServers));
+    gNetMasterRegistration = {};
 
 #ifdef __ANDROID__
     droidinput.forward_sens = 5.f;
@@ -724,6 +727,25 @@ int CONFIG_ReadSetup(void)
     if (scripthandle < 0)
         return -1;
 
+    char *masterServers = nullptr;
+    if (!SCRIPT_GetStringPtr(scripthandle, "Network", "MasterServers", &masterServers))
+    {
+        Bstrncpyz(gNetMasterServers, masterServers, sizeof(gNetMasterServers));
+        Xfree(masterServers);
+    }
+    char *masterGameName = nullptr;
+    if (!SCRIPT_GetStringPtr(scripthandle, "Network", "MasterGameName", &masterGameName))
+    {
+        gNetMasterRegistration.game = masterGameName;
+        Xfree(masterGameName);
+    }
+    char *masterGameCipher = nullptr;
+    if (!SCRIPT_GetStringPtr(scripthandle, "Network", "MasterGameCipher", &masterGameCipher))
+    {
+        gNetMasterRegistration.cipher = masterGameCipher;
+        Xfree(masterGameCipher);
+    }
+
     // Nuke: make cvar
     ///////
     SCRIPT_GetNumber(scripthandle, "Game Options", "WeaponsV10x", &gWeaponsV10x);
@@ -984,6 +1006,11 @@ void CONFIG_WriteSetup(uint32_t flags)
     }
 
     SCRIPT_PutNumber(scripthandle, "Setup", "ScoreboardBindingInitialized", scoreboardBindingInitialized, FALSE, FALSE);
+    SCRIPT_PutString(scripthandle, "Network", "MasterServers", gNetMasterServers);
+    if (!gNetMasterRegistration.game.empty())
+        SCRIPT_PutString(scripthandle, "Network", "MasterGameName", gNetMasterRegistration.game.c_str());
+    if (!gNetMasterRegistration.cipher.empty())
+        SCRIPT_PutString(scripthandle, "Network", "MasterGameCipher", gNetMasterRegistration.cipher.c_str());
 
     SCRIPT_PutNumber(scripthandle, "Screen Setup", "MaxRefreshFreq", maxrefreshfreq, FALSE, FALSE);
 

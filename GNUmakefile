@@ -312,6 +312,8 @@ engine_tools_objs := \
 
 engine_excl := \
     a-c.cpp \
+    netmaster.cpp \
+    netmaster_browser.cpp \
     sdlayer12.cpp \
     sdlkeytrans.cpp \
     startgtk.editor.cpp \
@@ -381,6 +383,10 @@ engine_objs := \
     polymost1Vert.glsl \
     ambient_occlusion.glsl \
     realtime_lighting.glsl \
+
+netmaster_src := $(engine_src)
+netmaster_obj := $(obj)/netmaster
+netmaster_objs := netmaster.cpp netmaster_browser.cpp
 
 ifeq (0,$(NOASM))
   engine_objs += a.nasm
@@ -757,7 +763,7 @@ blood_cflags := -I$(blood_src) -I$(libtheora_inc)
 blood_game_deps := audiolib mact libsmackerdec libtheora
 
 ifneq (0,$(NETCODE))
-    blood_game_deps += enet
+    blood_game_deps += enet netmaster
 endif
 
 blood_game := nblood
@@ -926,7 +932,7 @@ rr_game_deps := audiolib mact
 rr_editor_deps := audiolib
 
 ifneq (0,$(NETCODE))
-    rr_game_deps += enet
+    rr_game_deps += enet netmaster
 endif
 
 rr_game := rednukem
@@ -1340,6 +1346,7 @@ libraries := \
     libsmackerdec \
     libtheora \
     hmpplay \
+    netmaster \
     n64 \
 
 ifneq (0,$(USE_MIMALLOC))
@@ -1536,6 +1543,9 @@ $(foreach i,$(components),$(eval $(call OBJECTRULES,$i)))
 
 
 ### Other special cases
+
+# Pick up a newly generated registration header on incremental builds.
+$(netmaster_obj)/netmaster.$o: $(wildcard $(engine_inc)/netmaster_defaults.generated.h)
 
 # Comment out the following rule to debug a-c.o
 $(engine_obj)/a-c.$o: $(engine_src)/a-c.cpp | $(engine_obj)

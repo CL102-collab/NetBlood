@@ -254,6 +254,8 @@
     <ClCompile Include="..\..\source\rr\src\rnet_sound.cpp" />
     <ClCompile Include="..\..\source\rr\src\rnet_stun.cpp" />
     <ClCompile Include="..\..\source\rr\src\rnet_urireg.cpp" />
+    <ClCompile Include="..\..\source\build\src\netmaster.cpp" />
+    <ClCompile Include="..\..\source\build\src\netmaster_browser.cpp" />
     <ClCompile Include="..\..\source\rr\src\osdcmds.cpp" />
     <ClCompile Include="..\..\source\rr\src\osdfuncs.cpp" />
     <ClCompile Include="..\..\source\rr\src\player.cpp" />

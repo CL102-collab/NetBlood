@@ -451,14 +451,7 @@ void scoreboard(const std::string& endpoint, uint32_t portColor)
     {
         const auto& row = source[player];
         const uint32_t rgb = player == localPlayer() ? 0xffcc44 : 0xffffff;
-        auto pixels = netCountryFlag(row.country);
-        for (int fy = 0; fy < 6; ++fy)
-            for (int fx = 0; fx < 8; ++fx)
-            {
-                auto pixel = pixels + ((fy*2)*kNetCountryFlagWidth + fx*2)*3;
-                rect(x+(9+fx)*scale,rowY+(1+fy)*scale,scale,scale,
-                     (uint32_t(pixel[0])<<16)|(uint32_t(pixel[1])<<8)|pixel[2]);
-            }
+        drawCountryFlag(netCountryFlag(row.country), x + 9*scale, rowY + scale, 8*scale, 6*scale);
         text(x+24*scale,rowY,scale,std::to_string(row.ping),rgb);
         char elapsed[16]; std::snprintf(elapsed,sizeof(elapsed),"%u:%02u",std::min(999u,row.seconds/60),row.seconds%60);
         text(x+48*scale,rowY,scale,elapsed,rgb); text(x+80*scale,rowY,scale,row.name,rgb);
@@ -514,6 +507,22 @@ void drawMatchOverlay(bool showScores)
     startumost = oldUpper; startdmost = oldLower;
 }
 } // namespace
+
+void drawCountryFlag(const uint8_t* pixels, int x, int y, int width, int height)
+{
+    for (int row = 0; row < 6; ++row)
+        for (int col = 0; col < 8; ++col)
+        {
+            const auto pixel = pixels + ((row * 2) * kNetCountryFlagWidth + col * 2) * 3;
+            const int left = width * col / 8;
+            const int top = height * row / 6;
+            const int pixelWidth = width * (col + 1) / 8 - left;
+            const int pixelHeight = height * (row + 1) / 6 - top;
+            if (pixelWidth && pixelHeight)
+                rect(x + left, y + top, pixelWidth, pixelHeight,
+                     (uint32_t(pixel[0]) << 16) | (uint32_t(pixel[1]) << 8) | pixel[2]);
+        }
+}
 
 std::string normalizeName(int player, const std::string& requested)
 {

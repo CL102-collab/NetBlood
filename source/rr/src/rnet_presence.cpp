@@ -775,6 +775,16 @@ const char* stunEndpoint(unsigned& portChanges)
     portChanges = discoveredPortChanges;
     return discoveredUri.c_str() + (sizeof("rednukem://") - 1);
 }
+uint16_t stunPort()
+{
+#ifndef NETCODE_DISABLE
+    ENetAddress address{};
+    if (rnet::server() && stun.discoveredAddress(address) &&
+        IN6_IS_ADDR_V4MAPPED(&address.host))
+        return address.port;
+#endif
+    return 0;
+}
 std::string connectedServerEndpoint()
 {
 #ifndef NETCODE_DISABLE

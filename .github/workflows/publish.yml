@@ -46,6 +46,11 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       version: ${{ needs.prepare.outputs.version }}
+    secrets:
+      NBLOOD_GAMENAME: ${{ secrets.NBLOOD_GAMENAME }}
+      NBLOOD_CIPHER: ${{ secrets.NBLOOD_CIPHER }}
+      REDNUKEM_GAMENAME: ${{ secrets.REDNUKEM_GAMENAME }}
+      REDNUKEM_CIPHER: ${{ secrets.REDNUKEM_CIPHER }}
 
   release:
     name: Tag and publish the verified release

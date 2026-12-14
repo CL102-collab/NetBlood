@@ -32,6 +32,7 @@
 #include <cstring>
 #include <limits>
 #ifndef NETCODE_DISABLE
+#include "netmaster.h"
 #ifndef _WIN32
 #include <fcntl.h>
 #include <unistd.h>
@@ -58,6 +59,7 @@ struct Slot {
 struct State { uint32_t sequence = 0; std::vector<uint8_t> bytes; };
 std::array<Slot, MAXPLAYERS> slots;
 std::array<State, HistorySize> history;
+netmaster::Server masterReporter;
 bool initialized = false, running = false, isDedicated = false, loaded = false;
 bool pumping = false, loading = false, isPlayback = false;
 int capacity = MAXPLAYERS, local = 0, recordView = -1;
@@ -586,6 +588,21 @@ void remove(int p) {
     if (wasAuthenticated) social::leave(p);
     roster();
 }
+netmaster::ServerInfo masterServerInfo()
+{
+    netmaster::ServerInfo info;
+    info.mode = rules::coop() ? "Co-op" : rules::teams() ? "Teams" : "Deathmatch";
+    const size_t slash = currentMap.find_last_of("/\\");
+    info.map = slash == std::string::npos ? currentMap : currentMap.substr(slash + 1);
+    info.players = int(std::count_if(slots.begin(), slots.end(), [](const Slot& slot) { return slot.authenticated; }));
+    info.maxPlayers = capacity;
+    info.passworded = serverPassword[0] != '\0';
+    return info;
+}
+int ENET_CALLBACK masterIntercept(ENetHost* host, void*)
+{
+    return masterReporter.intercept(host, masterServerInfo);
+}
 bool bindServer(int players, uint16_t port) {
     ENetAddress address{}; address.host = ENET_HOST_ANY; address.port = port;
     // Keep one transport slot available to explain a full gameplay roster.
@@ -594,6 +611,8 @@ bool bindServer(int players, uint16_t port) {
     g_netServer->packetCopies = packetCopies;
     g_netServer->maximumPacketSize = MaxPacketBytes;
     g_netServer->maximumWaitingData = 2 * MaxPacketBytes;
+    // Presence can wrap this callback once it attaches STUN to the same socket.
+    enet_host_set_intercept(g_netServer, masterIntercept);
     capacity = players;
     g_networkMode = NET_SERVER;
     running = true; local = 0;
@@ -610,6 +629,9 @@ bool enterServerMap(const std::string& map) {
     }
     queueMap(map, true);
     if (!changeMap() || !server()) return false;
+    std::string const masterError = masterReporter.start(g_netServer, CONFIG_MasterRegistration(), "Rednukem", CONFIG_MasterServers());
+    if (!masterError.empty())
+        OSD_Printf("NET master registration disabled (%s)\n", masterError.c_str());
     OSD_Printf("NET server role=%s port=%u capacity=%d protocol=%u\n", dedicated() ? "dedicated" : "listen", g_netServer->address.port, capacity, Protocol);
     return true;
 }
@@ -855,6 +877,7 @@ static void resetSession(const std::string& reason, bool returnToMain) {
     cancelPasswordPrompt();
     Bmemset(serverPassword, 0, sizeof(serverPassword));
     presence::detachHost(); rules::shutdown(); content::shutdown(); netDemoStopRecording(); netDemoStopPlayback();
+    masterReporter.stop();
     autoRecordAttempted = automaticRecording = false;
     if (host()) {
         for (size_t p = 0; p < host()->peerCount; ++p) if (host()->peers[p].state == ENET_PEER_STATE_CONNECTED) enet_peer_disconnect_now(&host()->peers[p], 0);
@@ -993,6 +1016,10 @@ void pump() {
         }
     }
     content::pump(); presence::pump(); console();
+    if (server()) {
+        masterReporter.setPublicPort(presence::stunPort());
+        masterReporter.pump();
+    }
     if (host()) enet_host_flush(host());
     pumping = false;
     if (!pendingError.empty()) {

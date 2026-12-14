@@ -46,6 +46,9 @@ Use the Multiplayer menu to host or join, or launch from a terminal. See the
 [dedicated server startup settings](#dedicated-server-startup-settings) for all
 server options, defaults, and allowed combinations.
 
+See [Server browser and public listings](server-browser.md) to find or advertise
+internet games.
+
 ```sh
 # Dedicated co-op server, up to 16 players, default map E1M1.
 ./nblood -dedicated -server 16 -gametype coop -port 23513

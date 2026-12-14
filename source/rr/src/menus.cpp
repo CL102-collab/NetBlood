@@ -36,6 +36,13 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "rnet_uri.h"
 #include "screens.h"
 
+#ifndef NETCODE_DISABLE
+# include "netmaster.h"
+# include "rnet_social.h"
+# include "../../blood/src/netcountry.h"
+# include <array>
+#endif
+
 #include "in_android.h"
 #ifndef __ANDROID__
 droidinput_t droidinput;
@@ -1575,6 +1582,9 @@ MAKE_MENU_TOP_ENTRYLINK( "Player Setup", MEF_CenterMenu, NETWORK_PLAYERSETUP, ME
 MAKE_MENU_TOP_ENTRYLINK( "Join a Game", MEF_CenterMenu, NETWORK_JOINGAME, MENU_NETJOIN );
 MAKE_MENU_TOP_ENTRYLINK( "Host Game", MEF_CenterMenu, NETWORK_HOSTGAME, MENU_NETHOST );
 MAKE_MENU_TOP_ENTRYLINK( "Host a Game", MEF_CenterMenu, MULTIPLAYER_HOST, MENU_NETLISTEN );
+#ifndef NETCODE_DISABLE
+MAKE_MENU_TOP_ENTRYLINK( "Server browser", MEF_CenterMenu, MULTIPLAYER_BROWSER, MENU_NETSERVERBROWSER );
+#endif
 
 static MenuEntry_t *MEL_NETWORK[] = {
     &ME_NETWORK_PLAYERSETUP,
@@ -1585,7 +1595,30 @@ static MenuEntry_t *MEL_NETWORK[] = {
 static MenuEntry_t *MEL_MULTIPLAYER[] = {
     &ME_MULTIPLAYER_HOST,
     &ME_NETWORK_JOINGAME,
+#ifndef NETCODE_DISABLE
+    &ME_MULTIPLAYER_BROWSER,
+#endif
 };
+
+#ifndef NETCODE_DISABLE
+static MenuMenuFormat_t MMF_ServerBrowser = { { 44<<16, 59<<16 }, 153<<16 };
+static MenuEntryFormat_t MEF_ServerBrowser = { 6<<16, 0, -(262<<16) };
+static MenuEntry_t ME_SERVERBROWSER_REFRESH = MAKE_MENUENTRY( "Refresh", &MF_Minifont, &MEF_ServerBrowser, &MEO_NULL, Link );
+static MenuEntry_t *MEL_SERVERBROWSER[] = { &ME_SERVERBROWSER_REFRESH };
+
+struct MenuServerRow
+{
+    MenuEntry_t entry;
+    std::array<std::string, 5> columns;
+};
+
+static netmaster::Browser MenuServerBrowser;
+static std::vector<netmaster::Entry> MenuServerEntries;
+static std::vector<MenuServerRow> MenuServerRows;
+static std::vector<MenuEntry_t*> MenuServerLinks;
+static bool MenuServerRefreshing;
+static std::string MenuServerStatus;
+#endif
 
 static MenuString_t MEO_PLAYER_NAME = MAKE_MENUSTRING( szPlayerName, &MF_Bluefont, MAXPLAYERNAME, 0 );
 static MenuEntry_t ME_PLAYER_NAME = MAKE_MENUENTRY( "Name", &MF_Bluefont, &MEF_PlayerNarrow, &MEO_PLAYER_NAME, String );
@@ -1882,6 +1915,9 @@ static MenuMenu_t M_NETHOST = MAKE_MENUMENU( "Host Network Game", &MMF_SmallOpti
 static MenuMenu_t M_NETOPTIONS = MAKE_MENUMENU( "Net Game Options", &MMF_NetSetup, MEL_NETOPTIONS );
 static MenuMenu_t M_NETJOIN = MAKE_MENUMENU( "Join a Game", &MMF_SmallOptionsNarrow, MEL_NETJOIN );
 static MenuMenu_t M_MULTIPLAYER = MAKE_MENUMENU( "Multiplayer", &MMF_Top_Joystick_Network, MEL_MULTIPLAYER );
+#ifndef NETCODE_DISABLE
+static MenuMenu_t M_NETSERVERBROWSER = MAKE_MENUMENU( "Server browser", &MMF_ServerBrowser, MEL_SERVERBROWSER );
+#endif
 static MenuMenu_t M_NETLISTEN = MAKE_MENUMENU( "Host a Game", &MMF_BigOptions, MEL_NETLISTEN );
 static MenuMenu_t M_NETLISTENRULES = MAKE_MENUMENU( "Match Rules", &MMF_BigOptions, MEL_NETLISTENRULES );
 static MenuMenu_t M_DHHUNTING = MAKE_MENUMENU( NoTitle, &MMF_Top_Episode, MEL_DHHUNTING );
@@ -2091,6 +2127,9 @@ static Menu_t Menus[] = {
     { &M_NETLISTENERROR, MENU_NETLISTENERROR, MENU_NETLISTEN, MA_Return, Message },
     { nullptr, MENU_DEMOPLAYER, MENU_MAIN, MA_None, DemoPlayer },
     { &M_PLAYDEMO, MENU_PLAYDEMO, MENU_DEMOPLAYER, MA_None, FileSelect },
+#ifndef NETCODE_DISABLE
+    { &M_NETSERVERBROWSER, MENU_NETSERVERBROWSER, MENU_MULTIPLAYER, MA_Return, Menu },
+#endif
     { &M_DHHUNTING, MENU_DHHUNTING, MENU_MAIN, MA_Return, Menu },
     { &M_DHTARGET, MENU_DHTARGET, MENU_MAIN, MA_Return, Menu },
     { &M_DHWEAPON, MENU_DHWEAPON, MENU_PREVIOUS, MA_Return, Menu },
@@ -4530,6 +4569,60 @@ static void Menu_StartListenGame()
     Menu_Change(MENU_NETLISTENERROR);
 }
 
+#ifndef NETCODE_DISABLE
+static void Menu_RefreshServers()
+{
+    if (MenuServerRefreshing && MenuServerBrowser.pending())
+        return;
+    MenuServerBrowser.refresh(CONFIG_MasterRegistration(), CONFIG_MasterServers());
+    MenuServerStatus = "Searching for servers...";
+    MenuServerRefreshing = true;
+}
+
+static std::string Menu_ServerColumn(const std::string& value, size_t width)
+{
+    if (value.empty())
+        return "-";
+    return value.size() <= width ? value : value.substr(0, width - 3) + "...";
+}
+
+static void Menu_UpdateServers()
+{
+    if (!MenuServerRefreshing || MenuServerBrowser.pending())
+        return;
+
+    MenuServerRefreshing = false;
+    MenuServerEntries = MenuServerBrowser.entries();
+    MenuServerRows.resize(MenuServerEntries.size());
+    MenuServerLinks.clear();
+    MenuServerLinks.reserve(MenuServerRows.size() + 1);
+    for (size_t i = 0; i < MenuServerRows.size(); ++i)
+    {
+        const auto& server = MenuServerEntries[i];
+        auto& row = MenuServerRows[i];
+        row.columns = {
+            Menu_ServerColumn(server.endpoint, 21),
+            server.ping < 0 ? "-" : std::to_string(server.ping),
+            std::to_string(server.info.players) + "/" + std::to_string(server.info.maxPlayers),
+            Menu_ServerColumn(server.info.mode, 10),
+            Menu_ServerColumn(server.info.map, 10),
+        };
+        row.entry = MAKE_MENUENTRY( row.columns[0].c_str(), &MF_Minifont, &MEF_ServerBrowser, &MEO_NULL, Link );
+        MenuServerLinks.push_back(&row.entry);
+    }
+
+    MenuServerLinks.push_back(&ME_SERVERBROWSER_REFRESH);
+    M_NETSERVERBROWSER.entrylist = MenuServerLinks.data();
+    M_NETSERVERBROWSER.numEntries = int(MenuServerLinks.size());
+    M_NETSERVERBROWSER.currentEntry = 0;
+    M_NETSERVERBROWSER.scrollPos = 0;
+
+    MenuServerStatus = MenuServerBrowser.error();
+    if (MenuServerEntries.empty() && MenuServerStatus.empty())
+        MenuServerStatus = "No servers found.";
+}
+#endif
+
 /*
 Functions where a "newValue" or similar is passed are run *before* the linked variable is actually changed.
 That way you can compare the new and old values and potentially block the change.
@@ -4538,6 +4631,14 @@ static void Menu_EntryLinkActivate(MenuEntry_t *entry)
 {
     switch (g_currentMenu)
     {
+#ifndef NETCODE_DISABLE
+    case MENU_NETSERVERBROWSER:
+        if (entry == &ME_SERVERBROWSER_REFRESH)
+            Menu_RefreshServers();
+        else
+            rnet::connect(MenuServerEntries[M_NETSERVERBROWSER.currentEntry].endpoint);
+        return;
+#endif
     case MENU_EPISODE:
         if (entry != &ME_EPISODE_USERMAP)
         {
@@ -6151,6 +6252,15 @@ int Menu_Change(MenuID_t cm)
     Menu_MaybeSetSelectionToChild(m_currentMenu, beginMenu->menuID);
     Menu_AboutToStartDisplaying(m_currentMenu);
     Menu_ChangingTo(m_currentMenu);
+#ifndef NETCODE_DISABLE
+    if (g_currentMenu == MENU_NETSERVERBROWSER && beginMenu->menuID != MENU_NETSERVERBROWSER)
+        Menu_RefreshServers();
+    else if (g_currentMenu != MENU_NETSERVERBROWSER && beginMenu->menuID == MENU_NETSERVERBROWSER)
+    {
+        MenuServerBrowser.cancel();
+        MenuServerRefreshing = false;
+    }
+#endif
     if (g_currentMenu == MENU_DEMOPLAYER && beginMenu->menuID == MENU_MAIN)
     {
         demoPlayer::enter();
@@ -6442,6 +6552,55 @@ static vec2_t Menu_Text(int32_t x, int32_t y, const MenuFont_t *font, const char
 
     return G_ScreenText(font->tilenum, x, y, z, 0, 0, t, s, p, 2|8|16|ROTATESPRITE_FULL16, 0, font->emptychar.x, font->emptychar.y, font->between.x, ybetween, f, 0, ydim_upper, xdim-1, ydim_lower);
 }
+
+#ifndef NETCODE_DISABLE
+static void Menu_DrawServerBrowser(const vec2_t origin)
+{
+    const int32_t top = M_NETSERVERBROWSER.format->pos.y;
+    const int32_t bottom = M_NETSERVERBROWSER.format->bottomcutoff;
+    const int clipTop = ydim_from_200_16(origin.y + top);
+    const int clipBottom = ydim_from_200_16(origin.y + bottom);
+    constexpr int columns[] = { 44, 142, 175, 211, 258, 297 };
+    const char* const headings[] = { "Address", "Ping", "Players", "Mode", "Map", "PW" };
+    for (size_t i = 0; i < ARRAY_SIZE(columns); ++i)
+        Menu_Text(origin.x + (columns[i]<<16), origin.y + (46<<16), &MF_Minifont, headings[i], 0, 0, ydim-1);
+
+    for (size_t i = 0; i < MenuServerRows.size(); ++i)
+    {
+        const auto& row = MenuServerRows[i];
+        const int32_t rowTop = row.entry.ytop - M_NETSERVERBROWSER.scrollPos;
+        const int32_t rowBottom = row.entry.ybottom - M_NETSERVERBROWSER.scrollPos;
+        if (rowBottom <= top || rowTop >= bottom)
+            continue;
+
+        const int32_t y = origin.y + (rowTop + rowBottom) / 2;
+        const uint8_t status = MT_Literal | MT_YCenter | (int(i) == M_NETSERVERBROWSER.currentEntry ? MT_Selected : 0);
+        for (size_t column = 1; column < row.columns.size(); ++column)
+            Menu_Text(origin.x + (columns[column]<<16), y, &MF_Minifont, row.columns[column].c_str(), status, clipTop, clipBottom);
+        const auto& server = MenuServerEntries[i];
+        Menu_Text(origin.x + (columns[5]<<16), y, &MF_Minifont, server.info.passworded ? "Yes" : "No", status, clipTop, clipBottom);
+
+        const int x = xdim_from_320_16(origin.x + (24<<16));
+        const int flagY = ydim_from_200_16(y - (4<<16));
+        const int right = xdim_from_320_16(origin.x + (36<<16));
+        const int flagBottom = ydim_from_200_16(y + (4<<16));
+        if (x >= 0 && right <= xdim && flagY >= clipTop && flagBottom <= clipBottom)
+            rnet::social::drawCountryFlag(netCountryFlag(server.country.c_str()), x, flagY, right - x, flagBottom - flagY);
+    }
+
+    const size_t selected = M_NETSERVERBROWSER.currentEntry;
+    if (!MenuServerStatus.empty())
+        Menu_Text(origin.x + (24<<16), origin.y + (167<<16), &MF_Minifont, MenuServerStatus.c_str(), MT_Literal, 0, ydim-1);
+    else if (selected < MenuServerEntries.size())
+    {
+        const auto& server = MenuServerEntries[selected];
+        const auto map = Menu_ServerColumn(server.info.map, 52);
+        Menu_Text(origin.x + (24<<16), origin.y + (161<<16), &MF_Minifont, server.endpoint.c_str(), MT_Literal, 0, ydim-1);
+        Menu_Text(origin.x + (24<<16), origin.y + (172<<16), &MF_Minifont, map.c_str(), MT_Literal, 0, ydim-1);
+    }
+    Menu_Text(origin.x + (24<<16), origin.y + (186<<16), &MF_Minifont, "Enter to join   R to refresh", 0, 0, ydim-1);
+}
+#endif
 
 #if 0
 static vec2_t Menu_TextSize(int32_t x, int32_t y, const MenuFont_t *font, const char *t, uint8_t status)
@@ -7878,6 +8037,10 @@ static void Menu_Run(Menu_t *cm, const vec2_t origin)
                 Menu_PreDraw(cm->menuID, currentry, origin);
 
                 M_RunMenu_Menu(cm, menu, currentry, state, origin);
+#ifndef NETCODE_DISABLE
+                if (menu == &M_NETSERVERBROWSER)
+                    Menu_DrawServerBrowser(origin);
+#endif
             }
             else
             {
@@ -9224,6 +9387,17 @@ void M_DisplayMenus(void)
     ME_GAMESETUP_AIM_AUTO_DN64.entry = networkAutoAim ? &MEO_GAMESETUP_AIM_AUTO_NETWORK : &MEO_GAMESETUP_AIM_AUTO_DN64;
     MenuEntry_DisableOnCondition(&ME_GAMESETUP_AIM_AUTO, autoAimLocked);
     MenuEntry_DisableOnCondition(&ME_GAMESETUP_AIM_AUTO_DN64, autoAimLocked);
+#ifndef NETCODE_DISABLE
+    if (g_currentMenu == MENU_NETSERVERBROWSER)
+    {
+        if (KB_KeyPressed(sc_R))
+        {
+            KB_ClearKeyDown(sc_R);
+            Menu_RefreshServers();
+        }
+        Menu_UpdateServers();
+    }
+#endif
     Menu_RunInput(m_currentMenu);
 
     g_player[myconnectindex].ps->gm &= (0xff-MODE_TYPE);

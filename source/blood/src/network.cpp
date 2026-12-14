@@ -78,6 +78,8 @@ char        gNetAddress[254]; // Full DNS hostname (253 bytes) plus terminator.
 int gNetPort = kNetDefaultPort;
 char gNetStunServer[300] = "auto";
 char gNetPassword[129] = {};
+char gNetMasterServers[netmaster::kMasterConfigSize];
+netmaster::Registration gNetMasterRegistration;
 int32_t gDemoAutorecord = 1;
 
 
@@ -328,6 +330,7 @@ void                             restoreClientLevels()
 #ifndef NETCODE_DISABLE
 ENetHost     *host           = nullptr;
 ENetPeer     *serverPeer     = nullptr;
+netmaster::Server masterServer;
 netstun::Client stun;
 struct StunLookup
 {
@@ -345,7 +348,36 @@ std::string stunSetupError, stunLastStatus, stunLastError, serverPublicEndpoint,
 int stunEndpointColorIndex = 0;
 constexpr char PublicEndpointScheme[] = "netblood://";
 
-int interceptStun(ENetHost* owner, void*) { return stun.intercept(owner); }
+netmaster::ServerInfo masterServerInfo()
+{
+    netmaster::ServerInfo info;
+    info.players = numplayers;
+    info.maxPlayers = gInitialNetPlayers;
+    info.passworded = netServerHasPassword();
+    switch (gGameOptions.nGameType)
+    {
+    case kGameTypeCoop: info.mode = "Co-op"; break;
+    case kGameTypeBloodBath: info.mode = "Bloodbath"; break;
+    case kGameTypeTeams: info.mode = "Teams"; break;
+    }
+    if (gGameStarted)
+    {
+        const char *map = gGameOptions.zLevelName;
+        for (const char *ch = map; *ch; ++ch)
+            if (*ch == '/' || *ch == '\\')
+                map = ch + 1;
+        info.map = map;
+    }
+    else
+        info.map = "Lobby";
+    return info;
+}
+
+int interceptServerDatagram(ENetHost *owner, void *)
+{
+    int const handled = stun.intercept(owner);
+    return handled ? handled : masterServer.intercept(owner, masterServerInfo);
+}
 
 std::string numericAddress(ENetAddress address)
 {
@@ -497,7 +529,6 @@ void startStun()
         stunSetupError = stun.error();
         return;
     }
-    enet_host_set_intercept(host, interceptStun);
     // DNS can take seconds when offline. The worker owns only its result; it
     // never touches the game/socket, and disconnect need not wait for the OS.
     stunLookupNames = std::move(names);
@@ -531,6 +562,9 @@ void updateStun()
     ENetAddress observed;
     unsigned portChanges = 0;
     std::string discovered = stun.discoveredAddress(observed, &portChanges) ? numericEndpoint(observed) : "";
+    // The master list uses IPv4 endpoints. An IPv6 mapping says nothing
+    // about the corresponding public IPv4 port.
+    if (netIsServer()) masterServer.setPublicPort(!discovered.empty() && discovered.front() != '[' ? observed.port : 0);
     if (!discovered.empty()) discovered.insert(0, PublicEndpointScheme);
     if (serverPublicEndpoint != discovered)
     {
@@ -3501,6 +3535,13 @@ void netInitialize(bool bConsole)
     enet_socket_set_option(host->socket, ENET_SOCKOPT_RCVBUF, 4 * 1024 * 1024);
     enet_socket_set_option(host->socket, ENET_SOCKOPT_SNDBUF, 4 * 1024 * 1024);
     clientConnectStarted = timerGetTicks();
+    if (mode == NETWORK_SERVER)
+    {
+        const auto registration = netmaster::registrationWithDefaults(gNetMasterRegistration, netmaster::Game::NBlood);
+        const auto masterError = masterServer.start(host, registration, "NBlood", gNetMasterServers);
+        if (!masterError.empty()) LOG_F(WARNING, "NET master server: %s", masterError.c_str());
+        enet_host_set_intercept(host, interceptServerDatagram);
+    }
     startStun();
 #else
     LOG_F(ERROR, "Networking is disabled in this build");
@@ -3569,6 +3610,7 @@ void netDeinitialize(void)
 #ifndef NETCODE_DISABLE
     if (host)
     {
+        masterServer.stop();
         for (size_t n = 0; n < host->peerCount; n++)
             if (host->peers[n].state != ENET_PEER_STATE_DISCONNECTED)
                 enet_peer_disconnect_now(&host->peers[n], 0);
@@ -3637,6 +3679,7 @@ void netUpdate(void)
     servicing          = true;
     host->packetCopies = ClipRange(gNetPacketCopies, 1, 8);
     updateStun();
+    if (netIsServer()) masterServer.pump();
     if (!netIsServer() && serverPeer && !clientTransportConnected && timerGetTicks() - clientConnectStarted >= 15000)
     {
         enet_peer_reset(serverPeer);

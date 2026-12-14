@@ -85,7 +85,8 @@ class Game(shared.Game):
         self.command_serial = self.input_serial = self.text_serial = 0
         self.dedicated, self.forced = dedicated, False
         (self.path / 'network.cfg').write_text(
-            '[Setup]\nForceSetup = 0\nNoAutoLoad = 1\n[Screen Setup]\n'
+            '[Setup]\nForceSetup = 0\nNoAutoLoad = 1\n'
+            '[Network]\nMasterServers = ""\n[Screen Setup]\n'
             f'Renderer = {args.renderer}\nScreenMode = 0\nScreenBPP = 32\n'
             'ScreenWidth = 640\nScreenHeight = 480\n')
         (self.path / 'autoexec.cfg').write_text(

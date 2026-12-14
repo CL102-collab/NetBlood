@@ -1938,7 +1938,8 @@ void scoreboardText(const char *text, int x, int y, int scale, uint32_t rgb, boo
     }
 }
 
-void scoreboardFlag(const char *country, int x, int y, int scale, bool compact)
+template <typename Rect>
+void drawCountryFlag(const char *country, bool compact, Rect rect)
 {
     auto const flag = netCountryFlag(country);
     int const width = compact ? 12 : kNetCountryFlagWidth;
@@ -1949,7 +1950,7 @@ void scoreboardFlag(const char *country, int x, int y, int scale, bool compact)
         int const sourceCol = (2 * col + 1) * kNetCountryFlagWidth / (2 * width);
         return flag + (sourceRow * kNetCountryFlagWidth + sourceCol) * 3;
     };
-    scoreboardRect(x - scale, y - scale, (width + 2) * scale, (height + 2) * scale, 0x000000);
+    rect(-1, -1, width + 2, height + 2, 0x000000);
     for (int row = 0; row < height; ++row)
         for (int col = 0; col < width;)
         {
@@ -1957,9 +1958,17 @@ void scoreboardFlag(const char *country, int x, int y, int scale, bool compact)
             uint32_t const rgb = uint32_t(pixel[0]) << 16 | uint32_t(pixel[1]) << 8 | pixel[2];
             int end = col + 1;
             while (end < width && !Bmemcmp(pixel, pixelAt(row, end), 3)) ++end;
-            scoreboardRect(x + col * scale, y + row * scale, (end - col) * scale, scale, rgb);
+            rect(col, row, end - col, 1, rgb);
             col = end;
         }
+}
+
+void scoreboardFlag(const char *country, int x, int y, int scale, bool compact)
+{
+    drawCountryFlag(country, compact, [=](int left, int top, int width, int height, uint32_t rgb)
+    {
+        scoreboardRect(x + left * scale, y + top * scale, width * scale, height * scale, rgb);
+    });
 }
 
 constexpr uint32_t endpointPortColors[kNetStunEndpointColors] = {
@@ -2262,6 +2271,29 @@ void viewDrawCoopStatus(int leftHudY)
     line(text, y + 9);
 }
 } // namespace
+
+void viewDrawMenuFlags(const char *const *countries, int count, int x, int firstY, int rowHeight)
+{
+    int const canvasWidth = std::min(xdim, scale(ydim, 4, 3));
+    auto screenX = [canvasWidth](int px) { return xdim / 2 + scale(px - 160, canvasWidth, 320); };
+    auto screenY = [](int py)
+    {
+        int const offset = (py - 100) * 65536 + rotatesprite_y_offset;
+        int const y = mulscale16(offset, rotatesprite_yxaspect) + (100 << 16);
+        return scale(y, ydim, 200 << 16);
+    };
+    scoreboardCanvasBegin();
+    for (int i = 0; i < count; ++i)
+    {
+        int const y = firstY + i * rowHeight;
+        drawCountryFlag(countries[i], true, [&](int left, int top, int width, int height, uint32_t rgb)
+        {
+            int const px = screenX(x + left), py = screenY(y + top);
+            scoreboardRect(px, py, screenX(x + left + width) - px, screenY(y + top + height) - py, rgb);
+        });
+    }
+    scoreboardCanvasEnd();
+}
 
 void viewDrawPlayerFlags(void)
 {

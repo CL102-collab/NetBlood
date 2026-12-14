@@ -77,6 +77,7 @@ class Game:
             renderer = getattr(args, "renderer", 0) or None
         (self.path / "network.cfg").write_text(
             "[Setup]\nForceSetup = 0\nNoAutoLoad = 1\n\n"
+            '[Network]\nMasterServers = ""\n\n'
             "[Screen Setup]\nScreenMode = 0\n"
             f"ScreenBPP = {32 if renderer is not None else 8}\n"
             f"Renderer = {renderer if renderer is not None else 0}\n"

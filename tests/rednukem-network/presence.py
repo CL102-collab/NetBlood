@@ -78,6 +78,7 @@ class PortableGame(runner.Game):
         (self.path / 'user_profiles_disabled').touch()
         (self.path / 'rednukem.cfg').write_text(
             f'[Setup]\nForceSetup = 0\nNoAutoLoad = 0\nSelectedGRP = "{selected_group}"\n'
+            '[Network]\nMasterServers = ""\n'
             '[Screen Setup]\n' + f'Renderer = {args.renderer}\nScreenMode = 0\n'
             'ScreenBPP = 32\nScreenWidth = 640\nScreenHeight = 480\n')
         (self.path / 'autoexec.cfg').write_text(

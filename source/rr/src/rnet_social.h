@@ -11,6 +11,7 @@ void init();
 void tick();
 void prepareDraw();
 void draw();
+void drawCountryFlag(const uint8_t* pixels, int x, int y, int width, int height);
 void join(int player);
 void ready(int player);
 void leave(int player);

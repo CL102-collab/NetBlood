@@ -24,6 +24,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "compat.h"
 #include "build.h"
 #include "controls.h"
+#include "netmaster.h"
 #include "netscoreboard.h"
 #include "playerlimits.h"
 #include <string>
@@ -77,6 +78,8 @@ extern char gNetAddress[254];
 extern int gNetPort;
 extern char gNetStunServer[300];
 extern char gNetPassword[129];
+extern char gNetMasterServers[netmaster::kMasterConfigSize];
+extern netmaster::Registration gNetMasterRegistration;
 bool netValidatePassword(const char* value, std::string& error);
 void netParsePasswordOption(const char* value);
 void netApplyPasswordOption();

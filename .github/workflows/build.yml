@@ -15,6 +15,15 @@ name: Build
         description: AppImage version in x.y.z format
         required: true
         type: string
+    secrets:
+      NBLOOD_GAMENAME:
+        required: false
+      NBLOOD_CIPHER:
+        required: false
+      REDNUKEM_GAMENAME:
+        required: false
+      REDNUKEM_CIPHER:
+        required: false
 
 permissions:
   contents: read
@@ -154,6 +163,14 @@ jobs:
             build-essential cmake python3 curl xz-utils autoconf automake libtool pkg-config \
             gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix \
             gcc-mingw-w64-i686-posix g++-mingw-w64-i686-posix binutils-mingw-w64
+      - name: Generate master server registration defaults
+        if: github.event_name != 'pull_request'
+        env:
+          NBLOOD_GAMENAME: ${{ secrets.NBLOOD_GAMENAME }}
+          NBLOOD_CIPHER: ${{ secrets.NBLOOD_CIPHER }}
+          REDNUKEM_GAMENAME: ${{ secrets.REDNUKEM_GAMENAME }}
+          REDNUKEM_CIPHER: ${{ secrets.REDNUKEM_CIPHER }}
+        run: python3 platform/ci/write-master-registration.py
       - name: Build and package
         env:
           PACKAGE_GAME: ${{ matrix.game }}
@@ -192,10 +209,19 @@ jobs:
           PACKAGE_GAME: ${{ matrix.game }}
           CPU_BASELINE: ${{ matrix.target.baseline }}
           APPIMAGE_VERSION: ${{ inputs.version }}
+          NBLOOD_GAMENAME: ${{ github.event_name != 'pull_request' && secrets.NBLOOD_GAMENAME || '' }}
+          NBLOOD_CIPHER: ${{ github.event_name != 'pull_request' && secrets.NBLOOD_CIPHER || '' }}
+          REDNUKEM_GAMENAME: ${{ github.event_name != 'pull_request' && secrets.REDNUKEM_GAMENAME || '' }}
+          REDNUKEM_CIPHER: ${{ github.event_name != 'pull_request' && secrets.REDNUKEM_CIPHER || '' }}
         run: |
           APPIMAGE_VERSION="$(python3 platform/ci/package.py appimage-version)"
           docker buildx build --platform "$BUILD_PLATFORM" \
             --file platform/ci/linux.Dockerfile \
+            --no-cache-filter build \
+            --secret id=NBLOOD_GAMENAME,env=NBLOOD_GAMENAME \
+            --secret id=NBLOOD_CIPHER,env=NBLOOD_CIPHER \
+            --secret id=REDNUKEM_GAMENAME,env=REDNUKEM_GAMENAME \
+            --secret id=REDNUKEM_CIPHER,env=REDNUKEM_CIPHER \
             --build-arg "PACKAGE_GAME=$PACKAGE_GAME" \
             --build-arg "APPIMAGE_VERSION=$APPIMAGE_VERSION" --build-arg "CPU_BASELINE=$CPU_BASELINE" \
             --build-arg "NETBLOOD_REVISION=$(git rev-parse HEAD)" \
@@ -245,6 +271,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential ca-certificates clang-20 cmake curl git lld-20 llvm-20 pkg-config python3 xz-utils
+      - name: Generate master server registration defaults
+        if: github.event_name != 'pull_request'
+        env:
+          NBLOOD_GAMENAME: ${{ secrets.NBLOOD_GAMENAME }}
+          NBLOOD_CIPHER: ${{ secrets.NBLOOD_CIPHER }}
+          REDNUKEM_GAMENAME: ${{ secrets.REDNUKEM_GAMENAME }}
+          REDNUKEM_CIPHER: ${{ secrets.REDNUKEM_CIPHER }}
+        run: python3 platform/ci/write-master-registration.py
       - name: Cross-build both architectures and package the universal apps
         env:
           BUILD_JOBS: '2'
@@ -271,6 +305,14 @@ jobs:
           echo "NETBLOOD_REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "NETBLOOD_SOURCE_URL=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" >> "$GITHUB_ENV"
           echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
+      - name: Generate master server registration defaults
+        if: github.event_name != 'pull_request'
+        env:
+          NBLOOD_GAMENAME: ${{ secrets.NBLOOD_GAMENAME }}
+          NBLOOD_CIPHER: ${{ secrets.NBLOOD_CIPHER }}
+          REDNUKEM_GAMENAME: ${{ secrets.REDNUKEM_GAMENAME }}
+          REDNUKEM_CIPHER: ${{ secrets.REDNUKEM_CIPHER }}
+        run: python3 platform/ci/write-master-registration.py
       - uses: vmactions/freebsd-vm@c46abacb49f09938ca4e1702d15d836285d694cc # v1
         with:
           release: '14.5'
@@ -305,6 +347,14 @@ jobs:
           echo "NETBLOOD_REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "NETBLOOD_SOURCE_URL=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" >> "$GITHUB_ENV"
           echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
+      - name: Generate master server registration defaults
+        if: github.event_name != 'pull_request'
+        env:
+          NBLOOD_GAMENAME: ${{ secrets.NBLOOD_GAMENAME }}
+          NBLOOD_CIPHER: ${{ secrets.NBLOOD_CIPHER }}
+          REDNUKEM_GAMENAME: ${{ secrets.REDNUKEM_GAMENAME }}
+          REDNUKEM_CIPHER: ${{ secrets.REDNUKEM_CIPHER }}
+        run: python3 platform/ci/write-master-registration.py
       - uses: vmactions/netbsd-vm@c8a0d7ddb84619a7a8cc4e652efa7950b3fd9f92 # v1
         with:
           release: '10.1'
