@@ -116,6 +116,16 @@ void __dassert(const char * pzExpr, const char * pzFile, int nLine)
 
 void InitVersionString(void)
 {
+    constexpr int kHudHashLength = 6;
+    char const * const branchEnd = strstr(s_buildRev, "]-");
+    char const * const separator = branchEnd ? branchEnd + 1 : strchr(s_buildRev, '-');
+    if (separator && strspn(separator + 1, "0123456789abcdefABCDEF") >= kHudHashLength)
+    {
+        Bstrncpyz(gVersionString, separator + 1, kHudHashLength + 1);
+        gVersionPal = branchEnd ? 9 : 0;
+        return;
+    }
+
     Bstrncpyz(gVersionString, s_buildRev, sizeof(gVersionString));
 
     char * const pHyphen = strchr(gVersionString, '-');
