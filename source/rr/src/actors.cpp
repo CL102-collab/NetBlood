@@ -113,6 +113,8 @@ void A_RadiusDamage(int spriteNum, int blastRadius, int dmg1, int dmg2, int dmg3
     int32_t sectorCount = 0;
     int32_t numSectors = 1;
     int16_t sectorList[64] = { pSprite->sectnum };
+    bool const legacyDukeDemo = Demo_IsPlayingLegacyDuke();
+    int16_t damageSector = -1;
 
     if ((!REALITY && pSprite->picnum == RPG && pSprite->xrepeat < 11)
      || (RRRA && pSprite->picnum == RPG2 && pSprite->xrepeat < 11)
@@ -161,7 +163,9 @@ void A_RadiusDamage(int spriteNum, int blastRadius, int dmg1, int dmg2, int dmg3
                 }
             }
 
-            int16_t damageSector = (nextSector >= 0) ? wall[wall[w].nextwall].nextsector : sectorofwall(w);
+            // DOS carries the previous lookup across walls, which matters when sectors overlap.
+            if (!legacyDukeDemo)
+                damageSector = (nextSector >= 0) ? wall[wall[w].nextwall].nextsector : sectorofwall(w);
             vec3_t const vect    = { (((pWall->x + wall[pWall->point2].x) >> 1) + pSprite->x) >> 1,
                                      (((pWall->y + wall[pWall->point2].y) >> 1) + pSprite->y) >> 1, pSprite->z };
 
@@ -170,7 +174,7 @@ void A_RadiusDamage(int spriteNum, int blastRadius, int dmg1, int dmg2, int dmg3
             if (damageSector >= 0 && cansee(vect.x, vect.y, pSprite->z, damageSector, pSprite->x, pSprite->y, pSprite->z, pSprite->sectnum))
             {
                 // DOS Duke uses the wall's first vertex when applying damage.
-                vec3_t const hitPos = Demo_IsPlayingLegacyDuke() ? vec3_t{ pWall->x, pWall->y, pSprite->z } : vect;
+                vec3_t const hitPos = legacyDukeDemo ? vec3_t{ pWall->x, pWall->y, pSprite->z } : vect;
                 A_DamageWall(spriteNum, w, &hitPos, pSprite->picnum);
             }
         }
