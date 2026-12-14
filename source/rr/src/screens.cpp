@@ -1103,14 +1103,16 @@ void G_DisplayRest(int32_t smoothratio)
             // smoothratio = min(max(smoothratio,0),65536);
             smoothratio = calc_smoothratio(totalclock, ototalclock);
             G_DoInterpolations(smoothratio);
-            bool const snapshotView = rnet::client() || rnet::playback();
-            rnet::WorldInterpolation world(rnet::snapshotInterpolationFraction(), g_interpolationLock == 1 && snapshotView && rnet::inGame());
+            bool const packetPlayback = rnet::playback();
+            bool const snapshotView = rnet::client() || packetPlayback;
+            int const snapshotRatio = rnet::snapshotInterpolationFraction();
+            rnet::WorldInterpolation world(snapshotRatio, g_interpolationLock == 1 && snapshotView && rnet::inGame());
 
             if (ud.scrollmode == 0)
             {
                 if (pp->newowner == -1 && !ud.pause_on)
                 {
-                    if (screenpeek == myconnectindex && numplayers > 1)
+                    if (!packetPlayback && screenpeek == myconnectindex && numplayers > 1)
                     {
                         cposx = omypos.x + mulscale16(mypos.x-omypos.x, smoothratio);
                         cposy = omypos.y + mulscale16(mypos.y-omypos.y, smoothratio);
@@ -1118,9 +1120,10 @@ void G_DisplayRest(int32_t smoothratio)
                     }
                     else
                     {
-                        cposx = pp->opos.x + mulscale16(pp->pos.x-pp->opos.x, smoothratio);
-                        cposy = pp->opos.y + mulscale16(pp->pos.y-pp->opos.y, smoothratio);
-                        cang = fix16_to_int(pp->oq16ang) + mulscale16((fix16_to_int(pp->q16ang+F16(1024)-pp->oq16ang)&2047)-1024, smoothratio);
+                        int const followRatio = packetPlayback ? snapshotRatio : smoothratio;
+                        cposx = pp->opos.x + mulscale16(pp->pos.x-pp->opos.x, followRatio);
+                        cposy = pp->opos.y + mulscale16(pp->pos.y-pp->opos.y, followRatio);
+                        cang = fix16_to_int(pp->oq16ang) + mulscale16((fix16_to_int(pp->q16ang+F16(1024)-pp->oq16ang)&2047)-1024, followRatio);
                     }
                 }
                 else
