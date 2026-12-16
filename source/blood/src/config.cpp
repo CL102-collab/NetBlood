@@ -32,6 +32,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "function.h"
 #include "blood.h"
 #include "config.h"
+#include "config_script.h"
 #include "gamedefs.h"
 #include "globals.h"
 #include "network.h"
@@ -910,23 +911,10 @@ void CONFIG_SetScoreboardDefaultKey(void)
         }
 }
 
-void CONFIG_WriteSettings(void) // save binds and aliases to <cfgname>_settings.cfg
+void CONFIG_WriteSettings(void)
 {
-    char filename[BMAX_PATH];
-    auto const hasSetupFilename = strcmp(SetupFilename, SETUPFILENAME);
-
-    if (!hasSetupFilename)
-        Bsnprintf(filename, ARRAY_SIZE(filename), APPBASENAME "_cvars.cfg");
-    else
-    {
-        char const * const ext = strchr(SetupFilename, '.');
-        if (ext != nullptr)
-            Bsnprintf(filename, ARRAY_SIZE(filename), "%.*s_cvars.cfg", int(ext - SetupFilename), SetupFilename);
-        else
-            Bsnprintf(filename, ARRAY_SIZE(filename), "%s_cvars.cfg", SetupFilename);
-    }
-
-    BFILE *fp = Bfopen(filename, "wt");
+    std::string const filename = CONFIG_ScriptPath(SetupFilename, "_cvars.cfg");
+    BFILE *fp = Bfopen(filename.c_str(), "wt");
 
     if (fp)
     {
@@ -952,12 +940,12 @@ void CONFIG_WriteSettings(void) // save binds and aliases to <cfgname>_settings.
 
         Bfclose(fp);
 
-        OSD_Printf("Wrote %s\n", filename);
+        OSD_Printf("Wrote %s\n", filename.c_str());
 
         return;
     }
 
-    OSD_Printf("Error writing %s: %s\n", filename, strerror(errno));
+    OSD_Printf("Error writing %s: %s\n", filename.c_str(), strerror(errno));
 }
 
 void CONFIG_WriteSetup(uint32_t flags)

@@ -39,6 +39,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "blood.h"
 #include "choke.h"
 #include "config.h"
+#include "config_script.h"
 #include "controls.h"
 #include "credits.h"
 #include "demo.h"
@@ -2243,8 +2244,6 @@ int app_main(int argc, char const * const * argv)
     OSD_SetParameters(0, 0, 0, 12, 2, 12, OSD_ERROR, OSDTEXT_RED, OSDTEXT_DARKRED, gamefunctions[gamefunc_Show_Console][0] == '\0' ? OSD_PROTECTED : 0);
     registerosdcommands();
 
-    auto const hasSetupFilename = strcmp(SetupFilename, SETUPFILENAME);
-
     // Not neccessary ?
     // CONFIG_SetDefaultKeys(keydefaults, true);
 
@@ -2328,34 +2327,15 @@ int app_main(int argc, char const * const * argv)
     timerInit(CLOCKTICKSPERSECOND);
     enginecompatibilitymode = ENGINE_19960925;
 
-    if (!hasSetupFilename)
-        Bsnprintf(buffer, ARRAY_SIZE(buffer), APPBASENAME "_cvars.cfg");
-    else
+    auto const previousPathSearchMode = pathsearchmode;
+    pathsearchmode = 1;
+    if (!gDemoRunValidation && OSD_Exec(CONFIG_ScriptPath(SetupFilename, "_cvars.cfg").c_str()))
     {
-        char const * const ext = strchr(SetupFilename, '.');
-        if (ext != nullptr)
-            Bsnprintf(buffer, ARRAY_SIZE(buffer), "%.*s_cvars.cfg", int(ext - SetupFilename), SetupFilename);
-        else
-            Bsnprintf(buffer, ARRAY_SIZE(buffer), "%s_cvars.cfg", SetupFilename);
+        std::string const legacySettings = Bstrcmp(SetupFilename, SETUPFILENAME)
+            ? CONFIG_ScriptPath(SetupFilename, "_settings.cfg") : "settings.cfg";
+        OSD_Exec(legacySettings.c_str());
     }
-
-    if (!gDemoRunValidation && OSD_Exec(buffer))
-    {
-        // temporary fallback to unadorned "settings.cfg"
-
-        if (!hasSetupFilename)
-            Bsnprintf(buffer, ARRAY_SIZE(buffer), "settings.cfg");
-        else
-        {
-            char const * const ext = strchr(SetupFilename, '.');
-            if (ext != nullptr)
-                Bsnprintf(buffer, ARRAY_SIZE(buffer), "%.*s_settings.cfg", int(ext - SetupFilename), SetupFilename);
-            else
-                Bsnprintf(buffer, ARRAY_SIZE(buffer), "%s_settings.cfg", SetupFilename);
-        }
-
-        OSD_Exec(buffer);
-    }
+    pathsearchmode = previousPathSearchMode;
 
     // PORT-TODO: CD audio init
 

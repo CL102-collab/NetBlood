@@ -9011,17 +9011,10 @@ int app_main(int argc, char const * const * argv)
     g_clipMapFiles.clear();
 #endif
 
-    char *const setupFileName = Xstrdup(g_setupFileName);
-    char *const p             = strtok(setupFileName, ".");
-
-    if (!p || !Bstrcmp(g_setupFileName, SETUPFILENAME))
-        Bsprintf(tempbuf, "settings.cfg");
-    else
-        Bsprintf(tempbuf, "%s_settings.cfg", p);
-
-    Xfree(setupFileName);
-
-    bool const loadedSettings = OSD_Exec(tempbuf) == 0;
+    auto const previousPathSearchMode = pathsearchmode;
+    pathsearchmode = 1;
+    bool const loadedSettings = OSD_Exec(CONFIG_GetSettingsFilename().c_str()) == 0;
+    pathsearchmode = previousPathSearchMode;
     OSD_Exec("autoexec.cfg");
 
     // The restart's saved settings include the full set of bindings.

@@ -23,12 +23,15 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #ifndef config_public_h_
 #define config_public_h_
 
+#include <string>
+
 #include "function.h"
 
 #define SETUPNAMEPARM "SETUPFILE"
 
 int32_t CONFIG_ReadSetup( void );
 void CONFIG_GetSetupFilename( void );
+std::string CONFIG_GetSettingsFilename();
 void CONFIG_WriteSetup(uint32_t flags);
 void CONFIG_SetupMouse( void );
 void CONFIG_SetupJoystick( void );

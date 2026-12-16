@@ -21,6 +21,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 //-------------------------------------------------------------------------
 
 #include "duke3d.h"
+#include "config_script.h"
 #include "demo.h"
 #include "rnet_content.h"
 #include "scriplib.h"
@@ -940,18 +941,29 @@ int32_t CONFIG_ReadSetup(void)
 }
 
 
-void CONFIG_WriteSettings(void) // save binds and aliases to <cfgname>_settings.cfg
+std::string CONFIG_GetSettingsFilename()
+{
+    std::string const configPath = g_setupFileName;
+    if (configPath == SETUPFILENAME)
+        return "settings.cfg";
+
+    std::string settingsPath = CONFIG_ScriptPath(configPath, "_settings.cfg");
+    auto const basename = CONFIG_FilenameStart(configPath);
+    if (configPath.compare(basename, std::string::npos, SETUPFILENAME) == 0 && !buildvfs_exists(settingsPath.c_str()))
+    {
+        std::string defaultSettingsPath = configPath.substr(0, basename) + "settings.cfg";
+        if (buildvfs_exists(defaultSettingsPath.c_str()))
+            return defaultSettingsPath;
+    }
+
+    return settingsPath;
+}
+
+void CONFIG_WriteSettings(void)
 {
     int32_t i;
-    BFILE *fp;
-    char *ptr = Xstrdup(g_setupFileName);
-    char tempbuf[128];
-
-    if (!Bstrcmp(g_setupFileName, SETUPFILENAME))
-        Bsprintf(tempbuf, "settings.cfg");
-    else Bsprintf(tempbuf, "%s_settings.cfg", strtok(ptr, "."));
-
-    fp = Bfopen(tempbuf, "wt");
+    auto const settingsPath = CONFIG_GetSettingsFilename();
+    BFILE *fp = Bfopen(settingsPath.c_str(), "wt");
 
     if (fp)
     {
@@ -981,19 +993,11 @@ void CONFIG_WriteSettings(void) // save binds and aliases to <cfgname>_settings.
 
         Bfclose(fp);
 
-        if (!Bstrcmp(g_setupFileName, SETUPFILENAME))
-            OSD_Printf("Wrote settings.cfg\n");
-        else OSD_Printf("Wrote %s_settings.cfg\n",ptr);
-
-        Xfree(ptr);
+        OSD_Printf("Wrote %s\n", settingsPath.c_str());
         return;
     }
 
-    if (!Bstrcmp(g_setupFileName, SETUPFILENAME))
-        OSD_Printf("Error writing settings.cfg: %s\n", strerror(errno));
-    else OSD_Printf("Error writing %s_settings.cfg: %s\n",ptr,strerror(errno));
-
-    Xfree(ptr);
+    OSD_Printf("Error writing %s: %s\n", settingsPath.c_str(), strerror(errno));
 }
 
 void CONFIG_WriteSetup(uint32_t flags)
