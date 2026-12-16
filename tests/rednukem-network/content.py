@@ -14,6 +14,13 @@ from run import Game, Failure, build_driver, generate, inspect_demo, poll_status
 from fixtures import room_map
 
 
+KEY_K = 14  # SDL_SCANCODE_K
+LOCAL_BIND_MARKER = 'LOCAL_BIND_ACTIVE'
+LOCAL_STARTUP_MARKER = 'LOCAL_STARTUP_ACTIVE'
+ADDON_STARTUP_MARKER = 'ADDON_STARTUP_EXECUTED'
+ADDON_NESTED_MARKER = 'ADDON_NESTED_EXECUTED'
+
+
 class ContentGame(Game):
     def command_text(self, commands, timeout=10):
         if self.dedicated:
@@ -48,7 +55,9 @@ def main():
     generate(root/'fixture'); library=build_driver(root)
     addon_con=(root/'fixture'/'fixture.con').read_bytes().replace(b'NETWORK FIXTURE',b'DOWNLOADED NETWORK MOD').replace(b'NETWORK ROOM ONE',b'DOWNLOADED ROOM ONE')
     payload=bytes((i*13+i//17)&255 for i in range(300123))
-    files={'addon.con':addon_con,'payload.bin':payload}
+    files={'addon.con':addon_con,'payload.bin':payload,
+           'autoexec.cfg':f'echo {ADDON_STARTUP_MARKER}\n'.encode(),
+           'addonrun.cfg':f'echo {ADDON_NESTED_MARKER}\n'.encode()}
     addon=b'KenSilverman'+struct.pack('<I',len(files))
     addon+=b''.join(struct.pack('<12sI',name.encode(),len(data)) for name,data in files.items())
     addon+=b''.join(files.values())
@@ -65,10 +74,29 @@ def main():
         games.append(server)
         server.wait(lambda text:'NET server role=dedicated' in text,'server startup',args.timeout)
         client=ContentGame('client',args,root,library,port,use_duke3d_base=True,
-                           autoexec_extra='discord_enabled 0\ncl_autoaim 3\ndemo_autorecord off\n')
+                           launch_arguments=['-v1','-l1'],
+                           autoexec_extra='discord_enabled 0\ncl_autoaim 3\ndemo_autorecord off\nexec addonrun.cfg\n')
         games.append(client)
+        client.wait(lambda text:'E1L1: NETWORK ROOM ONE' in text,'offline fixture map',args.timeout)
+        poll_status(client,lambda row:row['role']=='offline','offline menu',args.timeout)
+        # Startup commands must preserve the server and accepted password in the restart handoff.
+        with (client.path/'autoexec.cfg').open('a') as script:
+            script.write(f'connect 127.0.0.1:0\npassword other-server-password\necho {LOCAL_STARTUP_MARKER}\n')
+        # Bind in the running client so a restarted client must load its saved settings.
+        binding=f'bind "K" norepeat "echo {LOCAL_BIND_MARKER}"'
+        client.command_text(f'{binding}\nconnect 127.0.0.1:{port}')
         client.wait(lambda text:'NET content ready ' in text,'download, restart, reconnect and level load',args.timeout)
         poll_status(client,lambda row:row['state']=='playing','authoritative play after restart',args.timeout)
+        binding_mentions=client.text().count(LOCAL_BIND_MARKER)
+        client.key(KEY_K,True)
+        try:
+            client.wait(lambda text:text.count(LOCAL_BIND_MARKER)>binding_mentions,'custom key after restart',5)
+        finally:
+            client.key(KEY_K,False)
+        client.input_barrier()
+        require(LOCAL_STARTUP_MARKER in client.text(),'addon restart skipped local autoexec')
+        require(ADDON_STARTUP_MARKER not in client.console(),'addon supplied the startup script')
+        require(ADDON_NESTED_MARKER not in client.console(),'local autoexec loaded a script from the addon')
         client.command_text('discord_status')
         require('DISCORD status=disabled' in client.text(),'addon restart lost the Discord opt-out')
         client.command_text('demo_autorecord')
@@ -106,6 +134,8 @@ def main():
         result['playback_snapshot']=playback
         client.stop();server.stop()
         for game in games:require(game.process.returncode==0 and not game.forced,f'{game.name}: unclean shutdown')
+        saved_binds=(client.path/'network_settings.cfg').read_text().splitlines()
+        require(binding in saved_binds,'addon restart discarded the custom binding at exit')
         result['passed']=True
     except (Failure,OSError,ValueError,IndexError) as error: result['failures'].append(str(error))
     finally:

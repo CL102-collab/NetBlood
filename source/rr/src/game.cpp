@@ -8650,6 +8650,8 @@ int app_main(int argc, char const * const * argv)
 {
     int networkExit = 0;
     if (rnet::earlyArguments(argc, argv, networkExit)) return networkExit;
+    bool const addonRestart = rnet::content::restartActive();
+    OSD_SetLocalScriptsOnly(addonRestart);
 #ifndef NETCODE_DISABLE
     if (enet_initialize() != 0)
         initprintf("An error occurred while initializing ENet.\n");
@@ -9019,12 +9021,12 @@ int app_main(int argc, char const * const * argv)
 
     Xfree(setupFileName);
 
-    if (!rnet::content::restartActive()) {
-        OSD_Exec(tempbuf);
-        OSD_Exec("autoexec.cfg");
-    }
+    bool const loadedSettings = OSD_Exec(tempbuf) == 0;
+    OSD_Exec("autoexec.cfg");
 
-    CONFIG_SetDefaultKeys(keydefaults, true);
+    // The restart's saved settings include the full set of bindings.
+    if (!addonRestart || !loadedSettings)
+        CONFIG_SetDefaultKeys(keydefaults, true);
 
     system_getcvars();
 

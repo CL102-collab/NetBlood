@@ -776,8 +776,14 @@ void reject(int p, const std::string& reason) {
 void cancelPasswordPrompt() { passwordRetryAddress.clear(); passwordPromptQueued = false; }
 bool passwordRetryPending() { return !passwordRetryAddress.empty(); }
 void retryPassword() { std::string target = passwordRetryAddress; cancelPasswordPrompt(); if (!target.empty()) connect(target); }
-void connect(const std::string& target) { cancelPasswordPrompt(); pendingConnect = target; }
+void connect(const std::string& target) {
+    // Keep the handoff's server and password while startup scripts run after an addon restart.
+    if (!initialized && content::restartActive()) return;
+    cancelPasswordPrompt();
+    pendingConnect = target;
+}
 void setPassword(const char* password) {
+    if (!initialized && content::restartActive()) return;
     char* const destination = server() ? serverPassword : g_netPassword;
     Bmemset(destination, 0, sizeof(g_netPassword));
     Bstrncpyz(destination, password, sizeof(g_netPassword));

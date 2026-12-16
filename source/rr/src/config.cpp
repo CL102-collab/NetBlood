@@ -920,7 +920,7 @@ int32_t CONFIG_ReadSetup(void)
     CONFIG_ReadMasterSetting("MasterGameName", configuredMasterRegistration.game);
     CONFIG_ReadMasterSetting("MasterGameCipher", configuredMasterRegistration.cipher);
 #endif
-    // An addon restart skips executable settings scripts.
+    // Keep the saved preference on addon restart if the local settings script is unavailable.
     if (rnet::content::restartActive())
     {
         SCRIPT_GetNumber(ud.config.scripthandle, "Network", "DemoAutorecord", &g_demoAutorecord);
