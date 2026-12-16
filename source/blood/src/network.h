@@ -85,6 +85,8 @@ void netParsePasswordOption(const char* value);
 void netApplyPasswordOption();
 bool netServerHasPassword();
 void netSetServerPassword(const char* value);
+const std::string& netGetServerName();
+bool netSetServerName(const std::string& value, std::string& error);
 bool netValidateStunSetting(const char* value, std::string& error);
 void netParseStunOption(const char* value);
 void netApplyStunOption();

@@ -96,6 +96,7 @@ public endpoint; it does not relay traffic or bypass restrictive NAT/CGNAT.
 | `-dedicated` | Start a headless server with up to 16 players by default. |
 | `-server [PLAYERS]` | Set a capacity of 1–16 alongside `-dedicated`. Used alone, starts a graphical host that occupies one slot. The default capacity is 16. |
 | `-port PORT` | UDP port 1–65535. Default `23513`. |
+| `-servername "NAME"` | Name a dedicated server in the browser. Use up to 20 printable ASCII characters. Quote names with spaces. Omit the option or pass `""` to list the server by address. |
 | `-password TEXT` | Require a join password of up to 128 bytes. Quote passwords containing spaces. Omit the option or pass `""` to allow open joins. |
 | `-stunserver VALUE` | Choose automatic STUN discovery, a custom server, or `off`. Uses the values and defaults of `net_stunserver` below. |
 | `-discord-server-address URI` | Override the public `rednukem://` join link for this server. See `discord_server_address` below. |
@@ -201,6 +202,9 @@ Use `server_rule autoaim unset` on a dedicated or graphical host to restore each
 player's saved Auto Aim preference and let them change it during play.
 Use `password TEXT` to change the password for future joins or `password ""`
 to open the server.
+Use `servername "NAME"` before starting a listen game or while hosting to set
+its public name for the current process. Use `servername` to show the current
+name and `servername ""` to list the server by address.
 `maplist` displays the rotation, `nextmap` advances it, and `restartmap`
 restarts the current map with starting equipment. `changelevel 1 2` selects
 episode 1, level 2; `map arena.map` loads a custom map.

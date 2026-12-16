@@ -4601,7 +4601,7 @@ static void Menu_UpdateServers()
         const auto& server = MenuServerEntries[i];
         auto& row = MenuServerRows[i];
         row.columns = {
-            Menu_ServerColumn(server.endpoint, 21),
+            Menu_ServerColumn(server.info.name.empty() ? server.endpoint : server.info.name, 21),
             server.ping < 0 ? "-" : std::to_string(server.ping),
             std::to_string(server.info.players) + "/" + std::to_string(server.info.maxPlayers),
             Menu_ServerColumn(server.info.mode, 10),
@@ -6561,7 +6561,7 @@ static void Menu_DrawServerBrowser(const vec2_t origin)
     const int clipTop = ydim_from_200_16(origin.y + top);
     const int clipBottom = ydim_from_200_16(origin.y + bottom);
     constexpr int columns[] = { 44, 142, 175, 211, 258, 297 };
-    const char* const headings[] = { "Address", "Ping", "Players", "Mode", "Map", "PW" };
+    const char* const headings[] = { "Server", "Ping", "Players", "Mode", "Map", "PW" };
     for (size_t i = 0; i < ARRAY_SIZE(columns); ++i)
         Menu_Text(origin.x + (columns[i]<<16), origin.y + (46<<16), &MF_Minifont, headings[i], 0, 0, ydim-1);
 
@@ -6596,8 +6596,9 @@ static void Menu_DrawServerBrowser(const vec2_t origin)
     else if (selected < MenuServerEntries.size())
     {
         const auto& server = MenuServerEntries[selected];
+        const auto address = server.info.name.empty() ? server.endpoint : server.info.name + "   " + server.endpoint;
         const auto map = Menu_ServerColumn(server.info.map, 52);
-        Menu_Text(origin.x + (24<<16), origin.y + (161<<16), &MF_Minifont, server.endpoint.c_str(), MT_Literal, 0, ydim-1);
+        Menu_Text(origin.x + (24<<16), origin.y + (161<<16), &MF_Minifont, address.c_str(), MT_Literal, 0, ydim-1);
         Menu_Text(origin.x + (24<<16), origin.y + (172<<16), &MF_Minifont, map.c_str(), MT_Literal, 0, ydim-1);
     }
     Menu_Text(origin.x + (24<<16), origin.y + (186<<16), &MF_Minifont, "Enter to join   R to refresh", 0, 0, ydim-1);

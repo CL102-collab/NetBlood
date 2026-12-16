@@ -146,6 +146,7 @@ std::string stunOption, clientPublicEndpoint, connectionError;
 bool hasStunOption = false, clientTransportConnected = false;
 std::string passwordOption, serverPassword, clientPasswordError;
 bool hasPasswordOption = false;
+std::string serverName;
 uint32_t clientConnectStarted = 0;
 
 bool stunEndpoint(const char* value, neturi::Endpoint& endpoint, std::string& error)
@@ -351,6 +352,7 @@ constexpr char PublicEndpointScheme[] = "netblood://";
 netmaster::ServerInfo masterServerInfo()
 {
     netmaster::ServerInfo info;
+    info.name = serverName;
     info.players = numplayers;
     info.maxPlayers = gInitialNetPlayers;
     info.passworded = netServerHasPassword();
@@ -3148,6 +3150,23 @@ void netSetServerPassword(const char* value)
 {
     serverPassword = value;
 }
+const std::string& netGetServerName()
+{
+    return serverName;
+}
+bool netSetServerName(const std::string& value, std::string& error)
+{
+    error = netmaster::serverNameError(value);
+    if (!error.empty()) return false;
+    if (serverName != value)
+    {
+        serverName = value;
+#ifndef NETCODE_DISABLE
+        masterServer.requestHeartbeat();
+#endif
+    }
+    return true;
+}
 bool netValidateStunSetting(const char* value, std::string& error)
 {
     if (!*value || !Bstrcasecmp(value, "auto") || !Bstrcasecmp(value, "off")) return true;
@@ -3548,7 +3567,7 @@ void netInitialize(bool bConsole)
     if (mode == NETWORK_SERVER)
     {
         const auto registration = netmaster::registrationWithDefaults(gNetMasterRegistration, netmaster::Game::NBlood);
-        const auto masterError = masterServer.start(host, registration, "NBlood", gNetMasterServers);
+        const auto masterError = masterServer.start(host, registration, gNetMasterServers);
         if (!masterError.empty()) LOG_F(WARNING, "NET master server: %s", masterError.c_str());
         enet_host_set_intercept(host, interceptServerDatagram);
     }

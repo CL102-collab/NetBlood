@@ -61,7 +61,7 @@ void gameTick() {}
 void draw() {}
 void registerCommands()
 {
-    for (const char* name : {"net_status","net_disconnect","net_record","net_stoprecord","net_playback"})
+    for (const char* name : {"net_status","net_disconnect","net_record","net_stoprecord","net_playback","servername"})
         OSD_RegisterFunction(name,"Multiplayer unavailable in a NETCODE=0 build",statusCommand);
 }
 bool earlyArguments(int&, const char* const*&, int&) { return false; }
@@ -70,7 +70,8 @@ bool argument(int, const char* const* argv, int& index)
     const char* arg = argv[index];
     if (!Bstrcasecmp(arg,"-dedicated") || !Bstrcasecmp(arg,"-server") ||
         !Bstrcasecmp(arg,"-client") || !Bstrcasecmp(arg,"-connect") ||
-        !Bstrcasecmp(arg,"-port") || !Bstrcasecmp(arg,"-password"))
+        !Bstrcasecmp(arg,"-port") || !Bstrcasecmp(arg,"-password") ||
+        !Bstrcasecmp(arg,"-servername") || !Bstrncasecmp(arg,"-servername=",sizeof("-servername=")-1))
     {
         initprintf("Multiplayer requires a build compiled with NETCODE=1.\n");
         G_GameExit("Multiplayer requires a build compiled with NETCODE=1.");
@@ -79,6 +80,7 @@ bool argument(int, const char* const* argv, int& index)
     }
     return false;
 }
+void validateArguments() {}
 bool record(const char*) { unavailable(); return false; }
 void stopRecord() {}
 bool play(const char*) { unavailable(); return false; }

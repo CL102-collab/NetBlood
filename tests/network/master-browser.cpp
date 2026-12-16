@@ -54,11 +54,20 @@ bool checkRegistrationDefaults(const netmaster::Registration& configured)
     }
     return true;
 }
+
+bool checkServerNames()
+{
+    using netmaster::serverNameError;
+    return serverNameError("").empty() && serverNameError("Copper Foundry Arena").empty() &&
+        !serverNameError("Copper Foundry Arena!").empty() && !serverNameError(" ").empty() &&
+        !serverNameError("line\nbreak").empty() && !serverNameError("\\hostname\\fake").empty() &&
+        !serverNameError("^1Colored").empty() && !serverNameError("\xc3\xa9").empty();
+}
 }
 
 int main(int argc, char** argv)
 {
-    if (argc != 5 || enet_initialize() != 0) return 1;
+    if (argc != 6 || enet_initialize() != 0) return 1;
 
     netmaster::Browser browser;
     const netmaster::Registration registration{argv[1], argv[2]};
@@ -78,10 +87,10 @@ int main(int argc, char** argv)
     }
 
     const auto entries = browser.entries();
-    const bool success = usesDefaults && rejectsName && rejectsCipher && !browser.pending() &&
+    const bool success = usesDefaults && checkServerNames() && rejectsName && rejectsCipher && !browser.pending() &&
         browser.error().empty() && populatedEarly &&
         entries.size() == 1 && entries[0].endpoint == argv[4] && entries[0].ping >= 0 &&
-        entries[0].country.empty() && entries[0].info.mode == "Co-op" &&
+        entries[0].country.empty() && entries[0].info.name == argv[5] && entries[0].info.mode == "Co-op" &&
         entries[0].info.map == "E1M1" && entries[0].info.players == 2 &&
         entries[0].info.maxPlayers == 16 && entries[0].info.passworded;
     if (!success)

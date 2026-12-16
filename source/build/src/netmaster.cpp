@@ -240,7 +240,6 @@ struct Server::State
 {
     ENetHost* host = nullptr;
     Registration registration;
-    std::string label;
     std::vector<detail::Master> masters;
     std::vector<ENetAddress> targets, refreshedTargets;
     std::shared_ptr<MasterLookup> lookup;
@@ -248,7 +247,7 @@ struct Server::State
     uint32_t lastHeartbeat = 0, lastLookup = 0, rateWindow = 0;
     unsigned replies = 0;
     std::array<unsigned, 64> replyBuckets{};
-    bool announcePort = false;
+    bool heartbeatRequested = false;
 
     uint16_t port() const { return publicPort ? publicPort : boundPort; }
 
@@ -292,7 +291,7 @@ struct Server::State
 Server::Server() = default;
 Server::~Server() = default;
 
-std::string Server::start(ENetHost* host, const Registration& registration, const char* label, const char* masters)
+std::string Server::start(ENetHost* host, const Registration& registration, const char* masters)
 {
     stop();
     if (!host) return {};
@@ -305,7 +304,6 @@ std::string Server::start(ENetHost* host, const Registration& registration, cons
     m_state.reset(new State);
     m_state->host = host;
     m_state->registration = registration;
-    m_state->label = label;
     m_state->masters = std::move(names);
     m_state->boundPort = local.port;
     m_state->lastHeartbeat = m_state->rateWindow = enet_time_get();
@@ -318,7 +316,12 @@ void Server::setPublicPort(uint16_t port)
     if (!m_state || m_state->publicPort == port) return;
     const uint16_t previous = m_state->port();
     m_state->publicPort = port;
-    m_state->announcePort |= previous != m_state->port();
+    m_state->heartbeatRequested |= previous != m_state->port();
+}
+
+void Server::requestHeartbeat()
+{
+    if (m_state) m_state->heartbeatRequested = true;
 }
 
 void Server::pump()
@@ -346,7 +349,7 @@ void Server::pump()
                 }))
             {
                 state.targets.push_back(destination);
-                if (!state.announcePort) state.beacon(destination);
+                if (!state.heartbeatRequested) state.beacon(destination);
             }
         }
         if (done)
@@ -357,11 +360,11 @@ void Server::pump()
         }
     }
 
-    if (state.announcePort || now - state.lastHeartbeat >= kHeartbeatInterval)
+    if (state.heartbeatRequested || now - state.lastHeartbeat >= kHeartbeatInterval)
     {
         for (const ENetAddress& destination : state.targets) state.beacon(destination);
         state.lastHeartbeat = now;
-        state.announcePort = false;
+        state.heartbeatRequested = false;
     }
     // Keep serving challenges while DNS refresh is in progress.
     const uint32_t lookupInterval = state.targets.empty() ? kDnsRetryInterval : kDnsRefreshInterval;
@@ -410,7 +413,8 @@ int Server::intercept(ENetHost* host, ServerInfo (*getInfo)())
 
     if (!state.allowReply(source)) return 1;
     const ServerInfo info = getInfo();
-    std::string response = "\\gamename\\" + state.registration.game + "\\location\\0\\hostname\\" + state.label +
+    const std::string hostname = serverNameError(info.name).empty() ? info.name : "";
+    std::string response = "\\gamename\\" + state.registration.game + "\\location\\0\\hostname\\" + hostname +
                            "\\hostport\\" + std::to_string(state.port()) + "\\gametype\\" + statusText(info.mode, 32) +
                            "\\mapname\\" + statusText(info.map, 64) + "\\numplayers\\" + std::to_string(info.players) +
                            "\\maxplayers\\" + std::to_string(info.maxPlayers) + "\\password\\" + (info.passworded ? "True" : "False");

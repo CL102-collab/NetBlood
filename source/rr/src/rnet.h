@@ -73,6 +73,7 @@ void draw();
 void registerCommands();
 bool earlyArguments(int& argc, const char* const*& argv, int& exitCode);
 bool argument(int argc, const char* const* argv, int& index);
+void validateArguments();
 bool record(const char* path);
 void stopRecord();
 bool play(const char* path);

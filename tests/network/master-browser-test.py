@@ -10,7 +10,7 @@ import sys
 import time
 
 
-def check_browser(binary, game_id, cipher, validation):
+def check_browser(binary, game_id, cipher, validation, hostname, expected_name):
     identity = b"\\gamename\\" + game_id.encode("ascii")
     with (
         socket.socket() as master,
@@ -66,17 +66,19 @@ def check_browser(binary, game_id, cipher, validation):
             game.sendto(prefix + b"WRONG-NONCE" + suffix + b"0" * 32 + end, address)
             game.sendto(b"\\gamename\\other_game\\gametype\\Co-op\\mapname\\WRONG-GAME" + suffix + nonce + end, address)
             time.sleep(0.03)
-            game.sendto(prefix + b"E1M1" + suffix + nonce + end, address)
+            game.sendto(prefix + b"E1M1" + hostname + suffix + nonce + end, address)
 
         with ThreadPoolExecutor(3) as executor:
             tasks = [executor.submit(action) for action in (list_master, silent_master, game_server)]
-            result = subprocess.run([binary, game_id, cipher, masters, endpoint], timeout=10)
+            result = subprocess.run([binary, game_id, cipher, masters, endpoint, expected_name], timeout=10)
             for task in tasks:
                 task.result()
             result.check_returncode()
-    print(f"Master browser loopback test passed for {game_id}")
+    print(f"Master browser loopback test passed for {game_id} with hostname field {hostname!r}")
 
 
 if __name__ == "__main__":
-    check_browser(sys.argv[1], "blood_stage", "K7Zq2w", b"PVMirzNn")
-    check_browser(sys.argv[1], "rnstage", "P7xQ2D", b"xOx3vtU2")
+    check_browser(sys.argv[1], "blood_stage", "K7Zq2w", b"PVMirzNn",
+                  b"\\hostname\\Copper Foundry Arena", "Copper Foundry Arena")
+    check_browser(sys.argv[1], "rnstage", "P7xQ2D", b"xOx3vtU2", b"", "")
+    check_browser(sys.argv[1], "rnstage", "P7xQ2D", b"xOx3vtU2", b"\\hostname\\^1Colored", "")

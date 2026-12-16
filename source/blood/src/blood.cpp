@@ -1399,6 +1399,7 @@ SWITCH switches[] = {
     { "password", 63, 1 },
     { "itemsstay", 64, 1 },
     { "monsters", 65, 1 },
+    { "servername", 66, 1 },
     { NULL, 0, 0 }
 };
 
@@ -1435,6 +1436,7 @@ void PrintHelp(void)
         "-s\t\tStart game on difficulty level; Range:0..4; Default:2;\n\n"
         "-server [players]\tStart a multiplayer server with 1 to 16 player slots (implies -quick and -nodemo)\n"
         "-dedicated\tRun a server without a window or audio device\n"
+        "-servername [name]\tDedicated server browser name, up to 20 characters (default: IP address and port)\n"
         "-gametype [type]\tServer mode: coop (default), bloodbath, or teams\n"
         "-port [port]\tUDP listen/connect port; Range:1..65535; Default:23513\n"
         "-password [text]\tServer password when hosting or client join password; default empty, max 128 bytes\n"
@@ -1819,6 +1821,14 @@ void ParseOptions(void)
             const char* name = names[option - 64];
             if (OptArgc < 1) ThrowError("Missing argument for -%s", name);
             netServerParseOption(name, OptArgv[0]);
+            break;
+        }
+        case 66:
+        {
+            if (!gDedicated) ThrowError("-servername requires -dedicated");
+            if (OptArgc < 1) ThrowError("Missing argument for -servername");
+            std::string error;
+            if (!netSetServerName(OptArgv[0], error)) ThrowError("-servername: %s", error.c_str());
             break;
         }
         }

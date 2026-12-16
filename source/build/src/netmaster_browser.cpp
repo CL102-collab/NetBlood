@@ -397,7 +397,7 @@ bool parseStatus(const std::string& data, const std::string& game, const std::st
     if (data.empty() || data[0] != '\\') return false;
     bool final = false, identity = false, echo = false;
     int players = -1, maxPlayers = -1, password = -1;
-    std::string map, mode;
+    std::string map, mode, name;
     std::size_t start = 1;
     while (start < data.size())
     {
@@ -412,6 +412,7 @@ bool parseStatus(const std::string& data, const std::string& game, const std::st
         else if (key == "final") final = value.empty();
         else if (key == "mapname") map = displayField(value);
         else if (key == "gametype") mode = displayField(value);
+        else if (key == "hostname" && serverNameError(value).empty()) name = value;
         else if (key == "numplayers" && readNumber(value, 0, value.size(), 255, count)) players = int(count);
         else if (key == "maxplayers" && readNumber(value, 0, value.size(), 255, count)) maxPlayers = int(count);
         else if (key == "password")
@@ -423,7 +424,7 @@ bool parseStatus(const std::string& data, const std::string& game, const std::st
     }
     if (!final || !identity || !echo || players < 0 || maxPlayers < 1 || players > maxPlayers || password < 0)
         return false;
-    output = {std::move(mode), std::move(map), players, maxPlayers, password != 0};
+    output = {std::move(mode), std::move(map), std::move(name), players, maxPlayers, password != 0};
     return true;
 }
 

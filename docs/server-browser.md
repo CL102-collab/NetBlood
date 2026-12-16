@@ -1,14 +1,27 @@
 # Server browser and public listings
 
 Open **Multiplayer → Server Browser** in NBlood or Rednukem to look for internet
-games. The browser lists the server address, country flag when available, ping,
+games. The browser lists the server name, country flag when available, ping,
 player count and capacity, game mode, map, and whether a password is required.
-Select a server to join it.
+The name defaults to the server's IP address and port. Select a server to see
+its address and port below the list or to join it.
 
 Listen hosts and dedicated servers send GameSpy v0 heartbeats to the configured
 master servers over IPv4. The game and status queries use the same UDP port
 (23513 by default). If you host behind a router, forward that port so the master
 server and prospective players can reach the game.
+
+## Set a server name
+
+Start a dedicated server with `-servername "My Server"`. On a graphical host,
+run `servername "My Server"` in the console before or during hosting. Run
+`servername` to show the current setting or `servername ""` to reset it to the
+IP address and port.
+
+Names can contain up to 20 printable ASCII characters, including spaces. Use
+quotes around names with spaces. Backslashes and carets are reserved, and a
+custom name needs at least one non-space character. The custom name is sent
+in the GameSpy `hostname` field.
 
 ## Configure master servers
 

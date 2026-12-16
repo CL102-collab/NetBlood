@@ -27,6 +27,7 @@
 #include <array>
 #include <cinttypes>
 #include <cmath>
+#include <cstdio>
 #include <deque>
 #include <cstdlib>
 #include <cstring>
@@ -73,6 +74,8 @@ uint32_t presentationTick = 0;
 double presentationTime = 0, presentationInterval = 0;
 std::string remote, pendingConnect, currentMap, pendingMap, lastError, pendingError, loadedMapPath;
 std::string playbackFirstMap;
+std::string serverName;
+bool serverNameSpecified = false;
 char serverPassword[sizeof(g_netPassword)] = {};
 std::string passwordRetryAddress;
 bool passwordPromptQueued = false, passwordWasIncorrect = false;
@@ -591,6 +594,7 @@ void remove(int p) {
 netmaster::ServerInfo masterServerInfo()
 {
     netmaster::ServerInfo info;
+    info.name = serverName;
     info.mode = rules::coop() ? "Co-op" : rules::teams() ? "Teams" : "Deathmatch";
     const size_t slash = currentMap.find_last_of("/\\");
     info.map = slash == std::string::npos ? currentMap : currentMap.substr(slash + 1);
@@ -629,7 +633,7 @@ bool enterServerMap(const std::string& map) {
     }
     queueMap(map, true);
     if (!changeMap() || !server()) return false;
-    std::string const masterError = masterReporter.start(g_netServer, CONFIG_MasterRegistration(), "Rednukem", CONFIG_MasterServers());
+    std::string const masterError = masterReporter.start(g_netServer, CONFIG_MasterRegistration(), CONFIG_MasterServers());
     if (!masterError.empty())
         OSD_Printf("NET master registration disabled (%s)\n", masterError.c_str());
     OSD_Printf("NET server role=%s port=%u capacity=%d protocol=%u\n", dedicated() ? "dedicated" : "listen", g_netServer->address.port, capacity, Protocol);
@@ -704,6 +708,35 @@ int command(osdcmdptr_t p) {
     else if (!Bstrcasecmp(name, "net_record") && p->numparms == 1) record(p->parms[0]);
     else if (!Bstrcasecmp(name, "net_playback") && p->numparms == 1) play(p->parms[0]);
     else return OSDCMD_SHOWHELP;
+    return OSDCMD_OK;
+}
+
+int serverNameCommand(osdcmdptr_t p)
+{
+    if (p->numparms > 1)
+        return OSDCMD_SHOWHELP;
+    if (dedicated() || (active() && !server()))
+    {
+        OSD_Printf("servername is available to listen hosts.\n");
+        return OSDCMD_OK;
+    }
+    if (p->numparms == 1)
+    {
+        std::string const name = p->parms[0];
+        auto const error = netmaster::serverNameError(name);
+        if (!error.empty())
+        {
+            OSD_Printf("servername: %s\n", error.c_str());
+            return OSDCMD_OK;
+        }
+        if (serverName != name)
+        {
+            serverName = name;
+            if (server()) masterReporter.requestHeartbeat();
+        }
+    }
+    if (serverName.empty()) OSD_Printf("Server name defaults to the IP address and port.\n");
+    else OSD_Printf("Server name: %s\n", serverName.c_str());
     return OSDCMD_OK;
 }
 }
@@ -1288,6 +1321,7 @@ void registerCommands() {
     for (const char* name : {"net_status", "net_disconnect", "net_stoprecord", "net_playback"})
         OSD_RegisterFunction(name, name, command);
     OSD_RegisterFunction("net_record", "net_record <path>: record a multiplayer demo (adds .rnpd if needed)", command);
+    OSD_RegisterFunction("servername", "servername [\"name\"]: show or set the listen server name (up to 20 characters, \"\" resets)", serverNameCommand);
     static osdcvardata_t vars[] = {
         {"net_packetcopies", "Total UDP datagrams per send (1-8, default 1)", (void*)&packetCopies, CVAR_INT, 1, 8},
         {"net_snapshotrate", "Server snapshots per second", (void*)&snapshotRate, CVAR_INT, 1, 30},
@@ -1331,7 +1365,39 @@ bool argument(int argc, const char* const* argv, int& i) {
         if (++i >= argc || std::strlen(argv[i]) >= sizeof(g_netPassword)) G_GameExit("Missing or overly long server password");
         Bstrncpyz(g_netPassword, argv[i++], sizeof(g_netPassword)); return true;
     }
+    constexpr char serverNameOption[] = "-servername";
+    constexpr size_t optionLength = sizeof(serverNameOption) - 1;
+    if (!Bstrncasecmp(arg, serverNameOption, optionLength) && (arg[optionLength] == '\0' || arg[optionLength] == '='))
+    {
+        const char* value = arg[optionLength] == '=' ? arg + optionLength + 1 : nullptr;
+        ++i;
+        if (!value && i < argc && argv[i][0] != '-') value = argv[i++];
+        if (!value)
+        {
+            std::fprintf(stderr, "Missing argument for -servername.\n");
+            Bexit(EXIT_FAILURE);
+        }
+        std::string const name = value;
+        auto const error = netmaster::serverNameError(name);
+        if (!error.empty())
+        {
+            std::fprintf(stderr, "-servername: %s\n", error.c_str());
+            Bexit(EXIT_FAILURE);
+        }
+        serverName = name;
+        serverNameSpecified = true;
+        return true;
+    }
     return false;
+}
+
+void validateArguments()
+{
+    if (serverNameSpecified && (!dedicated() || !pendingConnect.empty()))
+    {
+        std::fprintf(stderr, "-servername requires -dedicated. Use the servername console command for a listen host.\n");
+        Bexit(EXIT_FAILURE);
+    }
 }
 } // namespace rnet
 

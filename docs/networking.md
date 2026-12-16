@@ -395,6 +395,7 @@ integers for numeric server rules. A repeated rule takes its last value.
 | `-dedicated` | Starts a headless server. The match-rule flags below require it except for `-autoaim`, which also works with `-server`. |
 | `-maxplayers N`, `-server N` | Player capacity 1–16, default 8 in dedicated mode. Supply the same capacity if using both forms. `-server N` by itself starts a graphical host. |
 | `-port PORT` | UDP listen port 1–65535, default 23513. The server listens on all interfaces. |
+| `-servername NAME` | Dedicated server name in the [server browser](server-browser.md#set-a-server-name), up to 20 characters. The default is the IP address and port. |
 | `-password TEXT` | Case-sensitive, up to 128 bytes, with spaces allowed and control characters excluded. Omit it or use `-password ""` for an open server. Use this flag to set a dedicated server's password. |
 | `-stunserver VALUE` | `auto` (default, Google), `off`, an empty value, or a hostname/IP with an optional port. Custom endpoints default to port 3478. Use brackets around IPv6 addresses. A `netblood://` prefix is accepted for an endpoint. See [STUN configuration](stun.md#configuration). |
 

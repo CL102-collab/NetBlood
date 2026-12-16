@@ -1072,12 +1072,12 @@ public:
             waiting = false;
         }
 
-        column("ADDRESS", 28, 44, 99, 0);
-        column("PING MS", 128, 44, 35, 0);
-        column("PLAYERS", 164, 44, 38, 0);
-        column("MODE", 204, 44, 43, 0);
-        column("MAP", 249, 44, 42, 0);
-        column("PASS", 292, 44, 24, 0);
+        column("SERVER NAME", 28, 44, 110, 0);
+        column("PING", 140, 44, 25, 0);
+        column("PLAYERS", 169, 44, 38, 0);
+        column("MODE", 209, 44, 45, 0);
+        column("MAP", 256, 44, 35, 0);
+        column("PASS", 293, 44, 25, 0);
 
         const char *countries[pageRows];
         int const count = std::min(int(rows.size()) - first, pageRows);
@@ -1109,19 +1109,21 @@ public:
             bool const focus = selected == index && pMenu->IsFocusItem(this);
             int const shade = focus ? -12 : 20;
             if (focus) column(">", 4, y, 7, shade);
-            column(row.endpoint, 28, y, 98, shade);
-            column(row.ping < 0 ? "-" : std::to_string(row.ping), 128, y, 35, shade);
-            column(std::to_string(row.info.players) + "/" + std::to_string(row.info.maxPlayers), 164, y, 38, shade);
-            column(row.info.mode, 204, y, 44, shade);
-            column(row.info.map, 249, y, 42, shade);
-            column(row.info.passworded ? "Yes" : "No", 292, y, 24, shade);
+            column(row.info.name.empty() ? row.endpoint : row.info.name, 28, y, 110, shade);
+            column(row.ping < 0 ? "-" : std::to_string(row.ping), 140, y, 25, shade);
+            column(std::to_string(row.info.players) + "/" + std::to_string(row.info.maxPlayers), 169, y, 38, shade);
+            column(row.info.mode, 209, y, 45, shade);
+            column(row.info.map, 256, y, 35, shade);
+            column(row.info.passworded ? "Yes" : "No", 293, y, 25, shade);
             countries[i] = row.country.c_str();
         }
         if (count)
         {
             viewDrawMenuFlags(countries, count, 13, firstRowY + 1, rowHeight);
             auto const &row = rows[selected];
-            column(row.endpoint + "   " + row.info.map, 12, 160, 296, 0);
+            auto detail = row.endpoint;
+            if (!row.info.name.empty()) detail += "   " + row.info.name;
+            column(detail + "   " + row.info.map, 12, 160, 296, 0);
             viewDrawText(3, "ENTER TO JOIN", 308, 176, 0, 0, 2, true);
         }
         if (!status.empty()) column(status, 12, rows.empty() ? 68 : 185, 296, 0);

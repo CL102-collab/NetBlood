@@ -69,6 +69,26 @@ static int osdcmd_net_status(osdcmdptr_t parm)
     return OSDCMD_OK;
 }
 
+static int osdcmd_servername(osdcmdptr_t parm)
+{
+    if (parm->numparms > 1) return OSDCMD_SHOWHELP;
+    if (gDedicated || netIsClient())
+    {
+        OSD_Printf("servername is available to listen hosts.\n");
+        return OSDCMD_OK;
+    }
+    std::string error;
+    if (parm->numparms && !netSetServerName(parm->parms[0], error))
+    {
+        OSD_Printf("servername: %s\n", error.c_str());
+        return OSDCMD_OK;
+    }
+    const auto& name = netGetServerName();
+    if (name.empty()) OSD_Printf("Server name defaults to the IP address and port.\n");
+    else OSD_Printf("Server name: %s\n", name.c_str());
+    return OSDCMD_OK;
+}
+
 static int osdcmd_discord_status(osdcmdptr_t parm)
 {
     if (parm->numparms) return OSDCMD_SHOWHELP;
@@ -1411,6 +1431,7 @@ int32_t registerosdcommands(void)
     OSD_RegisterNetEmulationCommands();
 #endif
     OSD_RegisterFunction("net_status", "net_status: show session and prediction statistics", osdcmd_net_status);
+    OSD_RegisterFunction("servername", "servername [\"name\"]: show or set the listen server name (up to 20 characters, \"\" resets)", osdcmd_servername);
     OSD_RegisterFunction("net_stun_status", "net_stun_status: show public UDP endpoint discovery; STUN does not prove incoming reachability", osdcmd_net_stun_status);
     OSD_RegisterFunction("discord_status", "discord_status: show Discord connection and configuration status", osdcmd_discord_status);
     OSD_RegisterFunction("discord_register", "discord_register: register this executable for Discord invitations", osdcmd_discord_register);
