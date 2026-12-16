@@ -1633,12 +1633,22 @@ void removePlayer(int p)
         actPostSprite(gPlayer[p].nSprite, kStatFree);
     }
     uint32_t generation = slots[p].generation;
+    bool const admitted = slots[p].admitted;
     // Clear acknowledgement ownership before this slot can be reused.
     cinematicBarrier.updateParticipants(cinematicBarrier.participants() & ~(1u << p));
     slots[p]            = ClientSlot();
     slots[p].generation = generation;
     scoreboardDirty = true;
     rebuildRoster();
+    if (admitted)
+    {
+        std::string message = gProfile[p].name;
+        for (char& ch : message)
+            if (static_cast<unsigned char>(ch) < 32 || ch == 127) ch = ' ';
+        message += " left the server.";
+        viewSetMessage(message.c_str(), 10);
+        netMessageBroadcast(message.c_str(), 10);
+    }
     LOG_F(INFO, "NET disconnected slot=%d players=%d server_tick=%u", p, numplayers, serverTick);
 }
 #ifndef NETCODE_DISABLE
@@ -3762,7 +3772,7 @@ void netUpdate(void)
             }
             enet_packet_destroy(event.packet);
         }
-        else if (event.type == ENET_EVENT_TYPE_DISCONNECT)
+        else if (event.type == ENET_EVENT_TYPE_DISCONNECT || event.type == ENET_EVENT_TYPE_DISCONNECT_TIMEOUT)
         {
             if (netIsServer())
             {

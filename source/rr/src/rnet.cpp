@@ -996,7 +996,7 @@ void pump() {
                 int p = server() ? int(intptr_t(event.peer->data)) - 1 : -1;
                 process(p, event.packet->data, event.packet->dataLength, event.peer);
                 enet_packet_destroy(event.packet);
-            } else if (event.type == ENET_EVENT_TYPE_DISCONNECT) {
+            } else if (event.type == ENET_EVENT_TYPE_DISCONNECT || event.type == ENET_EVENT_TYPE_DISCONNECT_TIMEOUT) {
                 if (server()) remove(int(intptr_t(event.peer->data)) - 1);
                 else if (pendingError.empty()) fail(lastError.empty() ? "Server disconnected" : lastError);
             }

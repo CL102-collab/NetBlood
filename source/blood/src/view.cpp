@@ -4160,7 +4160,8 @@ void viewSetSystemMessage(const char* pMessage, ...) {
 
 void viewSetMessage(const char *pMessage, const int pal, const MESSAGE_PRIORITY priority)
 {
-    netMessageBroadcast(pMessage, pal, int(priority));
+    if (netInServerTick())
+        netMessageBroadcast(pMessage, pal, int(priority));
     OSD_Printf("%s\n", pMessage);
     gGameMessageMgr.Add(pMessage, 15, pal, priority);
 }

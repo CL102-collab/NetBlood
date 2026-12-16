@@ -130,7 +130,7 @@ std::vector<uint8_t> Encode(const SoundEvent &e)
 
 void Send(const SoundEvent &e)
 {
-    if (gApplyingEvent || !netInServerTick() || !Valid(e)) return;
+    if (gApplyingEvent || !Valid(e)) return;
     Remember(e);
     auto const bytes = Encode(e);
     bool const killMessage = e.kind == NetSoundKind::Message && e.flags != 0;
@@ -193,6 +193,7 @@ void netSoundSample(NetSoundKind kind, int sound, const char *name, int volume, 
 
 void netSoundStopAll(bool spatial)
 {
+    if (!netInServerTick()) return;
     SoundEvent e;
     e.kind = spatial ? NetSoundKind::KillAll3D : NetSoundKind::KillAll2D;
     Send(e);
@@ -216,7 +217,7 @@ void netSoundForPlayer(int player, int sound, int volume, int channel, bool loop
 
 void netMessageBroadcast(const char *text, int palette, int priority)
 {
-    if (!text || !netInServerTick() || gApplyingEvent) return;
+    if (!text) return;
     SoundEvent e;
     e.kind = NetSoundKind::Message; e.pitch = palette; e.volume = priority; e.name.assign(text, std::min<size_t>(240, std::strlen(text)));
     Send(e);

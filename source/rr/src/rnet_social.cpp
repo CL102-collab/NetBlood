@@ -580,6 +580,7 @@ void leave(int player)
 {
     if (!server() || !playerSlot(player)) return;
     generations[player] = 0; rows[player].present = false;
+    announce(std::string(g_player[player].user_name) + " left the server.");
     balance(player); sendRows();
     if (vote.active()) sendVote();
 }

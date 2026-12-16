@@ -55,7 +55,8 @@ void sndStartWavID(unsigned, int, int) { ++samples; }
 void sndKillAllSounds() { ++kills; }
 void viewSetMessage(const char *text, int palette, MESSAGE_PRIORITY priority)
 {
-    netMessageBroadcast(text, palette, int(priority));
+    if (netInServerTick())
+        netMessageBroadcast(text, palette, int(priority));
     ++texts; lastText = text;
 }
 void viewSetKillMessage(KillMessageKind kind, const char *text)
@@ -169,6 +170,19 @@ int main()
     check(!play(invalidPalette) && !play(invalidPriority), "HUD palette and priority bounded before drawing");
     serverTick = true; viewSetMessage("Blue captured the flag", 0, MESSAGE_PRIORITY_NORMAL);
     check(sent.size() == 2, "global server HUD event is broadcast once");
+
+    reset();
+    const char* departureText = "Caleb left the server.";
+    viewSetMessage(departureText, 10, MESSAGE_PRIORITY_NORMAL);
+    check(texts == 1 && sent.empty(), "a message displayed between ticks stays local by default");
+    netMessageBroadcast(departureText, 10);
+    check(texts == 1 && recipients == std::vector<int>{-1}, "a departure announcement broadcasts between ticks");
+    auto departure = sent.back();
+    myconnectindex = 1;
+    check(play(departure) && texts == 2 && lastText == departureText, "first remaining client displays the announcement");
+    myconnectindex = 2;
+    check(play(departure) && texts == 3 && lastText == departureText && sent.size() == 1,
+          "second remaining client displays the announcement without echo");
 
     reset(); serverTick = true;
     netKillMessageForPlayer(1, KillMessageKind::Kill, "You killed Caleb");

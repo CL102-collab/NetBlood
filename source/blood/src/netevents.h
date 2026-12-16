@@ -21,8 +21,7 @@ void netSoundSample(NetSoundKind kind, int sound, const char *name,
                     int volume, int channel, bool loop = false);
 void netSoundStopAll(bool spatial);
 void netSoundForPlayer(int player, int sound, int volume, int channel, bool loop = false);
-// Broadcast is a viewSetMessage hook: it emits only during a server tick and
-// does not draw locally. The targeted wrapper handles local drawing itself.
+// Broadcast sends a reliable message to remote players without drawing locally.
 void netMessageBroadcast(const char *text, int palette = 0, int priority = 0);
 void netMessageForPlayer(int player, const char *text, int palette = 0, int priority = 0);
 void netKillMessageForPlayer(int player, KillMessageKind kind, const char* text);
