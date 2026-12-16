@@ -49,7 +49,7 @@ struct Command { uint32_t sequence = 0; input_t input{}; };
 struct Slot {
     ENetPeer* peer = nullptr;
     uint16_t validationRevision = 0;
-    bool authenticated = false, ready = false, contentPrepared = false;
+    bool authenticated = false, ready = false, contentPrepared = false, hasJoined = false;
     uint32_t joined = 0, lastInput = 0, applied = 0, acknowledged = 0, rateAt = 0;
     unsigned rateCount = 0;
     std::deque<Command> commands;
@@ -438,9 +438,11 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
         if (type == Ready) {
             if (!in.end() || !loaded || !slot.contentPrepared) return;
             if (!slot.ready) {
+                bool const firstJoin = !slot.hasJoined;
+                slot.hasJoined = true;
                 slot.ready = true; spawn(sender); roster();
                 OSD_Printf("NET joined slot=%d name=%s\n", sender, g_player[sender].user_name);
-                social::ready(sender); rules::playerJoined(sender); audio::ready(sender);
+                social::ready(sender, firstJoin); rules::playerJoined(sender); audio::ready(sender);
                 nextSnapshot = 0;
             }
             return;

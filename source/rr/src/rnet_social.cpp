@@ -585,11 +585,12 @@ void leave(int player)
     if (vote.active()) sendVote();
 }
 
-void ready(int player)
+void ready(int player, bool firstJoin)
 {
     if (!server() || !member(player)) return;
     sendRows(player);
     if (vote.active()) sendVote(player);
+    if (firstJoin) announce(std::string(g_player[player].user_name) + " joined the server.");
 }
 
 void shuffle()

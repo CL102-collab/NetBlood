@@ -190,6 +190,7 @@ struct ClientSlot
     uint8_t               differentArtGroups = 0;
     std::shared_ptr<MapWindow> mapWindow;
     bool                  admitted = false, active = false, ready = false, pendingReady = false, pendingDrop = false, pendingLoops = false;
+    bool                  pendingJoinNotice = false;
     uint8_t               autoAimPreference = 1;
     netwire::CommandQueue commands;
     GINPUT                lastInput     = {};
@@ -1623,6 +1624,15 @@ void rememberCoopLives(int p)
     if (coopReconnects.size() >= 128) coopReconnects.pop_front();
     coopReconnects.push_back({client.voteIdentity, client.coopLives, client.coopDowned});
 }
+void announcePlayerConnection(int p, const char* suffix)
+{
+    std::string message = gProfile[p].name;
+    for (char& ch : message)
+        if (static_cast<unsigned char>(ch) < 32 || ch == 127) ch = ' ';
+    message += suffix;
+    viewSetMessage(message.c_str(), 10);
+    netMessageBroadcast(message.c_str(), 10);
+}
 void removePlayer(int p)
 {
     if (p < 0 || p >= kMaxPlayers)
@@ -1643,14 +1653,7 @@ void removePlayer(int p)
     scoreboardDirty = true;
     rebuildRoster();
     if (admitted)
-    {
-        std::string message = gProfile[p].name;
-        for (char& ch : message)
-            if (static_cast<unsigned char>(ch) < 32 || ch == 127) ch = ' ';
-        message += " left the server.";
-        viewSetMessage(message.c_str(), 10);
-        netMessageBroadcast(message.c_str(), 10);
-    }
+        announcePlayerConnection(p, " left the server.");
     LOG_F(INFO, "NET disconnected slot=%d players=%d server_tick=%u", p, numplayers, serverTick);
 }
 #ifndef NETCODE_DISABLE
@@ -4367,6 +4370,7 @@ bool netServerBeginTick()
                 playerInit(p, 0, false);
                 netOnPlayerStarting(p);
                 playerStart(p, 1);
+                c.pendingJoinNotice = true;
             }
             c.ready         = true;
             c.lastInput     = {};
@@ -4477,34 +4481,41 @@ void netServerEndTick()
     uint32_t id = ++snapshotId;
     if (!id)
         id = ++snapshotId;
+    int joinedPlayers[kMaxPlayers];
+    int joinedCount = 0;
 #ifndef NETCODE_DISABLE
-    for (auto &c : slots)
-        if (c.peer && c.ready)
+    for (int p = 0; p < kMaxPlayers; ++p)
+    {
+        auto &c = slots[p];
+        if (!c.peer || !c.ready) continue;
+        const Bytes *base = c.snapshotAck ? findSnapshot(c.snapshotAck) : nullptr;
+        if (!base && c.fullSnapshotTime && timerGetTicks() - c.fullSnapshotTime < 1000)
+            continue;
+        if (!base)
+            c.fullSnapshotTime = timerGetTicks();
+        Bytes body = serverSnapshotBody(state, id, c.snapshotAck, base);
+        if (!body.empty())
         {
-            const Bytes *base = c.snapshotAck ? findSnapshot(c.snapshotAck) : nullptr;
-            if (!base && c.fullSnapshotTime && timerGetTicks() - c.fullSnapshotTime < 1000)
-                continue;
-            if (!base)
-                c.fullSnapshotTime = timerGetTicks();
-            Bytes body = serverSnapshotBody(state, id, c.snapshotAck, base);
-            if (!body.empty())
+            if (sendTo(c.peer, netwire::Snapshot, body, !base) && c.pendingJoinNotice)
             {
-                sendTo(c.peer, netwire::Snapshot, body, !base);
-                if (c.pendingLoops)
+                c.pendingJoinNotice = false;
+                joinedPlayers[joinedCount++] = p;
+            }
+            if (c.pendingLoops)
+            {
+                std::vector<Bytes> events;
+                netEventsBaseline(events);
+                for (auto &event : events)
                 {
-                    std::vector<Bytes> events;
-                    netEventsBaseline(events);
-                    for (auto &event : events)
-                    {
-                        netwire::Writer w;
-                        w.u32(serverTick);
-                        w.bytes(event.data(), event.size());
-                        sendTo(c.peer, netwire::Event, w.data);
-                    }
-                    c.pendingLoops = false;
+                    netwire::Writer w;
+                    w.u32(serverTick);
+                    w.bytes(event.data(), event.size());
+                    sendTo(c.peer, netwire::Event, w.data);
                 }
+                c.pendingLoops = false;
             }
         }
+    }
 #endif
     if (id == 1 || id % 30 == 0)
         VLOG_F(LOG_DEBUG, "NET server snapshot=%u tick=%u hash=%08x bytes=%u", id, serverTick, netSnapshotHash(state), unsigned(state.size()));
@@ -4516,6 +4527,10 @@ void netServerEndTick()
     }
     else if (ready2send && mapGeneration)
         maybeStartAutoPacketRecording(playerMask());
+    // The full snapshot sets a joining client's HUD clock. Send the notice
+    // after that snapshot so it stays visible even on a long-running map.
+    for (int i = 0; i < joinedCount; ++i)
+        announcePlayerConnection(joinedPlayers[i], " joined the server.");
     netUpdate();
 }
 void netGetInput(void)
