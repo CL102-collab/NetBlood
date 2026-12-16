@@ -83,6 +83,7 @@ bool mapQueued = false, freshMap = false, haveWelcome = false, transportConnecte
 bool recordWelcomePending = false, recordWelcomeRebase = false, playbackFinished = false;
 bool recordMapPending = false;
 bool autoRecordAttempted = false, automaticRecording = false;
+bool serverDemoEnabled = false, serverDemoAttempted = false;
 bool contentLoadPending = false;
 struct PlaybackControl
 {
@@ -90,6 +91,7 @@ struct PlaybackControl
     std::string path;
     double position = 0, lastClock = 0;
     uint64_t seekTarget = 0;
+    int view = -1;
     bool restart = false, checkpointWelcome = false, userSeek = false;
     bool loadedFirstMap = false;
 };
@@ -100,6 +102,12 @@ std::deque<Command> localCommands;
 uint32_t received = 0, sent = 0;
 
 bool validSlot(int p) { return p >= 0 && p < MAXPLAYERS; }
+void selectDemoView(int player)
+{
+    screenpeek = player;
+    P_UpdateScreenPal(g_player[screenpeek].ps);
+    g_restorePalette = -1;
+}
 bool supportedGame() { return !REALITY && !DEER && !NAM && !WW2GI; }
 bool demoToolMenu() { return g_currentMenu == MENU_DEMOPLAYER || g_currentMenu == MENU_PLAYDEMO; }
 bool beginPlayback(const char* path, std::string& error, uint64_t* duration, NetDemoInfo& info)
@@ -337,8 +345,10 @@ bool changeMap() {
         else { slots[p].ready = true; spawn(p); }
     }
     roster(); social::tick(); presence::mapChanged();
-    recordMapPending = false;
-    if (netDemoIsRecording() && validSlot(recordView)) {
+    // Wait until there is a recordable player on the new map before appending
+    // its Welcome. Everyone could leave during the map load.
+    recordMapPending = dedicated() && automaticRecording && netDemoIsRecording();
+    if (!recordMapPending && netDemoIsRecording() && validSlot(recordView)) {
         remember(Welcome, welcome(recordView), true); rememberState();
     }
     OSD_Printf("NET map generation=%u map=%s\n", generation, currentMap.c_str());
@@ -386,10 +396,15 @@ void snapshots() {
         }
     }
     if (netDemoIsRecording()) {
-        if (!validSlot(recordView) || !playing(recordView)) {
+        if (recordMapPending || !playing(recordView)) {
             recordView = -1;
             for (int p = 0; p < MAXPLAYERS; ++p) if (playing(p)) { recordView = p; break; }
-            if (recordView >= 0) { remember(Welcome, welcome(recordView)); rememberState(); }
+            if (recordView >= 0) {
+                bool const rebase = recordMapPending;
+                recordMapPending = false;
+                remember(Welcome, welcome(recordView), rebase);
+                rememberState();
+            }
         }
         if (recordView >= 0) rememberSnapshot(history[seq % HistorySize], slots[recordView].applied);
     }
@@ -563,6 +578,13 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
             presentationInterval = interval;
             presentationTime = timerGetFractionalTicks();
             presentationTick = time;
+            if (playback() && demoControl.view >= 0) {
+                if (playing(demoControl.view)) {
+                    if (screenpeek != demoControl.view) selectDemoView(demoControl.view);
+                } else if (!demoControl.state.seeking) {
+                    demoControl.view = -1;
+                }
+            }
         }
         history[seq % HistorySize] = State{seq, canonical};
         lastApplied = seq; serverTick = time;
@@ -584,11 +606,32 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
     else if (type >= PresenceFirst) presence::handle(-1, type, body.data(), body.size());
     if (accepted) remember(type, body);
 }
+int joinedDemoPeers()
+{
+    // A verified join stays counted while the player loads the next map.
+    return int(std::count_if(slots.begin(), slots.end(), [](const Slot& slot) { return slot.hasJoined; }));
+}
+void finishRecording()
+{
+    bool const wasRecording = netDemoIsRecording() || (dedicated() && automaticRecording);
+    netDemoStopRecording();
+    automaticRecording = false;
+    recordMapPending = false;
+    if (wasRecording && !netDemoLastError().empty())
+        OSD_Printf("NET recording error: %s\n", netDemoLastError().c_str());
+    else
+        OSD_Printf("NET recording stopped\n");
+}
 void remove(int p) {
     if (!validSlot(p)) return;
     bool const wasAuthenticated = slots[p].authenticated;
+    bool const wasJoined = slots[p].hasJoined;
     if (wasAuthenticated) rules::playerLeft(p);
     slots[p] = Slot{};
+    if (serverDemoEnabled && dedicated() && wasJoined && joinedDemoPeers() < 2) {
+        if (automaticRecording) finishRecording();
+        serverDemoAttempted = false;
+    }
     if (loaded) hidePlayer(p);
     if (wasAuthenticated) social::leave(p);
     roster();
@@ -787,12 +830,12 @@ bool mapLoaded(const char* path, uint32_t crc) {
 }
 void setDedicated(bool value) { isDedicated = value; }
 void setMaxPlayers(int value) { capacity = std::max(1, std::min(MAXPLAYERS, value)); }
-void send(int p, uint8_t type, const std::vector<uint8_t>& data, bool reliable) {
+void send(int p, uint8_t type, const std::vector<uint8_t>& data, bool reliable, bool includeInAutoServerDemo) {
     if (server()) {
         if (p < 0) { broadcast(type, data, reliable); return; }
         if (validSlot(p) && slots[p].authenticated) {
             transmit(slots[p].peer, type, data, reliable);
-            if (p == recordView) remember(type, data);
+            if (p == recordView && (includeInAutoServerDemo || !(dedicated() && automaticRecording))) remember(type, data);
         }
     } else if (client()) transmit(g_netClientPeer, type, data, reliable);
 }
@@ -917,9 +960,11 @@ static void resetSession(const std::string& reason, bool returnToMain) {
         S_StopMusic();
     cancelPasswordPrompt();
     Bmemset(serverPassword, 0, sizeof(serverPassword));
-    presence::detachHost(); rules::shutdown(); content::shutdown(); netDemoStopRecording(); netDemoStopPlayback();
+    if (dedicated() && automaticRecording) finishRecording();
+    else netDemoStopRecording();
+    presence::detachHost(); rules::shutdown(); content::shutdown(); netDemoStopPlayback();
     masterReporter.stop();
-    autoRecordAttempted = automaticRecording = false;
+    autoRecordAttempted = automaticRecording = serverDemoAttempted = false;
     if (host()) {
         for (size_t p = 0; p < host()->peerCount; ++p) if (host()->peers[p].state == ENET_PEER_STATE_CONNECTED) enet_peer_disconnect_now(&host()->peers[p], 0);
         enet_host_destroy(host());
@@ -968,6 +1013,7 @@ static void pumpDemoTool()
         demoControl.state.paused = controls.state.paused;
         demoControl.state.speed = controls.state.speed;
         demoControl.state.seeking = true;
+        demoControl.view = controls.view;
         demoControl.userSeek = controls.userSeek;
         demoControl.seekTarget = std::min(controls.seekTarget, demoControl.state.duration);
         if (uint64_t const checkpoint = netDemoCheckpointPosition(demoControl.seekTarget)) {
@@ -1084,6 +1130,16 @@ void updateConnections() {
 
 static bool startRecord(const char* path, bool automatic);
 
+static void updateServerDemos()
+{
+    if (!serverDemoEnabled || !dedicated() || !server()) return;
+    if (automaticRecording && !netDemoIsRecording()) finishRecording();
+    if (inGame() && numplayers >= 2 && !serverDemoAttempted && !netDemoIsRecording()) {
+        serverDemoAttempted = true;
+        startRecord(nullptr, true);
+    }
+}
+
 static void maybeStartAutorecord()
 {
     if (!g_demoAutorecord || autoRecordAttempted || netDemoIsRecording() || dedicated() || playback()
@@ -1104,6 +1160,7 @@ void gameTick() {
     if (contentLoadPending && !rules::cinematicPlaying()) contentReady(-1);
     if (mapQueued && server() && !loading) changeMap();
     if (!active() || loading) return;
+    updateServerDemos();
     maybeStartAutorecord();
     constexpr auto MillisecondsPerSecond = 1000.0;
     constexpr auto TickInterval = MillisecondsPerSecond / TickRate;
@@ -1196,9 +1253,9 @@ void draw() {
 void status() {
     rules::status();
     unsigned count = 0; for (int p = 0; p < MAXPLAYERS; ++p) count += connected(p);
-    OSD_Printf("NET status role=%s tick=%u map_generation=%u players=%u local=%d map=%s state=%s rx=%u tx=%u\n",
+    OSD_Printf("NET status role=%s tick=%u map_generation=%u players=%u local=%d map=%s state=%s rx=%u tx=%u view=%d\n",
         playback() ? "playback" : server() ? (dedicated() ? "dedicated" : "server") : client() ? "client" : "offline",
-        serverTick, generation, count, localPlayer(), currentMap.c_str(), inGame() ? "playing" : "loading", received, sent);
+        serverTick, generation, count, localPlayer(), currentMap.c_str(), inGame() ? "playing" : "loading", received, sent, screenpeek);
     for (int p = 0; p < MAXPLAYERS; ++p) if (connected(p)) {
         auto const& v = *g_player[p].ps;
         OSD_Printf("NET player slot=%d x=%d y=%d z=%d health=%d name=%s ready=%d ack=%u team=%d\n", p, v.pos.x, v.pos.y, v.pos.z,
@@ -1252,22 +1309,21 @@ static bool startRecord(const char* path, bool automatic) {
 }
 bool record(const char* path) {
     if (automaticRecording && netDemoIsRecording()) {
-        OSD_Printf("NET automatic recording continues until disconnect.\n");
+        OSD_Printf("NET an automatic recording is already active.\n");
         return false;
     }
     return startRecord(path, false);
 }
 void stopRecord() {
-    bool const wasRecording = netDemoIsRecording();
-    if (automaticRecording && wasRecording) {
+    if (automaticRecording && netDemoIsRecording()) {
+        if (dedicated()) {
+            OSD_Printf("NET automatic recording continues while at least two players are connected.\n");
+            return;
+        }
         OSD_Printf("NET automatic recording continues until disconnect.\n");
         return;
     }
-    netDemoStopRecording();
-    if (wasRecording && !netDemoLastError().empty())
-        OSD_Printf("NET recording error: %s\n", netDemoLastError().c_str());
-    else
-        OSD_Printf("NET recording stopped\n");
+    finishRecording();
 }
 bool play(const char* path) {
     NetDemoInfo info; std::string error;
@@ -1294,6 +1350,14 @@ void stopDemo()
     if (demoControl.state.active) resetDemoTool({});
 }
 DemoPlayback demoPlayback() { return demoControl.state; }
+void cycleDemoView()
+{
+    if (!playback() || !inGame() || numplayers < 2 || demoControl.state.seeking) return;
+
+    const int next = playing(screenpeek) ? connectpoint2[screenpeek] : -1;
+    demoControl.view = next >= 0 ? next : connecthead;
+    selectDemoView(demoControl.view);
+}
 void seekDemo(uint64_t position)
 {
     auto& state = demoControl.state;
@@ -1348,6 +1412,9 @@ bool argument(int argc, const char* const* argv, int& i) {
     if (!Bstrcasecmp(arg, "-dedicated")) {
         isDedicated = true; g_networkMode = NET_SERVER; g_noSetup = g_noLogo = true; ++i; return true;
     }
+    if (!Bstrcasecmp(arg, "-recordserverdemos")) {
+        serverDemoEnabled = true; ++i; return true;
+    }
     if (!Bstrcasecmp(arg, "-server")) {
         g_networkMode = NET_SERVER; g_noSetup = g_noLogo = true; ++i;
         if (i < argc && argv[i][0] >= '0' && argv[i][0] <= '9') { int n = std::atoi(argv[i++]); if (n < 1 || n > MAXPLAYERS) G_GameExit("Server capacity must be 1..16"); setMaxPlayers(n); }
@@ -1395,6 +1462,11 @@ bool argument(int argc, const char* const* argv, int& i) {
 
 void validateArguments()
 {
+    if (serverDemoEnabled && (!dedicated() || !pendingConnect.empty()))
+    {
+        std::fprintf(stderr, "-recordserverdemos requires -dedicated.\n");
+        Bexit(EXIT_FAILURE);
+    }
     if (serverNameSpecified && (!dedicated() || !pendingConnect.empty()))
     {
         std::fprintf(stderr, "-servername requires -dedicated. Use the servername console command for a listen host.\n");

@@ -64,6 +64,7 @@ constexpr Button buttons[] = {
 
 constexpr const char *cameraLabels[] = { "1st Person", "Demo Cam", "3rd Person" };
 constexpr char mapCommand[] = "gamefunc_Map";
+constexpr char coopViewCommand[] = "gamefunc_See_Coop_View";
 constexpr char enlargeCommand[] = "gamefunc_Enlarge_Screen";
 constexpr char shrinkCommand[] = "gamefunc_Shrink_Screen";
 
@@ -534,9 +535,21 @@ void input()
     if (OSD_GetRowsCur() > 0)
         return;
 
+    bool const packetReady = packetPlaybackMenu() && rnet::inGame();
+    if (packetReady)
+    {
+        ControlInfo unused;
+        CONTROL_GetInput(&unused);
+        if (BUTTON(gamefunc_See_Coop_View) || CONTROL_BoundKeyPressed(coopViewCommand, previousKeyPress))
+        {
+            CONTROL_ClearButton(gamefunc_See_Coop_View);
+            rnet::cycleDemoView();
+        }
+        lastKeyPress = keyGetPressSequence();
+    }
+
     if (uiHidden)
     {
-        bool const packetReady = packetPlaybackMenu() && rnet::inGame();
         bool const demoReady = packetReady || (source == Source::Offline && Demo_PlayerIsActive());
         bool const mapKeyPressed = demoReady && CONTROL_BoundKeyPressed(mapCommand, previousKeyPress);
         bool const enlarge = demoReady && CONTROL_BoundKeyPressed(enlargeCommand, previousKeyPress);

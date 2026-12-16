@@ -393,6 +393,7 @@ integers for numeric server rules. A repeated rule takes its last value.
 | Option | Values and defaults |
 | --- | --- |
 | `-dedicated` | Starts a headless server. The match-rule flags below require it except for `-autoaim`, which also works with `-server`. |
+| `-recordserverdemos` | Automatically record packet demos while two or more players are on the dedicated server. Off by default. |
 | `-maxplayers N`, `-server N` | Player capacity 1–16, default 8 in dedicated mode. Supply the same capacity if using both forms. `-server N` by itself starts a graphical host. |
 | `-port PORT` | UDP listen port 1–65535, default 23513. The server listens on all interfaces. |
 | `-servername NAME` | Dedicated server name in the [server browser](server-browser.md#set-a-server-name), up to 20 characters. The default is the IP address and port. |
@@ -489,8 +490,9 @@ after launch, including `net_status` and `restartmap`.
 
 Running with `-dedicated` already enables the behavior of `-nosetup`, `-quick`,
 and `-nodemo`. Use `-help` or `-?` to view the executable's help. Client mode,
-demo playback, and `-validate` require a separate launch. To record a live
-match, use [`net_record`](#demos) once a player has joined.
+demo playback, and `-validate` require a separate launch. Use
+`-recordserverdemos` for automatic recording or [`net_record`](#demos) to start
+a manual recording once a player has joined.
 
 ## Console controls
 
@@ -596,9 +598,10 @@ presets from 0.25× to 3×.
 The camera starts in first person. Use **Demo Cam**, **3rd Person**, and
 **1st Person** to cycle through the demo's usual camera, chase view, and
 first person. Use **Hide UI** or Escape to hide the controls, and Escape
-to show them again. In multiplayer packet demos, press F11 while the
-controls are hidden to toggle the scoreboard. **Close** returns to the
-title menu. Title music is muted while the player is open.
+to show them again. In multiplayer packet demos, press your **See Co-op View**
+key to cycle through the recorded players. Press F11 while the controls are
+hidden to toggle the scoreboard. **Close** returns to the title menu. Title
+music is muted while the player is open.
 
 Use Tab or the arrow keys to navigate, and Enter to activate a control.
 Left and Right seek one second when the timeline is focused. Space toggles
@@ -610,6 +613,12 @@ hosts begin recording when at least two players are in the game and finish when
 the local player disconnects or stops hosting. The files are named
 `auto-YYYYMMDD-HHMMSS-NNN.nbpk`. Use `demo_autorecord off` to disable future
 automatic recordings. The game saves this setting in its cvars config file.
+
+Add `-recordserverdemos` to a `-dedicated` launch to save one `.nbpk` file for
+all players. Recording begins when the second player joins. It ends when the
+server drops to one or zero players. Each recording opens a new
+`auto-YYYYMMDD-HHMMSS-NNN.nbpk` file in the server's working directory.
+Only public chat is saved in these shared demos.
 
 Start a manual recording while alone in a live game, or with autorecording off.
 The game adds `.nbpk` unless the path already ends in `.nbpk` or `.nbpd`.
@@ -625,10 +634,10 @@ After disconnecting, use the full filename for console playback.
 net_playback match.nbpk
 ```
 
-A dedicated server must have an active player when recording starts. It records
-from an active player’s viewpoint, changes viewpoint if that player leaves, and
-keeps the file open across periods with no players. A listen server records its
-local player’s view.
+A manual dedicated-server recording needs an active player to set its initial
+viewpoint. It chooses another viewpoint if that player leaves and keeps the file
+open across periods with no players. A listen server starts with its local
+player's viewpoint.
 
 Packet demos begin with the current map/session information and a complete
 snapshot, so recording can start midway through a match. When it saves space,

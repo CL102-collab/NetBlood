@@ -310,7 +310,7 @@ void chat(int player, const std::string& text, bool toTeam)
         if (member(i) && g_player[i].pteam == g_player[player].pteam)
         {
             if (i == localPlayer() && !dedicated()) notice(message);
-            else send(i, ChatDisplay, out.data);
+            else send(i, ChatDisplay, out.data, true, false);
         }
 }
 
@@ -872,7 +872,9 @@ void draw()
     drawMatchOverlay(showScores);
     // The scoreboard can cover the frame and status bar outside the 3D view.
     if (showScores) pub = pus = NUMPAGES;
-    if (hud_killmessages && inGame() && !showScores && !rules::cinematicPlaying() && scoreboardAvailable())
+    // Recorded kill notices are addressed to the recording's viewpoint.
+    bool const viewReceivesNotices = !playback() || screenpeek == localPlayer();
+    if (viewReceivesNotices && hud_killmessages && inGame() && !showScores && !rules::cinematicPlaying() && scoreboardAvailable())
     {
         auto const now = timerGetTicks();
         drawKillNotice(killNotice, 50<<16, MF_Bluefont.pal, now);

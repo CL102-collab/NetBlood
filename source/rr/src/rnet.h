@@ -44,7 +44,8 @@ std::string endpoint();
 _ENetHost* host();
 _ENetPeer* peer(int player);
 // On clients, player=-1 addresses the server. On servers it addresses all peers.
-void send(int player, uint8_t type, const std::vector<uint8_t>& data, bool reliable = true);
+// Set includeInAutoServerDemo to false for private messages.
+void send(int player, uint8_t type, const std::vector<uint8_t>& data, bool reliable = true, bool includeInAutoServerDemo = true);
 void broadcast(uint8_t type, const std::vector<uint8_t>& data, bool reliable = true);
 void disconnect(const std::string& reason = std::string());
 void reject(int player, const std::string& reason);
@@ -91,6 +92,7 @@ bool canPlayDemos();
 bool playDemo(const char* path, std::string& error);
 void stopDemo();
 DemoPlayback demoPlayback();
+void cycleDemoView();
 void setDemoPaused(bool paused);
 void setDemoSpeed(double speed);
 void seekDemo(uint64_t position);

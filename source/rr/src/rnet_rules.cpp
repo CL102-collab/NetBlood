@@ -673,7 +673,7 @@ void draw()
         cinemaRunning=false; cutsceneDone();
     }
     int n=localPlayer();
-    if (spectating(n))
+    if (!playback() && spectating(n))
     {
         if (!usable(screenpeek) || life[screenpeek].state!=Alive)
             for (int i=0;i<MAXPLAYERS;++i) if (usable(i) && life[i].state==Alive) { screenpeek=i; break; }
@@ -682,7 +682,7 @@ void draw()
         Bsnprintf(text,sizeof(text),"OUT - %s TO SPECTATE: %s",key&&*key?key:"SEE CO-OP VIEW",validPlayer(screenpeek)?g_player[screenpeek].user_name:"");
         minitext(32,176,text,0,2+8+16);
     }
-    else if (downed(n))
+    else if (!playback() && downed(n))
     {
         const char* key=KB_ScanCodeToString(ud.config.KeyboardKeys[gamefunc_Open][0]);
         char text[100]; Bsnprintf(text,sizeof(text),"DOWN - HOLD %s TO GIVE UP (%u%%)",key&&*key?key:"USE",giveUpProgress(n));

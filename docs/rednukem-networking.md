@@ -94,6 +94,7 @@ public endpoint; it does not relay traffic or bypass restrictive NAT/CGNAT.
 | Argument | Values and defaults |
 | --- | --- |
 | `-dedicated` | Start a headless server with up to 16 players by default. |
+| `-recordserverdemos` | Automatically record packet demos while two or more players are on the dedicated server. Off by default. |
 | `-server [PLAYERS]` | Set a capacity of 1–16 alongside `-dedicated`. Used alone, starts a graphical host that occupies one slot. The default capacity is 16. |
 | `-port PORT` | UDP port 1–65535. Default `23513`. |
 | `-servername "NAME"` | Name a dedicated server in the browser. Use up to 20 printable ASCII characters. Quote names with spaces. Omit the option or pass `""` to list the server by address. |
@@ -344,10 +345,11 @@ rewind, a Play/Pause toggle, one-tick stepping, and speed presets from
 0.25× to 3×. Demos start in first person. Use the camera button to cycle
 through **Demo Cam**, **3rd Person** (the F7 chase view), and **1st Person**.
 The button shows the next view in the cycle. **Hide UI** hides the controls,
-and Escape toggles them. In multiplayer packet demos, press F11 while the
-controls are hidden to toggle the scoreboard. Select **Close** to return to
-the title menu and its automatic demo rotation. Title music is muted while
-the player is open.
+and Escape toggles them. In multiplayer packet demos, press your **See Co-op
+View** key to cycle through the recorded players. Press F11 while the controls
+are hidden to toggle the scoreboard. Select **Close** to return to the title
+menu and its automatic demo rotation. Title music is muted while the player is
+open.
 
 Use Tab or the arrow keys to navigate, and Enter to activate a control.
 With the timeline focused, Left and Right seek one second at a time.
@@ -359,6 +361,12 @@ hosts begin recording when at least two players are in the game and finish when
 the local player disconnects or stops hosting. The files are named
 `auto-YYYYMMDD-HHMMSS-NNN.rnpd`. Use `demo_autorecord off` to disable future
 automatic recordings. The game saves this setting in its cvars config file.
+
+Add `-recordserverdemos` to a `-dedicated` launch to save one `.rnpd` file for
+all players. Recording begins when the second player joins. It ends when the
+server drops to one or zero players. Each recording opens a new
+`auto-YYYYMMDD-HHMMSS-NNN.rnpd` file in the server's working directory.
+Only public chat is saved in these shared demos.
 
 Use `net_record` to start a manual recording while alone in a live game or with
 autorecording off.
@@ -373,7 +381,8 @@ net_playback match.rnpd
 `net_record match` saves `match.rnpd`. You can also supply the `.rnpd` suffix
 when recording. `net_playback` takes the full filename including the extension.
 
-A dedicated server needs an active player's viewpoint when recording begins.
+A manual dedicated-server recording needs an active player to set its initial
+viewpoint.
 Packet demos store accepted authoritative snapshots and presentation messages,
 including changing rosters and map transitions. Recording starts with a full
 snapshot and uses changes against the previous recorded snapshot when they save

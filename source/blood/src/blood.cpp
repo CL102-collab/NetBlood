@@ -987,7 +987,9 @@ void LocalKeys(void)
     if (BUTTON(gamefunc_See_Coop_View))
     {
         CONTROL_ClearButton(gamefunc_See_Coop_View);
-        if (gGameOptions.nGameType == kGameTypeCoop)
+        if (netIsDemoPlayback())
+            netCyclePacketDemoView();
+        else if (gGameOptions.nGameType == kGameTypeCoop)
         {
             if (netCoopPlayerIsSpectator(myconnectindex))
                 viewCycleCoopSpectator();
@@ -1400,12 +1402,12 @@ SWITCH switches[] = {
     { "itemsstay", 64, 1 },
     { "monsters", 65, 1 },
     { "servername", 66, 1 },
+    { "recordserverdemos", 67, 0 },
     { NULL, 0, 0 }
 };
 
 void PrintHelp(void)
 {
-    char tempbuf[128];
     static char const s[] = "Usage: " APPBASENAME " [files] [options]\n"
         "Example: " APPBASENAME " -usecwd -cfg myconfig.cfg -map nukeland.map\n\n"
         "Files can be of type [grp|zip|map|def]\n"
@@ -1436,6 +1438,7 @@ void PrintHelp(void)
         "-s\t\tStart game on difficulty level; Range:0..4; Default:2;\n\n"
         "-server [players]\tStart a multiplayer server with 1 to 16 player slots (implies -quick and -nodemo)\n"
         "-dedicated\tRun a server without a window or audio device\n"
+        "-recordserverdemos\tRecord dedicated server demos while at least two players are connected\n"
         "-servername [name]\tDedicated server browser name, up to 20 characters (default: IP address and port)\n"
         "-gametype [type]\tServer mode: coop (default), bloodbath, or teams\n"
         "-port [port]\tUDP listen/connect port; Range:1..65535; Default:23513\n"
@@ -1466,11 +1469,15 @@ void PrintHelp(void)
         "-validate\tRun the DOS 1.21 demo regression suite\n"
         ;
 #ifdef WM_MSGBOX_WINDOW
-    Bsnprintf(tempbuf, sizeof(tempbuf), APPNAME " %s", s_buildRev);
-    wm_msgbox(tempbuf, s);
-#else
-    LOG_F(INFO, "%s", s);
+    if (!gDedicated)
+    {
+        char title[128];
+        Bsnprintf(title, sizeof(title), APPNAME " %s", s_buildRev);
+        wm_msgbox(title, s);
+    }
+    else
 #endif
+        LOG_F(INFO, "%s", s);
 #if 0
     puts("Blood Command-line Options:");
     // NUKE-TODO:
@@ -1831,8 +1838,13 @@ void ParseOptions(void)
             if (!netSetServerName(OptArgv[0], error)) ThrowError("-servername: %s", error.c_str());
             break;
         }
+        case 67:
+            gRecordServerDemos = true;
+            break;
         }
     }
+    if (gRecordServerDemos && !gDedicated)
+        ThrowError("-recordserverdemos requires -dedicated");
     netServerValidateOptions(gRequestedGameType, bAddUserMap);
     if (gDedicated)
     {

@@ -30,7 +30,7 @@ std::string address(int) { return {}; }
 std::string endpoint() { return {}; }
 _ENetHost* host() { return nullptr; }
 _ENetPeer* peer(int) { return nullptr; }
-void send(int, uint8_t, const std::vector<uint8_t>&, bool) {}
+void send(int, uint8_t, const std::vector<uint8_t>&, bool, bool) {}
 void broadcast(uint8_t, const std::vector<uint8_t>&, bool) {}
 void disconnect(const std::string&) {}
 void reject(int, const std::string&) {}
@@ -69,6 +69,7 @@ bool argument(int, const char* const* argv, int& index)
 {
     const char* arg = argv[index];
     if (!Bstrcasecmp(arg,"-dedicated") || !Bstrcasecmp(arg,"-server") ||
+        !Bstrcasecmp(arg,"-recordserverdemos") ||
         !Bstrcasecmp(arg,"-client") || !Bstrcasecmp(arg,"-connect") ||
         !Bstrcasecmp(arg,"-port") || !Bstrcasecmp(arg,"-password") ||
         !Bstrcasecmp(arg,"-servername") || !Bstrncasecmp(arg,"-servername=",sizeof("-servername=")-1))
@@ -92,6 +93,7 @@ bool playDemo(const char*, std::string& error)
 }
 void stopDemo() {}
 DemoPlayback demoPlayback() { return {}; }
+void cycleDemoView() {}
 void setDemoPaused(bool) {}
 void setDemoSpeed(double) {}
 void seekDemo(uint64_t) {}

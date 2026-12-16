@@ -6977,12 +6977,17 @@ void G_HandleLocalKeys(void)
     if (g_player[myconnectindex].ps->cheat_phase == 1 || (g_player[myconnectindex].ps->gm&(MODE_MENU|MODE_TYPE)))
         return;
 
-    if (BUTTON(gamefunc_See_Coop_View) && (GTFLAGS(GAMETYPE_COOPVIEW) || ud.recstat == 2))
+    if (BUTTON(gamefunc_See_Coop_View) && (rnet::playback() || GTFLAGS(GAMETYPE_COOPVIEW) || ud.recstat == 2))
     {
         CONTROL_ClearButton(gamefunc_See_Coop_View);
-        screenpeek = connectpoint2[screenpeek];
-        if (screenpeek == -1) screenpeek = 0;
-        g_restorePalette = -1;
+        if (rnet::playback())
+            rnet::cycleDemoView();
+        else
+        {
+            screenpeek = connectpoint2[screenpeek];
+            if (screenpeek == -1) screenpeek = 0;
+            g_restorePalette = -1;
+        }
     }
 
     if ((g_netServer || ud.multimode > 1) && BUTTON(gamefunc_Show_Opponents_Weapon))

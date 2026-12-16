@@ -47,6 +47,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "sfx.h"
 #include "sound.h"
 #include "view.h"
+#include "weapon.h"
 
 bool         gStartNewGame = 0;
 PACKETMODE   gPacketMode   = PACKETMODE_1;
@@ -81,6 +82,7 @@ char gNetPassword[129] = {};
 char gNetMasterServers[netmaster::kMasterConfigSize];
 netmaster::Registration gNetMasterRegistration;
 int32_t gDemoAutorecord = 1;
+bool gRecordServerDemos = false;
 
 
 PKT_STARTGAME gPacketStartGame;
@@ -258,6 +260,8 @@ struct PacketDemoControl
     double progress = 0.;
     double lastClock = 0.;
     uint64_t seekTarget = 0;
+    int welcomeSlot = -1;
+    int viewSlot = -1;
     bool rewind = false;
     bool finished = false;
     bool loadingMap = false;
@@ -1216,9 +1220,10 @@ bool routeChat(int sender, const std::string& message, bool teamOnly)
         else sendTo(slots[p].peer, type, writer.data);
 #endif
     }
-    // Server recordings follow their selected player, just like a client demo.
-    // Enemy chat must not become visible when that recording is played back.
-    if (netDemoIsRecording() && !recordNeedsWelcome && chatRecipient(sender, recordSlot, teamOnly))
+    // Keep team chat private in automatic dedicated recordings, which can be
+    // shared by all players. Other recordings use the original recipient.
+    if (netDemoIsRecording() && !recordNeedsWelcome && (!teamOnly || !gDedicated || !autoRecording)
+        && chatRecipient(sender, recordSlot, teamOnly))
         netDemoRecordPacket(serverTick, envelope(type, writer.data));
     LOG_F(INFO, "NET chat routed channel=%s sender=%d recipients=%02x", teamOnly ? "team" : "all", sender, recipients);
     return recipients != 0;
@@ -2364,6 +2369,8 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay, const Byt
             }
             replayFirstWelcome = false;
         }
+        if (replay)
+            packetDemo.welcomeSlot = slot;
         session              = h.session;
         stopLocalCinematic();
         clientCinematic = {};
@@ -2492,7 +2499,9 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay, const Byt
             return false;
         SnapshotHeader snapshot;
         auto const &[tick, id, baseline, ack, mask, length] = snapshot;
-        if (!readSnapshotHeader(r, legacyReplay, snapshot) || !(mask & (1u << myconnectindex)))
+        int const welcomeSlot = replay ? packetDemo.welcomeSlot : myconnectindex;
+        if (!readSnapshotHeader(r, legacyReplay, snapshot) || unsigned(welcomeSlot) >= kMaxPlayers
+            || !(mask & (1u << welcomeSlot)))
         {
             malformedMessages++;
             return false;
@@ -2530,11 +2539,21 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay, const Byt
             return false;
         }
         netPredictBeforeSnapshot();
-        if (!netSnapshotApply(canonical, myconnectindex, error, legacyReplay))
+        if (!netSnapshotApply(canonical, welcomeSlot, error, legacyReplay))
         {
             malformedMessages++;
             LOG_F(ERROR, "NET apply snapshot: %s", error.c_str());
             return false;
+        }
+        if (replay && packetDemo.viewSlot >= 0)
+        {
+            // Validate and install snapshots against the recorded Welcome's
+            // slot, then select the playback viewpoint in the installed world.
+            int const viewSlot = gPlayer[packetDemo.viewSlot].pSprite ? packetDemo.viewSlot : welcomeSlot;
+            if (!packetDemo.state.seeking)
+                packetDemo.viewSlot = viewSlot;
+            myconnectindex = gViewIndex = viewSlot;
+            gMe = gView = &gPlayer[myconnectindex];
         }
         if (!legacyReplay && Bgetenv("NBLOOD_NET_VERIFY_SNAPSHOTS"))
         {
@@ -3703,6 +3722,37 @@ void netDisconnect()
 {
     disconnectSession(true);
 }
+
+static bool startPacketRecording(const char *path, bool automatic);
+
+static void tryStartAutoPacketRecording()
+{
+    if (autoRecordAttempted || netDemoIsRecording())
+        return;
+    autoRecordAttempted = true;
+    startPacketRecording(nullptr, true);
+}
+
+static void updateDedicatedPacketRecording(bool canStart)
+{
+    if (!gDedicated || !gRecordServerDemos)
+        return;
+    auto const players = std::count_if(std::begin(slots), std::end(slots), [](ClientSlot const &slot) {
+        return slot.active && !slot.pendingDrop;
+    });
+    if (players < 2)
+    {
+        if (netIsAutoPacketRecording())
+        {
+            netStopPacketRecording();
+            LOG_F(INFO, "NET demo autorecording stopped: fewer than two players");
+        }
+        autoRecordAttempted = false;
+    }
+    else if (canStart && ready2send && mapGeneration && !gStartNewGame)
+        tryStartAutoPacketRecording();
+}
+
 void netUpdate(void)
 {
 #ifndef NETCODE_DISABLE
@@ -3826,6 +3876,8 @@ void netUpdate(void)
             }
         }
     }
+    if (netIsServer())
+        updateDedicatedPacketRecording(false);
     pumpAddonDownloads();
     pumpMapDownloads();
     netServerUpdateIntermission();
@@ -3884,6 +3936,7 @@ static void pumpPacketDemo()
         packetDemo.state.tickRate = replayInfo.tickRate;
         packetDemo.state.paused = previous.state.paused;
         packetDemo.state.speed = previous.state.speed;
+        packetDemo.viewSlot = previous.viewSlot;
         packetDemo.seekTarget = std::min(previous.seekTarget, duration);
         packetDemo.path = std::move(previous.path);
         if (uint64_t const position = netDemoCheckpointPosition(packetDemo.seekTarget))
@@ -3966,8 +4019,6 @@ static void pumpPacketDemo()
     }
 }
 
-static bool startPacketRecording(const char *path, bool automatic);
-
 static void maybeStartAutoPacketRecording(uint16_t roster)
 {
     if (gDedicated || !gDemoAutorecord || !(roster & (roster - 1)))
@@ -3975,11 +4026,7 @@ static void maybeStartAutoPacketRecording(uint16_t roster)
         autoRecordAttempted = false;
         return;
     }
-    if (autoRecordAttempted || netDemoIsRecording())
-        return;
-
-    autoRecordAttempted = true;
-    startPacketRecording(nullptr, true);
+    tryStartAutoPacketRecording();
 }
 
 void netClientPump()
@@ -4420,6 +4467,7 @@ bool netServerBeginTick()
         gFifoInput[gNetFifoTail & 255][p] = input;
         gNetFifoHead[p]                   = gNetFifoTail + 1;
     }
+    updateDedicatedPacketRecording(true);
     updateServerCinematic();
     // An empty dedicated server can keep ticking, but its first admitted
     // player still receives the queued intro before gameplay begins.
@@ -4525,7 +4573,7 @@ void netServerEndTick()
         if (!recordServerSnapshot(state, id))
             LOG_F(ERROR, "NET server packet recording failed: %s", netDemoLastError().c_str());
     }
-    else if (ready2send && mapGeneration)
+    else if (ready2send && mapGeneration && !gDedicated)
         maybeStartAutoPacketRecording(playerMask());
     // The full snapshot sets a joining client's HUD clock. Send the notice
     // after that snapshot so it stays visible even on a long-running map.
@@ -5048,6 +5096,7 @@ static bool beginPacketPlayback(const char *path, std::string &error, uint64_t *
         return false;
     }
     replayInfo          = info;
+    packetDemo.welcomeSlot = packetDemo.viewSlot = -1;
     replayFirstWelcome  = true;
     playbackEndReported = false;
     demoPlayback        = true;
@@ -5072,6 +5121,26 @@ bool netStartPacketPlayback(const char *path)
         return true;
     LOG_F(ERROR, "NET demo: %s", error.c_str());
     return false;
+}
+
+bool netCyclePacketDemoView()
+{
+    if (!demoPlayback || !clientSnapshotReady || numplayers < 2)
+        return false;
+    int const next = unsigned(gViewIndex) < kMaxPlayers ? connectpoint2[gViewIndex] : -1;
+    packetDemo.viewSlot = next >= 0 ? next : connecthead;
+    myconnectindex = gViewIndex = packetDemo.viewSlot;
+    gMe = gView = &gPlayer[myconnectindex];
+    WeaponPredictReset(nullptr);
+    sfxResetListener();
+    viewClearKillMessages();
+    viewSetSystemMessage("Viewing %s", gProfile[myconnectindex].name);
+    return true;
+}
+
+bool netPacketDemoHasSelectedView()
+{
+    return demoPlayback && packetDemo.viewSlot >= 0;
 }
 
 bool netCanPlayPacketDemos()
@@ -5168,7 +5237,7 @@ void netSendEvent(const uint8_t* data, size_t size, int target)
     netwire::Writer w;
     w.u32(serverTick);
     w.bytes(data, size);
-    if (netDemoIsRecording() && recordSlot >= 0 && (target < 0 || target == recordSlot)
+    if (netDemoIsRecording() && recordSlot >= 0 && (target < 0 || target == recordSlot || (gDedicated && autoRecording))
         && slots[recordSlot].active && !recordNeedsWelcome)
         netDemoRecordPacket(serverTick, envelope(netwire::Event, w.data));
     if (target >= 0)

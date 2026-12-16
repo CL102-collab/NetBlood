@@ -4,6 +4,7 @@
 #include "colmatch.h"
 #include "control.h"
 #include "demo.h"
+#include "function.h"
 #include "gamemenu.h"
 #include "network.h"
 #include "osd.h"
@@ -389,6 +390,13 @@ class DemoToolbar : public CGameMenuItem
             if (hidden)
                 resetMap();
             hidden = !hidden;
+            return false;
+        }
+        if (source == Source::Packet
+            && (BUTTONJUSTPRESSED(gamefunc_See_Coop_View) || CONTROL_BoundKeyPressed("gamefunc_See_Coop_View", previousKeyPress))
+            && netCyclePacketDemoView())
+        {
+            CONTROL_ClearButton(gamefunc_See_Coop_View);
             return false;
         }
         if (hidden)

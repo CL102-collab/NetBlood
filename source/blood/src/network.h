@@ -188,10 +188,13 @@ void netPrintStatus();
 void netDisconnect();
 bool netIsPacketDemoExtension(const char *extension);
 extern int32_t gDemoAutorecord;
+extern bool gRecordServerDemos;
 bool netStartPacketRecording(const char *path);
 bool netIsAutoPacketRecording();
 void netStopPacketRecording();
 bool netStartPacketPlayback(const char *path);
+bool netCyclePacketDemoView();
+bool netPacketDemoHasSelectedView();
 bool netDemoReplayPacket(const uint8_t *data, size_t size);
 
 struct NetDemoPlayback

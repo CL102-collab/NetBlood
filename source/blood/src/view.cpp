@@ -177,6 +177,11 @@ void viewCycleCoopSpectator()
 
 void viewUpdateCoopSpectator()
 {
+    if (netPacketDemoHasSelectedView())
+    {
+        coopSpectating = false;
+        return;
+    }
     if (!gMe || unsigned(myconnectindex) >= kMaxPlayers)
         return;
     if (!netCoopPlayerIsSpectator(myconnectindex))
