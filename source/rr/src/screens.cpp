@@ -1168,9 +1168,27 @@ void G_DisplayRest(int32_t smoothratio)
                     minitext(5, a+6, "CLOSE ENCOUNTERS", 0, 2+8+16+256);
                 else
                 {
-                    if (!REALITY && !G_HaveUserMap())
+                    bool const userMap = G_HaveUserMap();
+                    if (!REALITY && !userMap)
                         minitext(5, a+6, g_volumeNames[ud.volume_number], 0, 2+8+16+256);
-                    minitext(5, a+6+6, g_mapInfo[ud.volume_number*MAXLEVELS + ud.level_number].name, 0, 2+8+16+256);
+
+                    char const *title = g_mapInfo[ud.volume_number*MAXLEVELS + ud.level_number].name;
+                    // The client may have loaded the map from a private download cache.
+                    std::string const networkMap = userMap && rnet::active() && !packetPlayback ? rnet::mapName() : std::string{};
+                    if (!networkMap.empty())
+                    {
+                        int const index = G_FindLevelByFile(networkMap.c_str());
+                        if (index < MAXLEVELS * MAXVOLUMES && g_mapInfo[index].name)
+                            title = g_mapInfo[index].name;
+                        else
+                        {
+                            size_t const separator = networkMap.find_last_of("/\\");
+                            title = networkMap.c_str();
+                            if (separator != std::string::npos)
+                                title += separator + 1;
+                        }
+                    }
+                    minitext(5, a+6+6, title, 0, 2+8+16+256);
                 }
             }
         }
