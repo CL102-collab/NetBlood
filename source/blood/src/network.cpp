@@ -25,6 +25,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "pragmas.h"
 #ifndef NETCODE_DISABLE
 #include "enet.h"
+#include "net_join_auth.h"
 #include "netrcon.h"
 #include "netstun_client.h"
 #endif
@@ -177,6 +178,8 @@ struct ClientSlot
 {
 #ifndef NETCODE_DISABLE
     ENetPeer *peer = nullptr;
+    netjoin::Challenge joinChallenge;
+    bool joinChallengeOffered = false;
 #endif
     uint32_t              generation = 0, received[netwire::TypeCount] = {}, snapshotAck = 0, fullSnapshotTime = 0;
     uint32_t              mapDownloadNext = 0;
@@ -309,6 +312,11 @@ uint32_t                     clientMapSize = 0, clientMapProgressTime = 0;
 bool                         clientDownloadingMap = false, mapDownloadDisconnected = false;
 std::string                  mapDownloadError;
 bool                         clientVersionReceived = false;
+enum class JoinPolicy { NotReceived, Open, Password };
+JoinPolicy                   clientJoinPolicy = JoinPolicy::NotReceived;
+#ifndef NETCODE_DISABLE
+netjoin::Nonce               clientJoinNonce{};
+#endif
 std::vector<std::string>      clientVersionError;
 struct ClientLevelOverride
 {
@@ -856,6 +864,14 @@ void rejectClientVersion(ENetPeer *peer, uint32_t clientVersion)
     // Diagnostic-only framing in the client's advertised protocol lets older
     // decoders read the rejection without accepting any older gameplay packets.
     sendConnectionPacket(peer, netcompat::encodeReject(clientVersion ? clientVersion : netwire::Version, reason));
+    enet_peer_disconnect_later(peer, 1);
+}
+
+void rejectObsoleteJoin(ENetPeer* peer, uint32_t clientProtocol)
+{
+    LOG_F(WARNING, "NET rejected client without secure join negotiation");
+    sendConnectionPacket(peer, netcompat::encodeReject(clientProtocol ? clientProtocol : netwire::Version,
+                                                        netpassword::UpgradeClientReason));
     enet_peer_disconnect_later(peer, 1);
 }
 #endif
@@ -2013,6 +2029,66 @@ void failClientPassword(const std::string& reason)
     viewSetErrorMessage(reason.c_str());
     NetworkPromptPassword(reason.c_str());
 }
+void failClientJoinAuth(const char* message, const char* help)
+{
+    netDisconnect();
+    gStartNewGame = false;
+    clientVersionError = {message, help};
+    LOG_F(ERROR, "NET join authentication failed: %s. %s", message, help);
+    viewSetErrorMessage(message);
+}
+
+#ifndef NETCODE_DISABLE
+bool sendClientHello()
+{
+    netwire::Writer hello;
+    hello.u32(contentCRC);
+    hello.text(szPlayerName, MAXPLAYERNAME - 1);
+    hello.u8(ClipRange(gAutoAim, 0, 3));
+    hello.u8(ClipRange(gWeaponSwitch, 0, 3));
+    hello.u8(ClipRange(gSkill, 0, 4));
+    hello.u32(netassets::ManifestVersion);
+    if (clientJoinPolicy == JoinPolicy::Password && gNetPassword[0])
+    {
+        std::string error;
+        if (!netpassword::validate(gNetPassword, error))
+        {
+            failClientPassword(netpassword::InvalidReason);
+            return false;
+        }
+        auto const proof = netjoin::makeProof(netjoin::Game::NBlood, gNetPassword, clientJoinNonce,
+                                              hello.data.data(), hello.data.size());
+        hello.u32(netpassword::ProofTag);
+        hello.bytes(proof.data(), proof.size());
+    }
+    if (sendTo(serverPeer, netwire::Hello, hello.data)) return true;
+    failClientJoinAuth("Could not send join request", "Reconnect to try again.");
+    return false;
+}
+
+bool readJoinProof(netwire::Reader reader, netjoin::Proof& proof)
+{
+    return reader.u32() == netpassword::ProofTag && reader.bytes(proof.data(), proof.size()) && reader.end();
+}
+
+const char* verifyJoinPassword(ClientSlot& client, netwire::Reader const& hello)
+{
+    netjoin::Proof proof;
+    if (serverPassword.empty())
+    {
+        // A proof can be in flight when an administrator clears the password.
+        if (hello.end() || (client.joinChallengeOffered && readJoinProof(hello, proof))) return nullptr;
+        return netpassword::InvalidReason;
+    }
+    if (!client.joinChallengeOffered) return netpassword::ChangedReason;
+    if (hello.end()) return netpassword::MissingReason;
+    if (!readJoinProof(hello, proof)) return netpassword::InvalidReason;
+    if (!client.joinChallenge.consume(timerGetTicks(), netjoin::Game::NBlood, serverPassword, hello.data, hello.pos, proof))
+        return netpassword::IncorrectReason;
+    return nullptr;
+}
+#endif
+
 void failAddonDownload(std::string reason)
 {
     LOG_F(ERROR, "NET addon activation failed: %s", reason.c_str());
@@ -2199,7 +2275,15 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay, const Byt
             failClientVersion(info.requiredProtocol, info.build);
             return false;
         }
+        if (clientJoinPolicy == JoinPolicy::NotReceived)
+        {
+            failClientJoinAuth("The server does not support secure join negotiation", "Ask the administrator to update the server.");
+            return false;
+        }
         clientVersionReceived = true;
+#ifndef NETCODE_DISABLE
+        if (clientTransportConnected && serverPeer) return sendClientHello();
+#endif
         return true;
     }
     if (!replay && !clientVersionReceived && !clientContentChecked && !clientSnapshotReady)
@@ -2222,6 +2306,23 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay, const Byt
     {
         malformedMessages++;
         return false;
+    }
+    if (h.type == netwire::JoinChallenge)
+    {
+#ifndef NETCODE_DISABLE
+        if (replay) return false;
+        uint8_t const required = r.u8();
+        if (clientVersionReceived || clientJoinPolicy != JoinPolicy::NotReceived || required > 1
+            || (required && !r.bytes(clientJoinNonce.data(), clientJoinNonce.size())) || !r.end())
+        {
+            failClientJoinAuth("Invalid server password challenge", "Update the server and reconnect.");
+            return false;
+        }
+        clientJoinPolicy = required ? JoinPolicy::Password : JoinPolicy::Open;
+        return true;
+#else
+        return false;
+#endif
     }
     if (h.type == netwire::AddonManifest)
     {
@@ -2515,8 +2616,17 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay, const Byt
         if (r.end())
         {
             LOG_F(ERROR, "NET rejected: %s", reason.c_str());
-            if (!replay && netpassword::isRejection(reason))
-                failClientPassword(reason);
+            if (!replay && reason == netpassword::UpgradeClientReason)
+                failClientJoinAuth("The server requires secure password authentication", "Update your game and reconnect.");
+            else if (!replay && reason == netpassword::UnavailableReason)
+                failClientJoinAuth("Server password authentication is unavailable", "Reconnect to try again later.");
+            else if (!replay && netpassword::isRejection(reason))
+            {
+                if (clientJoinPolicy != JoinPolicy::Password && reason != netpassword::ChangedReason)
+                    failClientJoinAuth("The server did not offer password authentication", "Ask the administrator to check the server logs.");
+                else
+                    failClientPassword(reason);
+            }
             else if (!replay && reason == kIncompatibleMapArtwork)
                 failContentCheck({}, reason);
             else if (!replay && !clientContentChecked && reason == "Invalid client profile")
@@ -2828,17 +2938,9 @@ void serverReceive(ENetPeer *peer, const uint8_t *data, size_t size)
             sendReject(peer, "Invalid client profile");
             return;
         }
-        std::string password;
-        if (!netpassword::readExtension(r, password))
+        if (auto const* reason = verifyJoinPassword(c, r))
         {
-            sendReject(peer, netpassword::InvalidReason);
-            return;
-        }
-        auto const passwordCheck = netpassword::check(serverPassword, password);
-        if (passwordCheck != netpassword::CheckResult::Accepted)
-        {
-            sendReject(peer, passwordCheck == netpassword::CheckResult::Missing
-                ? netpassword::MissingReason : netpassword::IncorrectReason);
+            sendReject(peer, reason);
             return;
         }
         c.authenticated = true;
@@ -3662,7 +3764,7 @@ void netInitialize(bool bConsole)
         if (host && enet_address_set_host(&address, gNetAddress) == 0)
         {
             address.port = gNetPort;
-            serverPeer   = enet_host_connect(host, &address, 3, netwire::Version);
+            serverPeer   = enet_host_connect(host, &address, 3, netwire::JoinConnectData);
         }
         myconnectindex = 0;
         connecthead    = 0;
@@ -3755,6 +3857,10 @@ void netDeinitialize(void)
     clientAddonFile = clientAddonNext = clientAddonWindowEnd = clientAddonProgressTime = 0;
     clientAddonBytes = clientAddonTotal = 0;
     clientVersionReceived = false;
+    clientJoinPolicy = JoinPolicy::NotReceived;
+#ifndef NETCODE_DISABLE
+    clientJoinNonce = {};
+#endif
     clientVersionError.clear();
     clientPasswordError.clear();
     clientServerRules = {};
@@ -3887,6 +3993,18 @@ void netUpdate(void)
             enet_peer_timeout(event.peer, 16, 5000, 15000);
             if (netIsServer())
             {
+                if ((event.data & ~netwire::JoinConnectVersionMask) != netwire::JoinConnectTag)
+                {
+                    sendServerVersion(event.peer);
+                    rejectObsoleteJoin(event.peer, event.data);
+                    continue;
+                }
+                if (event.data != netwire::JoinConnectData)
+                {
+                    sendServerVersion(event.peer);
+                    rejectClientVersion(event.peer, event.data & netwire::JoinConnectVersionMask);
+                    continue;
+                }
                 int slot     = -1;
                 int occupied = 0;
                 for (auto &c : slots)
@@ -3899,12 +4017,6 @@ void netUpdate(void)
                             slot = p;
                             break;
                         }
-                sendServerVersion(event.peer);
-                if (event.data != netwire::Version)
-                {
-                    rejectClientVersion(event.peer, event.data);
-                    continue;
-                }
                 if (slot < 0)
                 {
                     sendReject(event.peer, "Server full");
@@ -3913,32 +4025,39 @@ void netUpdate(void)
                 uint32_t generation = slots[slot].generation + 1;
                 if (!generation)
                     generation = 1;
-                slots[slot]            = ClientSlot();
-                slots[slot].generation = generation;
-                slots[slot].peer       = event.peer;
-                slots[slot].country = netCountryLookupIPv6(event.peer->address.host.s6_addr);
+                auto& client = slots[slot];
+                client = ClientSlot();
+                client.generation = generation;
+                client.peer = event.peer;
+                client.country = netCountryLookupIPv6(event.peer->address.host.s6_addr);
+
+                netwire::Writer negotiation;
+                negotiation.u8(!serverPassword.empty());
+                if (!serverPassword.empty())
+                {
+                    if (!client.joinChallenge.issue(timerGetTicks()))
+                    {
+                        sendReject(event.peer, netpassword::UnavailableReason);
+                        continue;
+                    }
+                    client.joinChallengeOffered = true;
+                    auto const& nonce = client.joinChallenge.nonce;
+                    negotiation.bytes(nonce.data(), nonce.size());
+                }
+                // Both messages use the same reliable channel. The client
+                // cannot reach Hello without first learning the join policy.
+                if (!sendTo(event.peer, netwire::JoinChallenge, negotiation.data))
+                {
+                    sendReject(event.peer, netpassword::UnavailableReason);
+                    continue;
+                }
+                sendServerVersion(event.peer);
                 LOG_F(INFO, "NET connected slot=%d generation=%u", slot, generation);
             }
             else
             {
                 clientTransportConnected = true;
-                netwire::Writer w;
-                w.u32(contentCRC);
-                w.text(szPlayerName, MAXPLAYERNAME - 1);
-                w.u8(ClipRange(gAutoAim, 0, 3));
-                w.u8(ClipRange(gWeaponSwitch, 0, 3));
-                w.u8(ClipRange(gSkill, 0, 4));
-                w.u32(netassets::ManifestVersion);
-                if (netpassword::writeExtension(w, gNetPassword))
-                    sendTo(serverPeer, netwire::Hello, w.data);
-                else
-                {
-                    clientPasswordError = netpassword::InvalidReason;
-                    LOG_F(ERROR, "NET password must contain at most 128 bytes and no control characters");
-                    viewSetErrorMessage(clientPasswordError.c_str());
-                    enet_peer_disconnect_now(serverPeer, 1);
-                    serverPeer = nullptr;
-                }
+                clientConnectStarted = timerGetTicks();
             }
         }
         else if (event.type == ENET_EVENT_TYPE_RECEIVE)
@@ -4194,6 +4313,13 @@ void netClientPump()
             if (gStartNewGame)
                 break;
         }
+#ifndef NETCODE_DISABLE
+        if (clientTransportConnected && !clientVersionReceived && timerGetTicks() - clientConnectStarted >= 15000)
+        {
+            failClientJoinAuth("The server did not complete join negotiation", "Check the server version and reconnect.");
+            return;
+        }
+#endif
         if (clientContentPrompt && !clientTransportConnected)
             failContentCheck({}, "The server disconnected during the mod check. Reconnect to try again.");
         if (gNetMode == NETWORK_CLIENT && mapGeneration && !clientTransportConnected)

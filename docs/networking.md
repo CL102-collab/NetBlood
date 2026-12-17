@@ -91,6 +91,9 @@ password. On a running graphical host, use `password "crypt key"` in the
 console to set or change it, or `password ""` to open the game. Changes apply
 to new joins. The host password lasts for the current hosting session and is
 separate from the remembered password under **Multiplayer → Join a Game**.
+Clients joining a protected server authenticate with a one-use challenge, so
+the join password stays off the network. Live multiplayer requires the new
+join handshake on both the client and the server.
 
 Dedicated servers accept `-friendlyfire on|off`, defaulting to `off`. It controls
 damage between teammates in team games and between players in co-op; self-damage
@@ -270,6 +273,8 @@ The version announcement uses a stable connection format separate from gameplay
 packets. A diagnostic rejection also uses the connecting client's advertised
 protocol so earlier clients can read the explanation through their existing
 error handling. Live gameplay requires an exact protocol match.
+Clients and servers also need the current join handshake, which validates
+passwords with a one-use challenge before transferring content.
 
 ### Automatic map downloads
 
@@ -709,8 +714,9 @@ full-state recovery. Map generations separate sessions across level changes,
 and sprite generations prevent interpolation or sounds attaching to a reused
 sprite slot. Server AI pointers and event queues remain server-private.
 
-The current wire protocol is version 11. Clients and servers must use the same
-version. Scoreboard metadata is independent of the deterministic game state.
+The current wire protocol is version 11. Live sessions require the same
+protocol and the current join handshake. Scoreboard metadata is independent of
+the deterministic game state.
 
 Relevant code is in `source/blood/src/network.cpp`, `netprotocol.h`,
 `netsnapshot*.cpp`, `netpredict.cpp`, `netevents.cpp`, `netdemo.cpp` and

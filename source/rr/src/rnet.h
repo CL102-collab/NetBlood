@@ -16,12 +16,14 @@ namespace rules { struct HostSettings; }
 constexpr uint32_t Protocol = 2;
 constexpr uint16_t ValidationRevision = 1; // Expanded map and snapshot validation.
 constexpr uint32_t ValidationRevisionTag = 0x524e0000; // ENet connect data carries the revision in the low 16 bits.
-constexpr uint32_t ClientConnectData = ValidationRevisionTag | ValidationRevision;
+constexpr uint16_t JoinProofConnectBit = 0x8000; // Keep handshake capability independent of the gameplay protocol.
+constexpr uint32_t ClientConnectData = ValidationRevisionTag | JoinProofConnectBit | ValidationRevision;
+constexpr uint8_t JoinAuthenticationVersion = 1;
 constexpr unsigned TickRate = 30;
 constexpr size_t MaxMessage = 16u * 1024u * 1024u;
 enum Message : uint8_t
 {
-    Hello = 1, Authenticate, Reject, Welcome, Ready, Input, Snapshot, SnapshotAck,
+    Hello = 1, Authenticate, Reject, Welcome, Ready, Input, Snapshot, SnapshotAck, AuthenticateProof,
     ContentFirst = 32, SocialFirst = 64, RulesFirst = 96, PresenceFirst = 128,
 };
 bool active();

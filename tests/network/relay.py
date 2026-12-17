@@ -22,7 +22,7 @@ import time
 
 class Relay:
     def __init__(self, target, *, loss=0.0, delay_ms=0.0, jitter_ms=0.0,
-                 reorder=0.0, seed=1, listen_port=0, max_queued=16384):
+                 reorder=0.0, seed=1, listen_port=0, max_queued=16384, observe_datagram=None):
         if not 0 <= loss <= 1 or not 0 <= reorder <= 1:
             raise ValueError("loss and reorder must be in [0, 1]")
         if delay_ms < 0 or jitter_ms < 0 or max_queued < 1:
@@ -35,6 +35,7 @@ class Relay:
         self.seed = seed
         self.random = random.Random(seed)
         self.max_queued = max_queued
+        self.observe_datagram = observe_datagram
         self.client = None
         self.block_client_payload = None
         self.downstream = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -86,6 +87,8 @@ class Relay:
                 destination, outbound = self.client, self.downstream
             self.counters[direction + "_received"] += 1
             self.counters[direction + "_bytes"] += len(data)
+            if self.observe_datagram is not None:
+                self.observe_datagram(data, direction)
             # Retain bounded fingerprints, not unbounded captured game data.
             fingerprint = (direction, hashlib.sha256(data).hexdigest())
             if len(self.fingerprints) < 65536 or fingerprint in self.fingerprints:

@@ -4,9 +4,9 @@
 #define NOMINMAX
 #endif
 #include "enet.h"
+#include "net_auth.h"
 #include "net_random.h"
 #include "netrcon.h"
-#include "netrcon_auth.h"
 #include "osd.h"
 #include "../../blood/src/neturi.h"
 
@@ -20,6 +20,8 @@ namespace netrcon
 {
 namespace
 {
+using netauth::authenticate;
+using netauth::Digest;
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 using Bytes = std::vector<uint8_t>;
@@ -147,10 +149,7 @@ bool verify(const uint8_t* bytes, size_t size, const Digest& key)
 {
     if (size < transcriptSize + Digest{}.size()) return false;
     size_t const payloadSize = size - Digest{}.size();
-    auto const tag = authenticate(bytes, payloadSize, &key);
-    unsigned difference = 0;
-    for (size_t i = 0; i < tag.size(); ++i) difference |= tag[i] ^ bytes[payloadSize + i];
-    return difference == 0;
+    return netauth::equal(authenticate(bytes, payloadSize, &key), bytes + payloadSize);
 }
 
 bool sameClientNonce(const Ticket& ticket, const uint8_t* bytes)

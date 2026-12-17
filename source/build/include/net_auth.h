@@ -6,9 +6,17 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace netrcon
+namespace netauth
 {
 using Digest = std::array<uint8_t, 32>;
+
+inline bool equal(const Digest& digest, const uint8_t* bytes)
+{
+    unsigned difference = 0;
+    for (size_t i = 0; i < digest.size(); ++i)
+        difference |= digest[i] ^ bytes[i];
+    return difference == 0;
+}
 
 // BLAKE2s-256, with its native keyed mode (RFC 7693).
 inline Digest authenticate(const uint8_t* bytes, size_t length, const Digest* key = nullptr)

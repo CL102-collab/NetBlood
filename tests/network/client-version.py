@@ -118,7 +118,7 @@ def main():
         print("PASS: server advertises protocol/build, rejects older/newer peers, and admits a current client", flush=True)
 
         for mode, required in (("advert-newer", PROTOCOL + 1), ("advert-older", PROTOCOL - 1),
-                               ("legacy-reject", PROTOCOL - 1)):
+                               ("legacy-reject", PROTOCOL - 1), ("no-secure-join", PROTOCOL)):
             fake_port = free_port()
             fake_log = root / f"{mode}-peer.log"
             with fake_log.open("w") as output:
@@ -127,17 +127,19 @@ def main():
             peers.append(fake)
             wait_for(fake, lambda: fake_log.read_text(errors="replace"), lambda text: "listening=1" in text,
                      f"{mode} listening", args.timeout)
-            client = Game(mode, args, root, library, fake_port)
+            saved_password = {"network_cvars.cfg": b'password "unused fixture password"\n'} if mode == "no-secure-join" else None
+            client = Game(mode, args, root, library, fake_port, initial_files=saved_password)
             games.append(client)
             # Game.wait deliberately treats any rejection as a failed join;
             # this test expects rejection and instead reads the real error log.
-            expected = f"NET version mismatch client={PROTOCOL} required={required} build="
+            expected = ("NET join authentication failed: The server does not support secure join negotiation"
+                        if mode == "no-secure-join" else f"NET version mismatch client={PROTOCOL} required={required} build=")
             diagnostic = wait_for(client.process, client.text,
                                   lambda text: expected in text,
                                   f"{mode} actionable version mismatch", args.timeout)
             require(fake.wait(timeout=15) == 0, f"{mode}: peer failed: {fake_log.read_text()}")
             peer_text = fake_log.read_text()
-            require("version_server_disconnected=1" in peer_text and "content_ready_sent=0" in peer_text
+            require("version_server_disconnected=1" in peer_text and "hello_sent=0" in peer_text and "content_ready_sent=0" in peer_text
                     and "ready_sent=0" in peer_text and "commands_sent=0" in peer_text,
                     f"{mode}: incompatible connection reached admission/gameplay")
             if mode == "legacy-reject":

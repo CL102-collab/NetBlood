@@ -3,6 +3,7 @@
 #define UNREFERENCED_PARAMETER(value) ((void)(value))
 #define ENET_IMPLEMENTATION
 #include "enet.h"
+#include "net_join_auth.h"
 #include "netprotocol.h"
 #include "../../source/rr/src/rnet.h"
 #include <cstdio>
@@ -36,10 +37,24 @@ int main(int argc, char** argv)
         uint32_t magic = in.u32(), protocol = in.u32(), map = in.u32(), tick = in.u32(); uint8_t type = in.u8();
         if (magic == 0x314d4e52 && protocol == rnet::Protocol && type == rnet::Hello)
         {
-            netwire::Writer out; out.u32(magic); out.u32(protocol); out.u32(map); out.u32(tick); out.u8(rnet::Authenticate);
-            out.u32(protocol); out.text("Holder" + std::to_string(event.peer->incomingPeerID), 31); out.text("fixture-password", 128);
-            ENetPacket* packet = enet_packet_create(out.data.data(), out.data.size(), ENET_PACKET_FLAG_RELIABLE);
-            enet_peer_send(event.peer, 0, packet);
+            in.u32(); in.text(128);
+            netjoin::Nonce nonce{};
+            if (in.u8() != rnet::JoinAuthenticationVersion || in.u8() != 1 || !in.bytes(nonce.data(), nonce.size()) || !in.end())
+            {
+                std::fprintf(stderr, "Invalid server password challenge\n");
+                stop = true;
+            }
+            else
+            {
+                netwire::Writer out; out.u32(magic); out.u32(protocol); out.u32(map); out.u32(tick); out.u8(rnet::AuthenticateProof);
+                size_t const transcriptOffset = out.data.size();
+                out.u32(protocol); out.text("Holder" + std::to_string(event.peer->incomingPeerID), 31);
+                auto const proof = netjoin::makeProof(netjoin::Game::Rednukem, "fixture-password", nonce,
+                    out.data.data() + transcriptOffset, out.data.size() - transcriptOffset);
+                out.bytes(proof.data(), proof.size());
+                ENetPacket* packet = enet_packet_create(out.data.data(), out.data.size(), ENET_PACKET_FLAG_RELIABLE);
+                enet_peer_send(event.peer, 0, packet);
+            }
         }
         else if (magic == 0x314d4e52 && type == rnet::Welcome)
         {

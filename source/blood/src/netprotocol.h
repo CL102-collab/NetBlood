@@ -12,6 +12,10 @@ namespace netwire
 {
 constexpr uint32_t Magic      = 0x314e424e;  // NBN1
 constexpr uint32_t Version    = 11;
+constexpr uint32_t JoinConnectTag = 0x4e4a0000u;
+constexpr uint32_t JoinConnectVersionMask = 0xffffu;
+constexpr uint32_t JoinConnectData = JoinConnectTag | Version;
+static_assert((Version & ~JoinConnectVersionMask) == 0, "ENet connect data needs room for the join tag");
 constexpr uint32_t LegacyDemoVersion = 9;
 constexpr uint32_t PreviousDemoVersion = 10;
 constexpr unsigned WeaponCount = 14; // Includes None; valid indices are 0..13.
@@ -50,6 +54,7 @@ enum Type : uint32_t
     RequestAddon,
     AddonData,
     AddonReady,
+    JoinChallenge, // Live password negotiation before the version advertisement.
     TypeCount
 };
 // Build angles wrap at 2048<<16. Normalize before signed game arithmetic.

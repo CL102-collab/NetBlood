@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Optional plaintext credentials appended to the client Hello packet.
+// Join password policy and the Hello proof extension.
 #pragma once
 
-#include "netprotocol.h"
-#include <utility>
+#include <cstddef>
+#include <cstdint>
+#include <string>
 
 namespace netpassword
 {
@@ -11,6 +12,10 @@ constexpr size_t MaxBytes = 128;
 constexpr const char* MissingReason = "Server password required";
 constexpr const char* IncorrectReason = "Incorrect server password";
 constexpr const char* InvalidReason = "Invalid server password";
+constexpr const char* ChangedReason = "Server password settings changed. Reconnect to authenticate.";
+constexpr const char* UpgradeClientReason = "Secure join password authentication is required. Update your game and reconnect.";
+constexpr const char* UnavailableReason = "Server password authentication is unavailable. Try again later.";
+constexpr uint32_t ProofTag = 0x3141504eu; // NPA1
 
 inline bool validate(const std::string& password, std::string& error)
 {
@@ -29,34 +34,8 @@ inline bool validate(const std::string& password, std::string& error)
     return true;
 }
 
-inline bool writeExtension(netwire::Writer& writer, const std::string& password)
-{
-    std::string error;
-    if (!validate(password, error)) return false;
-    // Preserve the original Hello layout when no credential is configured.
-    if (!password.empty()) writer.text(password, MaxBytes);
-    return true;
-}
-
-inline bool readExtension(netwire::Reader& reader, std::string& password)
-{
-    std::string candidate = reader.pos < reader.size ? reader.text(MaxBytes) : std::string();
-    std::string error;
-    if (!reader.end() || !validate(candidate, error)) return false;
-    password = std::move(candidate);
-    return true;
-}
-
-enum class CheckResult { Accepted, Missing, Incorrect };
-
-inline CheckResult check(const std::string& required, const std::string& supplied)
-{
-    if (required.empty() || required == supplied) return CheckResult::Accepted;
-    return supplied.empty() ? CheckResult::Missing : CheckResult::Incorrect;
-}
-
 inline bool isRejection(const std::string& reason)
 {
-    return reason == MissingReason || reason == IncorrectReason || reason == InvalidReason;
+    return reason == MissingReason || reason == IncorrectReason || reason == InvalidReason || reason == ChangedReason;
 }
 }

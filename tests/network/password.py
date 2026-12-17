@@ -235,9 +235,10 @@ def main():
 
     try:
         open_server, open_port = server("default-open", initial=saved("remembered client password"))
-        for mode in ("open-missing", "open-empty"):
-            probe(mode, open_port, mode)
-        guest = client("open-client", open_port)
+        probe("open-missing", open_port, "open-missing")
+        probe("open-plaintext", open_port, "open-plaintext", "unused client password")
+        probe("open-legacy-client", open_port, "legacy-client")
+        guest = client("open-client", open_port, initial=saved("unused client password"))
         joined(guest)
         result["phases"]["saved-client-password-does-not-lock-server"] = True
         guest.stop()
@@ -269,6 +270,7 @@ def main():
 
         protected, port = server("protected", "open sesame", saved("incorrect remembered value"))
         for mode, credential in (("missing", ""), ("empty", ""), ("wrong", "wrong"),
+                                 ("legacy-client", ""), ("plaintext", "open sesame"),
                                  ("case-sensitive", "Open Sesame"), ("truncated", ""),
                                  ("oversized", ""), ("nul", ""), ("control", ""),
                                  ("trailing", "open sesame"), ("rejected-bypass", "wrong"),

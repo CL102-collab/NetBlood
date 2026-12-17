@@ -13,10 +13,9 @@ require the same base game edition across players. Duke Nukem 64, NAM/NAPALM,
 World War II GI, and Deer Huntin' are outside this multiplayer port's scope.
 Their existing offline modes remain available.
 
-Servers require validation revision `1` or newer for every map. Revision `1`
-includes updated map and snapshot validators. Earlier protocol 2 clients without
-a revision count as revision `0`. The server rejects their join before offering
-map content and tells them to update Rednukem.
+Servers require validation revision `1` or newer for the map and snapshot
+validators, along with the current join handshake. Servers reject outdated
+clients before offering map content and tell them to update Rednukem.
 
 The automated live-game checks use Duke shareware assets with generated test
 maps and CON scripts. RR/RRRA state paths have been reviewed
@@ -75,9 +74,11 @@ or with `cl_autoaim 0` to turn it off. The other three modes apply to every play
 **Multiplayer → Join a Game** accepts a server address, port, and optional masked
 password. Protected connections, including Discord invitations and URI links,
 open a password prompt when needed. Submit the password to retry, or press
-Escape to cancel. The console equivalent is `password "example password"`;
-`password ""` clears it. Passwords support up to 128 bytes and travel over the
-game connection without encryption; they are never embedded in join links.
+Escape to cancel. The console command `password "example password"` sets it,
+and `password ""` clears it. Passwords support up to 128 bytes. Clients joining
+a protected server authenticate with a one-use challenge, so the join password
+stays off the network. Live multiplayer requires the new join handshake on
+both the client and the server.
 
 A dedicated server loads the required game assets but creates no game window
 or audio device. It reserves no player slot and keeps running when everyone

@@ -35,6 +35,7 @@
 #include <limits>
 #include <sstream>
 #ifndef NETCODE_DISABLE
+#include "net_join_auth.h"
 #include "netmaster.h"
 #include "netrcon.h"
 #ifndef _WIN32
@@ -48,10 +49,12 @@ constexpr uint32_t Magic = 0x314d4e52; // RNM1: deliberately distinct from Blood
 constexpr size_t HeaderSize = 17;
 constexpr size_t MaxPacketBytes = MaxMessage + 4096; // Codec and envelope overhead.
 constexpr unsigned HistorySize = 32;
+constexpr uint32_t HandshakeTimeoutMs = 15000;
 struct Command { uint32_t sequence = 0; input_t input{}; };
 struct Slot {
     ENetPeer* peer = nullptr;
-    uint16_t validationRevision = 0;
+    netjoin::Challenge joinChallenge;
+    bool authenticationAttempted = false;
     bool authenticated = false, ready = false, contentPrepared = false, hasJoined = false;
     uint32_t joined = 0, lastInput = 0, applied = 0, acknowledged = 0, rateAt = 0;
     unsigned rateCount = 0;
@@ -69,7 +72,7 @@ bool pumping = false, loading = false, isPlayback = false;
 int capacity = MAXPLAYERS, local = 0, recordView = -1;
 int32_t packetCopies = 1, snapshotRate = 20;
 uint32_t generation = 0, serverTick = 0, snapshotSequence = 0, inputSequence = 0;
-uint32_t connectStart = 0, playbackStart = 0, lastApplied = 0;
+uint32_t connectPhaseStart = 0, playbackStart = 0, lastApplied = 0;
 uint32_t recordedSnapshot = 0;
 uint32_t loadedMapCrc = 0, playbackMapCrc = 0;
 double nextTick = 0, nextSnapshot = 0;
@@ -83,6 +86,7 @@ char serverPassword[sizeof(g_netPassword)] = {};
 std::string passwordRetryAddress;
 bool passwordPromptQueued = false, passwordWasIncorrect = false;
 bool mapQueued = false, freshMap = false, haveWelcome = false, transportConnected = false;
+bool joinAuthSent = false, joinAuthRequiresProof = false;
 bool recordWelcomePending = false, recordWelcomeRebase = false, playbackFinished = false;
 bool recordMapPending = false;
 bool autoRecordAttempted = false, automaticRecording = false;
@@ -412,8 +416,15 @@ void snapshots() {
         if (recordView >= 0) rememberSnapshot(history[seq % HistorySize], slots[recordView].applied);
     }
 }
+void failJoinPassword(bool incorrect)
+{
+    passwordRetryAddress = remote;
+    passwordPromptQueued = true;
+    passwordWasIncorrect = incorrect;
+    fail(incorrect ? "Incorrect server password" : "Server password required");
+}
 void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = nullptr) {
-    if (size < HeaderSize || size > MaxPacketBytes) return;
+    if (size < HeaderSize || size > MaxPacketBytes || (client() && !pendingError.empty())) return;
     if (server()) {
         if (!validSlot(sender) || source != slots[sender].peer || size > 4096) return;
         Slot& slot = slots[sender];
@@ -427,19 +438,32 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
     uint8_t const type = head.u8();
     std::vector<uint8_t> body(bytes + HeaderSize, bytes + size);
     netwire::Reader in(body.data(), body.size());
-    if (protocol != Protocol && (playback() || (type != Hello && type != Reject && type != Authenticate))) return;
+    bool const handshake = type == Hello || type == Reject || type == Authenticate || type == AuthenticateProof;
+    if (protocol != Protocol && (playback() || !handshake)) return;
     if (server()) {
         if (!validSlot(sender) || source != slots[sender].peer) return;
         auto& slot = slots[sender];
-        if (type == Authenticate) {
-            if (slot.authenticated) return;
+        if (type == Authenticate || type == AuthenticateProof) {
+            if (slot.authenticated || slot.authenticationAttempted) return;
+            slot.authenticationAttempted = true;
+            auto challenge = slot.joinChallenge;
+            slot.joinChallenge = {};
+            bool const protectedServer = serverPassword[0] != '\0';
+            bool const proofSubmitted = type == AuthenticateProof;
+            if (protectedServer != proofSubmitted) {
+                reject(sender, protectedServer ? "A password proof is required for this server." : "This server does not require a password proof.");
+                return;
+            }
             uint32_t const version = in.u32();
-            std::string const name = in.text(31), password = in.text(128);
+            std::string const name = in.text(31);
+            size_t const transcriptBytes = in.pos;
+            netjoin::Proof proof{};
+            if (proofSubmitted) in.bytes(proof.data(), proof.size());
             if (!in.end()) { reject(sender, "Invalid authentication packet"); return; }
-            if (version != Protocol) { reject(sender, "Network protocol mismatch. Update Rednukem and reconnect."); return; }
-            if (password != serverPassword) { reject(sender, password.empty() ? "Server password required" : "Incorrect server password"); return; }
-            if (slot.validationRevision < ValidationRevision) {
-                reject(sender, "Update Rednukem to join (validation revision " + std::to_string(ValidationRevision) + " required).");
+            if (version != Protocol || protocol != Protocol) { reject(sender, "Network protocol mismatch. Update Rednukem and reconnect."); return; }
+            if (proofSubmitted && !challenge.consume(timerGetTicks(), netjoin::Game::Rednukem, serverPassword,
+                body.data(), transcriptBytes, proof)) {
+                reject(sender, "Incorrect server password");
                 return;
             }
             std::string clean = name;
@@ -504,28 +528,51 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
     }
     if (!client() && !playback()) return;
     if (type == Hello) {
+        if (!client() || joinAuthSent) return;
         uint32_t const version = in.u32(); std::string const build = in.text(128);
-        if (!in.end()) { fail("Invalid server version announcement"); return; }
-        if (version != Protocol) {
+        if (!in.ok) { fail("Invalid server version announcement"); return; }
+        if (version != Protocol || protocol != Protocol) {
             fail("Client protocol " + std::to_string(Protocol) + ", server requires " + std::to_string(version) + " (" + build + "). Update " + (version > Protocol ? "Rednukem" : "the server") + " and reconnect."); return;
         }
+        uint8_t const authenticationVersion = in.u8();
+        uint8_t const requirement = in.u8();
+        if (authenticationVersion != JoinAuthenticationVersion || requirement > 1) {
+            fail("Update the server to a Rednukem build that supports password challenges.");
+            return;
+        }
+        netjoin::Nonce nonce{};
+        bool const passwordRequired = requirement == 1;
+        if (passwordRequired) in.bytes(nonce.data(), nonce.size());
+        if (!in.end()) { fail("Invalid server authentication announcement"); return; }
+        if (passwordRequired && !g_netPassword[0]) { failJoinPassword(false); return; }
         netwire::Writer out; out.u32(Protocol);
-        out.text(szPlayerName, 31); out.text(g_netPassword, 128);
-        transmit(g_netClientPeer, Authenticate, out.data, true); return;
+        out.text(szPlayerName, 31);
+        if (passwordRequired) {
+            auto const proof = netjoin::makeProof(netjoin::Game::Rednukem, g_netPassword, nonce, out.data.data(), out.data.size());
+            out.bytes(proof.data(), proof.size());
+        }
+        if (!transmit(g_netClientPeer, passwordRequired ? AuthenticateProof : Authenticate, out.data, true)) {
+            fail("Could not send join authentication.");
+            return;
+        }
+        joinAuthSent = true;
+        joinAuthRequiresProof = passwordRequired;
+        connectPhaseStart = timerGetTicks();
+        return;
     }
     if (type == Reject) {
         std::string reason = in.text(1024);
         if (in.end()) {
-            if (!haveWelcome && (reason == "Server password required" || reason == "Incorrect server password")) {
-                passwordRetryAddress = remote;
-                passwordPromptQueued = true;
-                passwordWasIncorrect = reason == "Incorrect server password";
+            if (client() && joinAuthRequiresProof && !haveWelcome && (reason == "Server password required" || reason == "Incorrect server password")) {
+                failJoinPassword(reason == "Incorrect server password");
+                return;
             }
             fail(reason);
         }
         return;
     }
     if (type == Welcome) {
+        if (client() && !joinAuthSent) { fail("Server sent a map announcement before authentication."); return; }
         int const player = in.u8(), maximum = in.u8();
         uint32_t const variant = in.u32(), script = in.u32();
         int const volume = in.u16(), level = in.u16(), skill = in.u16();
@@ -769,7 +816,7 @@ void beginConnect() {
     if (!g_netClientPeer) { disconnect("Could not connect to server"); return; }
     enet_peer_timeout(g_netClientPeer, 16, 10000, 30000);
     running = true; g_networkMode = NET_CLIENT;
-    connectStart = timerGetTicks(); transportConnected = false;
+    connectPhaseStart = timerGetTicks(); transportConnected = false;
     loaded = false; lastError.clear(); nextTick = timerGetFractionalTicks();
     OSD_Printf("NET connecting %s\n", target.c_str());
 }
@@ -909,6 +956,10 @@ void broadcast(uint8_t type, const std::vector<uint8_t>& data, bool reliable) {
 void fail(const std::string& reason) { pendingError = reason; }
 void reject(int p, const std::string& reason) {
     if (!validSlot(p) || !slots[p].peer) return;
+    if (!slots[p].authenticated) {
+        slots[p].authenticationAttempted = true;
+        slots[p].joinChallenge = {};
+    }
     netwire::Writer out; out.text(reason, 1024);
     transmit(slots[p].peer, Reject, out.data, true);
     enet_peer_disconnect_later(slots[p].peer, 1);
@@ -1034,6 +1085,7 @@ static void resetSession(const std::string& reason, bool returnToMain) {
     }
     g_netServer = g_netClient = nullptr; g_netClientPeer = nullptr;
     running = loaded = isPlayback = haveWelcome = transportConnected = false;
+    joinAuthSent = joinAuthRequiresProof = false;
     loadedMapCrc = playbackMapCrc = 0;
     playbackFirstMap.clear();
     demoControl = PlaybackControl{};
@@ -1129,13 +1181,35 @@ void pump() {
                     int p = 0;
                     while (p < capacity && (slots[p].peer || slots[p].authenticated)) ++p;
                     if (p == capacity) { netwire::Writer out; out.text("Server full", 1024); transmit(event.peer, Reject, out.data, true); enet_peer_disconnect_later(event.peer, 2); continue; }
-                    slots[p] = Slot{}; slots[p].peer = event.peer; slots[p].lastInput = timerGetTicks();
-                    if ((event.data & 0xffff0000u) == ValidationRevisionTag)
-                        slots[p].validationRevision = uint16_t(event.data);
+                    auto& slot = slots[p];
+                    slot = Slot{}; slot.peer = event.peer; slot.lastInput = timerGetTicks();
+                    bool const versioned = (event.data & 0xffff0000u) == ValidationRevisionTag;
+                    bool const supportsProof = versioned && (event.data & JoinProofConnectBit);
+                    uint16_t const validationRevision = versioned ? uint16_t(event.data) & ~JoinProofConnectBit : 0;
                     event.peer->data = reinterpret_cast<void*>(intptr_t(p + 1));
                     enet_peer_timeout(event.peer, 16, 10000, 30000);
-                    netwire::Writer out; out.u32(Protocol); out.text(s_buildRev, 128); transmit(event.peer, Hello, out.data, true);
-                } else { transportConnected = true; OSD_Printf("NET transport connected\n"); }
+                    // Legacy clients send a credential after Hello, so reject before sending it.
+                    if (validationRevision < ValidationRevision || !supportsProof) {
+                        reject(p, validationRevision < ValidationRevision
+                            ? "Update Rednukem to join (validation revision " + std::to_string(ValidationRevision) + " required)."
+                            : "Update Rednukem to join servers that support password challenges.");
+                        continue;
+                    }
+                    bool const passwordRequired = serverPassword[0] != '\0';
+                    if (passwordRequired && !slot.joinChallenge.issue(slot.lastInput)) {
+                        reject(p, "Server could not generate a password challenge.");
+                        continue;
+                    }
+                    netwire::Writer out; out.u32(Protocol); out.text(s_buildRev, 128);
+                    out.u8(JoinAuthenticationVersion);
+                    out.u8(passwordRequired ? 1 : 0);
+                    if (passwordRequired) out.bytes(slot.joinChallenge.nonce.data(), slot.joinChallenge.nonce.size());
+                    transmit(event.peer, Hello, out.data, true);
+                } else {
+                    transportConnected = true;
+                    connectPhaseStart = timerGetTicks();
+                    OSD_Printf("NET transport connected\n");
+                }
             } else if (event.type == ENET_EVENT_TYPE_RECEIVE) {
                 ++received;
                 int p = server() ? int(intptr_t(event.peer->data)) - 1 : -1;
@@ -1146,11 +1220,19 @@ void pump() {
                 else if (pendingError.empty()) fail(lastError.empty() ? "Server disconnected" : lastError);
             }
         }
-        if (server()) for (int p = 0; p < capacity; ++p) if (slots[p].peer && !slots[p].authenticated && timerGetTicks() - slots[p].lastInput > 15000) reject(p, "Authentication timed out");
+        if (server()) for (int p = 0; p < capacity; ++p)
+            if (slots[p].peer && !slots[p].authenticated && !slots[p].authenticationAttempted &&
+                timerGetTicks() - slots[p].lastInput > HandshakeTimeoutMs) reject(p, "Authentication timed out");
     }
     if (server() && dedicated()) netrcon::pumpServer(g_netServer, executeRcon);
-    if (client() && !transportConnected && timerGetTicks() - connectStart > 15000)
-        fail("No response from server. Check its address and UDP port forwarding; STUN cannot bypass restrictive NAT or CGNAT.");
+    if (client() && !haveWelcome && pendingError.empty() && timerGetTicks() - connectPhaseStart > HandshakeTimeoutMs) {
+        if (!transportConnected)
+            fail("No response from server. Check its address and UDP port forwarding; STUN cannot bypass restrictive NAT or CGNAT.");
+        else if (!joinAuthSent)
+            fail("Server did not announce join authentication.");
+        else
+            fail("Server did not complete join authentication.");
+    }
     if (playback() && !rules::cinematicPlaying()) {
         if (demoControl.state.active) pumpDemoTool();
         else {

@@ -2,6 +2,7 @@
 #define UNREFERENCED_PARAMETER(value) ((void)(value))
 #define ENET_IMPLEMENTATION
 #include "enet.h"
+#include "net_join_auth.h"
 #include "netassets.h"
 #include "netaddon.h"
 #include <algorithm>
@@ -17,6 +18,7 @@ using Clock = std::chrono::steady_clock;
 using Bytes = std::vector<uint8_t>;
 constexpr uint32_t ServerInfoMagic = 0x3156424eu; // Stable NBV1, independent of gameplay version.
 constexpr uint32_t ServerInfoSchema = 1;
+constexpr uint32_t JoinProofTag = 0x3141504eu;
 void check(bool condition, const char *message)
 { if (!condition) throw std::runtime_error(message); }
 struct Message {
@@ -31,8 +33,9 @@ struct Endpoint {
     unsigned advertisements = 0, messagesBeforeAdvertisement = 0;
     uint32_t requiredProtocol = 0;
     std::string serverBuild;
-    bool disconnected = false;
-    Endpoint(unsigned port, bool server, uint32_t version = netwire::Version) : wireVersion(version) {
+    netjoin::Nonce joinNonce{};
+    bool disconnected = false, negotiationReceived = false, passwordRequired = false;
+    Endpoint(unsigned port, bool server, uint32_t version = netwire::Version, bool secureJoin = true) : wireVersion(version) {
         ENetAddress address = {};
         char loopback[] = "127.0.0.1";
         check(enet_address_set_host(&address, loopback) == 0, "loopback address");
@@ -43,7 +46,7 @@ struct Endpoint {
         host->packetCopies = 3;
         host->maximumPacketSize = netwire::MaxPayload + netwire::HeaderSize;
         if (!server) {
-            peer = enet_host_connect(host, &address, 3, version);
+            peer = enet_host_connect(host, &address, 3, secureJoin ? netwire::JoinConnectTag | version : version);
             check(peer != nullptr, "create peer");
             const auto deadline = Clock::now() + std::chrono::seconds(10);
             bool connected = false;
@@ -115,6 +118,15 @@ struct Endpoint {
         const bool valid = netwire::decode(wire.data(), wire.size(), message.header, body);
         if (valid) message.body.assign(body.data, body.data + body.size);
         check(valid, "invalid response envelope");
+        if (message.header.type == netwire::JoinChallenge) {
+            check(!advertisements && !negotiationReceived, "join negotiation did not precede the advertisement");
+            const uint8_t required = body.u8();
+            check(required <= 1 && (!required || body.bytes(joinNonce.data(), joinNonce.size())) && body.end(),
+                  "invalid join negotiation");
+            negotiationReceived = true;
+            passwordRequired = required != 0;
+            return false;
+        }
         if (!advertisements) ++messagesBeforeAdvertisement;
         return true;
     }
@@ -126,6 +138,22 @@ struct Endpoint {
             check(!disconnected, "disconnected before response");
         }
         throw std::runtime_error("response timeout");
+    }
+    void waitForAdvertisement() {
+        const auto deadline = Clock::now() + std::chrono::seconds(10);
+        while (!advertisements && Clock::now() < deadline) {
+            Message message;
+            check(!poll(message) && !disconnected, "unexpected server response before advertisement");
+        }
+        check(advertisements == 1, "server advertisement timeout");
+    }
+    void waitForConnection() {
+        const auto deadline = Clock::now() + std::chrono::seconds(10);
+        while (!peer && Clock::now() < deadline) {
+            Message message;
+            check(!poll(message) && !disconnected, "unexpected packet before connection");
+        }
+        check(peer != nullptr, "client connection timeout");
     }
     void silence(unsigned milliseconds) {
         const auto deadline = Clock::now() + std::chrono::milliseconds(milliseconds);
@@ -179,6 +207,7 @@ void versionProbe(unsigned port, uint32_t version) {
           "server did not advertise its required protocol and build");
     check(version == netwire::Version || (rejected && client.disconnected),
           "incompatible client was not explicitly rejected and disconnected");
+    check(client.negotiationReceived == (version == netwire::Version), "incorrect join negotiation for protocol version");
     std::printf("advertisement=1 schema=1 required_protocol=%u client_protocol=%u build=\"%s\" gameplay_messages=0\n",
                 client.requiredProtocol, version, client.serverBuild.c_str());
     if (rejected)
@@ -186,9 +215,10 @@ void versionProbe(unsigned port, uint32_t version) {
 }
 
 void versionServer(unsigned port, const std::string &mode) {
-    check(mode == "advert-newer" || mode == "advert-older" || mode == "legacy-reject",
+    check(mode == "advert-newer" || mode == "advert-older" || mode == "legacy-reject" || mode == "no-secure-join",
           "unknown version server mode");
-    const uint32_t required = mode == "advert-newer" ? netwire::Version + 1 : netwire::Version - 1;
+    const uint32_t required = mode == "no-secure-join" ? netwire::Version
+        : mode == "advert-newer" ? netwire::Version + 1 : netwire::Version - 1;
     Endpoint server(port, true);
     std::printf("listening=1 mode=%s required_protocol=%u\n", mode.c_str(), required);
     std::fflush(stdout);
@@ -218,7 +248,8 @@ void versionServer(unsigned port, const std::string &mode) {
         }
     }
     check(sent && server.disconnected, "client did not disconnect after protocol incompatibility");
-    check(server.remoteVersion == netwire::Version, "test client advertised an unexpected protocol");
+    check(server.remoteVersion == netwire::JoinConnectData, "test client advertised an unexpected protocol or join tag");
+    check(hellos == 0, "client sent Hello without compatible join negotiation");
     std::printf("version_server_disconnected=1 expected_protocol=%u client_protocol=%u hello_sent=%u "
                 "content_ready_sent=0 ready_sent=0 commands_sent=0\n",
                 required, server.remoteVersion, hellos);
@@ -267,26 +298,22 @@ uint32_t manifest(const Message &message) {
     return fingerprint;
 }
 void passwordProbe(unsigned port, const std::string &mode, const std::string &password) {
-    Endpoint client(port, false);
+    Endpoint client(port, false, netwire::Version, mode != "legacy-client");
+    client.waitForAdvertisement();
+    check(client.negotiationReceived == (mode != "legacy-client"), "incorrect secure join negotiation");
+    if (client.negotiationReceived)
+        check(client.passwordRequired == (mode != "open-missing" && mode != "open-plaintext"),
+              "unexpected server password policy");
     Bytes request = hello(0);
-    netwire::Writer extension;
-    // Encode independently of the production password parser. Empty passwords
-    // normally omit the extension, but an explicit zero-length field is valid.
-    if (mode != "missing" && mode != "open-missing" && mode != "bypass") {
-        if (mode == "truncated") {
-            extension.u16(10); extension.u8('x');
-        } else if (mode == "oversized") {
-            extension.text(std::string(129, 'x'), 129);
-        } else if (mode == "nul") {
-            extension.text(std::string("open\0sesame", 11), 128);
-        } else if (mode == "control") {
-            extension.text("open\nsesame", 128);
-        } else {
-            extension.text(mode == "empty" ? "" : password, 128);
-            if (mode == "trailing") extension.u8('x');
-        }
-        request.insert(request.end(), extension.data.begin(), extension.data.end());
-    }
+    auto const signedHello = [&](const std::string& credential) {
+        auto body = hello(0);
+        auto const proof = netjoin::makeProof(netjoin::Game::NBlood, credential, client.joinNonce, body.data(), body.size());
+        netwire::Writer extension;
+        extension.u32(JoinProofTag);
+        extension.bytes(proof.data(), proof.size());
+        body.insert(body.end(), extension.data.begin(), extension.data.end());
+        return body;
+    };
     if (mode == "bypass") {
         netwire::Writer ready; ready.u32(0); ready.u32(0);
         client.send(netwire::AddonReady, ready.data);
@@ -295,17 +322,26 @@ void passwordProbe(unsigned port, const std::string &mode, const std::string &pa
         client.send(netwire::Ready, ready.data);
         client.send(netwire::RequestMap, ready.data);
         client.silence(500);
-        extension.text(password, 128);
+    }
+    if (mode == "accepted" || mode == "bypass" || mode == "wrong" || mode == "case-sensitive"
+        || mode == "truncated" || mode == "trailing" || mode == "rejected-bypass") {
+        request = signedHello(password);
+        if (mode == "truncated") request.pop_back();
+        if (mode == "trailing") request.push_back('x');
+    } else if (mode != "missing" && mode != "open-missing") {
+        // Even a well-formed legacy plaintext extension is never accepted.
+        netwire::Writer extension;
+        if (mode == "oversized") extension.text(std::string(129, 'x'), 129);
+        else if (mode == "nul") extension.text(std::string("open\0sesame", 11), 128);
+        else if (mode == "control") extension.text("open\nsesame", 128);
+        else extension.text(password, 128);
         request.insert(request.end(), extension.data.begin(), extension.data.end());
     }
-    client.send(netwire::Hello, request);
+    if (mode != "legacy-client") client.send(netwire::Hello, request);
     if (mode == "rejected-bypass") {
         // All packets are queued before servicing the rejection: later Hello
         // and readiness messages must not revive a rejected ENet peer.
-        Bytes correct = hello(0);
-        extension.data.clear(); extension.text("open sesame", 128);
-        correct.insert(correct.end(), extension.data.begin(), extension.data.end());
-        client.send(netwire::Hello, correct);
+        client.send(netwire::Hello, signedHello("open sesame"));
         netwire::Writer ready; ready.u32(0); ready.u32(0);
         client.send(netwire::AddonReady, ready.data);
         client.send(netwire::RequestAddon, ready.data);
@@ -314,7 +350,7 @@ void passwordProbe(unsigned port, const std::string &mode, const std::string &pa
         client.send(netwire::RequestMap, ready.data);
     }
     const Message response = client.receive();
-    if (mode == "accepted" || mode == "bypass" || mode == "open-empty" || mode == "open-missing") {
+    if (mode == "accepted" || mode == "bypass" || mode == "open-missing") {
         manifest(approveAddon(client, response, 0));
         std::printf("password_accepted=1 addon_manifest=1 content_manifest=1 preauth_bypass=%u\n", mode == "bypass");
         return;
@@ -453,6 +489,9 @@ void probe(unsigned port, const std::string &mode, uint32_t fingerprint, const c
 void fakeServer(unsigned port, const std::string &mode) {
     Endpoint server(port, true);
     std::puts("listening=1"); std::fflush(stdout);
+    server.waitForConnection();
+    server.send(netwire::JoinChallenge, {0});
+    server.sendWire(advertisement(netwire::Version, "content-handshake-fixture"));
     const Message request = server.receive(30);
     check(request.header.type == netwire::Hello, "client did not send Hello");
     netwire::Reader helloReader(request.body.data(), request.body.size());
@@ -462,7 +501,6 @@ void fakeServer(unsigned port, const std::string &mode) {
     // Faults in the content manifest are tested after the mandatory addon
     // gate. A stock profile requires no download or process restart.
     if (mode != "old-reject" && mode != "no-manifest") {
-        server.sendWire(advertisement(netwire::Version, "content-handshake-fixture"));
         netaddon::Profile profile;
         profile.name = "Blood";
         netaddon::Selection ini;
