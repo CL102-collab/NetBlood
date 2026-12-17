@@ -12,7 +12,7 @@
 #include <vector>
 
 namespace rnet { namespace audio { namespace {
-enum Kind { Play, Stop, StopAll, Pitch, WeaponSoundTag, WeaponSoundSupport };
+enum Kind { Play, Stop, StopAll, Pitch, WeaponSoundTag };
 struct Voice {
     int number=0,emitter=-1,tile=-1,owner=-1,pitch=0;
     bool loop=false,valid=true;
@@ -37,8 +37,6 @@ std::array<uint32_t,MAXSOUNDS> predictedCount{}, suppressedCount{};
 std::vector<Voice> voices,pending;
 std::deque<PredictedWeaponSound> predictedWeaponSounds;
 TaggedWeaponSound taggedWeaponSound;
-std::array<_ENetPeer*, MAXPLAYERS> weaponSoundClients{};
-bool weaponSoundSupported = false;
 int weaponSoundPlayer = -1, weaponSoundNumber = -1;
 uint32_t weaponSoundSequence = 0;
 std::array<uint32_t,MAXPLAYERS> lastTaunt{};
@@ -98,19 +96,10 @@ bool mineEmitter(Voice const& v, int shooter)
 {
     return v.number == LASERTRIP_ONWALL && v.emitter >= 0 && v.tile == TRIPBOMB && v.owner == shooter;
 }
-void announceWeaponSoundSupport(int player)
-{
-    netwire::Writer out;
-    out.u32(mapSerial()); out.u8(WeaponSoundSupport);
-    if (server()) sendUnrecorded(player, Event, out.data);
-    else send(-1, Event, out.data);
-}
 void tagWeaponSound(Voice const& v)
 {
-    if (!weaponSoundSequence || v.loop || v.emitter < 0 || unsigned(weaponSoundPlayer) >= MAXPLAYERS)
+    if (!weaponSoundSequence || v.loop || v.emitter < 0 || !peer(weaponSoundPlayer))
         return;
-    auto *const connection = weaponSoundClients[weaponSoundPlayer];
-    if (!connection || connection != peer(weaponSoundPlayer)) return;
     int const shooter = playerEmitter(weaponSoundPlayer);
     if (shooter < 0) return;
 
@@ -118,7 +107,6 @@ void tagWeaponSound(Voice const& v)
         : (v.emitter == shooter && v.number == RPG_SHOOT) || mineEmitter(v, shooter);
     if (!matches) return;
 
-    // Older clients ignore this optional record and still receive the usual Play.
     // Both records use the ordered reliable channel, so the tag belongs to the next Play.
     netwire::Writer out;
     out.u32(mapSerial()); out.u8(WeaponSoundTag); writeVoice(out, v); out.u32(weaponSoundSequence);
@@ -232,7 +220,7 @@ int playWeaponSound(int player, int number, uint32_t sequence)
 }
 void predictWeaponSound(int player, int number, uint32_t sequence)
 {
-    if (!weaponSoundSupported || !client() || !inGame() || player != localPlayer() || !sequence || !valid(number)
+    if (!client() || !inGame() || player != localPlayer() || !sequence || !valid(number)
         || (g_sounds[number].m & (SF_LOOP | SF_DTAG)))
         return;
     int const emitter = playerEmitter(player);
@@ -259,8 +247,7 @@ void reset() {
     simulation=false;
     if(!dedicated()&&(!voices.empty()||!pending.empty())){replay=true;S_StopAllSounds();replay=false;}
     voices.clear();pending.clear();startCount.fill(0);receiveCount.fill(0);playCount.fill(0);
-    predictedWeaponSounds.clear(); taggedWeaponSound = {}; weaponSoundSupported = false;
-    weaponSoundClients.fill(nullptr);
+    predictedWeaponSounds.clear(); taggedWeaponSound = {};
     predictedCount.fill(0); suppressedCount.fill(0);
     taunted.fill(false);lastTaunt.fill(0);started=received=audible=expired=taunts=0;
 }
@@ -343,8 +330,6 @@ void deleted(int emitter) {
 }
 void ready(int p) {
     if (!server() || unsigned(p) >= MAXPLAYERS) return;
-    // ENet can reuse the same peer storage for a later occupant of this slot.
-    weaponSoundClients[p] = nullptr;
     send(p, Baseline, demoState());
 }
 void snapshot() {
@@ -365,27 +350,12 @@ bool handle(int sender,uint8_t type,const std::vector<uint8_t>& body) {
         else {int who=in.u8();if(sender==-1&&in.end()&&number>=1&&number<=10&&who>=0&&who<MAXPLAYERS){++taunts;G_StartRTS(number,0);}}
         return true;
     }
-    if (server()) {
-        if (type == Event && unsigned(sender) < MAXPLAYERS && rnet::playing(sender)
-            && in.u32() == mapSerial() && in.u8() == WeaponSoundSupport && in.end()) {
-            auto *const connection = peer(sender);
-            if (connection && weaponSoundClients[sender] != connection) {
-                weaponSoundClients[sender] = connection;
-                announceWeaponSoundSupport(sender);
-            }
-        }
-        return true;
-    }
-    if(sender!=-1)return true;
+    if(server()||sender!=-1)return true;
     uint32_t serial=in.u32();if(serial!=mapSerial())return true;
     if(type==Event) {
         unsigned kind=in.u8();
         TaggedWeaponSound const tag = taggedWeaponSound;
         taggedWeaponSound = {};
-        if (kind == WeaponSoundSupport) {
-            if (client() && in.end()) weaponSoundSupported = true;
-            return false;
-        }
         Voice v=readVoice(in);
         if (kind == WeaponSoundTag) {
             uint32_t const sequence = in.u32();
@@ -399,9 +369,6 @@ bool handle(int sender,uint8_t type,const std::vector<uint8_t>& body) {
         std::vector<Voice> loops;for(unsigned i=0;i<count;++i){Voice v=readVoice(in);if(!validVoice(v)||!v.loop)return true;loops.push_back(v);}
         if(!in.end())return true;
         replay=true;S_StopAllSounds();replay=false;voices=loops;pending=std::move(loops);
-        // A server has acknowledged Ready if it sends this baseline. Ask it
-        // about optional weapon tags before predicting any local weapon sound.
-        if (client() && !weaponSoundSupported) announceWeaponSoundSupport(-1);
     }
     return true;
 }

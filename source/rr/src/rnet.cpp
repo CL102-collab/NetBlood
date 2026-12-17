@@ -46,6 +46,7 @@
 namespace rnet {
 namespace {
 constexpr uint32_t Magic = 0x314d4e52; // RNM1: deliberately distinct from Blood and lockstep.
+constexpr uint32_t PacketDemoProtocol = 2;
 constexpr size_t HeaderSize = 17;
 constexpr size_t MaxPacketBytes = MaxMessage + 4096; // Codec and envelope overhead.
 constexpr unsigned HistorySize = 32;
@@ -124,7 +125,7 @@ bool beginPlayback(const char* path, std::string& error, uint64_t* duration, Net
     if (active()) { error = "Disconnect before packet demo playback."; return false; }
     if (!supportedGame()) { error = "Packet demos require Duke Nukem 3D or Redneck Rampage game data."; return false; }
     if (!netDemoStartPlayback(path, info, error, duration)) { error = "NET playback error: " + error; return false; }
-    if (info.protocolVersion != Protocol) {
+    if (info.protocolVersion != PacketDemoProtocol) {
         netDemoStopPlayback(); error = "Packet demo protocol mismatch"; return false;
     }
     playbackMapCrc = info.mapCrc;
@@ -132,14 +133,14 @@ bool beginPlayback(const char* path, std::string& error, uint64_t* duration, Net
     isPlayback = true; playbackFinished = false; local = info.localSlot; playbackStart = timerGetTicks(); lastError.clear();
     return true;
 }
-std::vector<uint8_t> envelope(uint8_t type, const std::vector<uint8_t>& body) {
+std::vector<uint8_t> envelope(uint8_t type, const std::vector<uint8_t>& body, uint32_t protocol) {
     netwire::Writer out;
-    out.u32(Magic); out.u32(Protocol); out.u32(generation); out.u32(serverTick); out.u8(type);
+    out.u32(Magic); out.u32(protocol); out.u32(generation); out.u32(serverTick); out.u8(type);
     out.bytes(body.data(), body.size()); return std::move(out.data);
 }
 bool transmit(ENetPeer* p, uint8_t type, const std::vector<uint8_t>& body, bool reliable) {
     if (!p || body.size() > MaxPacketBytes - HeaderSize) return false;
-    auto bytes = envelope(type, body);
+    auto bytes = envelope(type, body, Protocol);
     ENetPacket* packet = enet_packet_create(bytes.data(), bytes.size(), reliable ? ENET_PACKET_FLAG_RELIABLE : ENET_PACKET_FLAG_UNRELIABLE_FRAGMENT);
     if (!packet) return false;
     if (enet_peer_send(p, reliable ? 0 : (type == Input ? 1 : 2), packet) < 0) {
@@ -153,7 +154,7 @@ bool remember(uint8_t type, const std::vector<uint8_t>& body, bool rebase = fals
     if (!netDemoIsRecording() || type >= PresenceFirst || (type >= ContentFirst && type < SocialFirst)
         || ((recordMapPending || (client() && recordWelcomePending)) && type != Welcome))
         return false;
-    if (type != Welcome) return netDemoRecordPacket(serverTick, envelope(type, body), rebase, checkpointOnly);
+    if (type != Welcome) return netDemoRecordPacket(serverTick, envelope(type, body, PacketDemoProtocol), rebase, checkpointOnly);
 
     netwire::Reader in(body.data(), body.size()); netwire::Writer out;
     out.u8(in.u8()); out.u8(in.u8()); out.u32(in.u32()); out.u32(in.u32());
@@ -165,7 +166,7 @@ bool remember(uint8_t type, const std::vector<uint8_t>& body, bool rebase = fals
     out.text(client() ? content::resolveMap(name.c_str()) : name.c_str(), BMAX_PATH - 1);
     out.u32(loadedMapCrc);
     if (!checkpointOnly) recordedSnapshot = 0;  // Playback clears history on a map or viewpoint change.
-    return netDemoRecordPacket(serverTick, envelope(type, out.data), rebase, checkpointOnly);
+    return netDemoRecordPacket(serverTick, envelope(type, out.data, PacketDemoProtocol), rebase, checkpointOnly);
 }
 std::vector<uint8_t> welcome(int player);
 void rememberState(bool checkpointOnly = false) {
@@ -443,7 +444,8 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
     std::vector<uint8_t> body(bytes + HeaderSize, bytes + size);
     netwire::Reader in(body.data(), body.size());
     bool const handshake = type == Hello || type == Reject || type == Authenticate || type == AuthenticateProof;
-    if (protocol != Protocol && (playback() || !handshake)) return;
+    uint32_t const expectedProtocol = playback() ? PacketDemoProtocol : Protocol;
+    if (protocol != expectedProtocol && (playback() || !handshake)) return;
     if (server()) {
         if (!validSlot(sender) || source != slots[sender].peer) return;
         auto& slot = slots[sender];
@@ -1449,7 +1451,7 @@ static bool startRecord(const char* path, bool automatic) {
     recordView = dedicated() ? -1 : local;
     if (dedicated()) for (int p = 0; p < MAXPLAYERS; ++p) if (playing(p)) { recordView = p; break; }
     if (recordView < 0) { OSD_Printf("Recording needs an active player's viewpoint.\n"); return false; }
-    NetDemoInfo info; info.protocolVersion = Protocol; info.tickRate = TickRate; info.localSlot = recordView;
+    NetDemoInfo info; info.protocolVersion = PacketDemoProtocol; info.tickRate = TickRate; info.localSlot = recordView;
     info.mapName = client() ? content::resolveMap(currentMap.c_str()) : currentMap;
     info.mapCrc = loadedMapCrc;
 

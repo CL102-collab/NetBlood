@@ -8,9 +8,10 @@ validated world snapshots; they do not run a second copy of the gameplay
 simulation. Players can join after a level has started.
 
 This protocol is separate from NBlood's protocol and from the original
-lockstep multiplayer protocol. Live sessions use Rednukem protocol 2 and
-require the same base game edition across players. Duke Nukem 64, NAM/NAPALM,
-World War II GI, and Deer Huntin' are outside this multiplayer port's scope.
+lockstep multiplayer protocol. Live sessions use Rednukem protocol 3.
+Clients and servers must use the same live protocol version and base game
+edition. Duke Nukem 64, NAM/NAPALM, World War II GI, and Deer Huntin' are
+outside this multiplayer port's scope.
 Their existing offline modes remain available.
 
 Servers require validation revision `1` or newer for the map and snapshot
