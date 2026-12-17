@@ -343,6 +343,7 @@ void    P_AddWeapon(DukePlayer_t *pPlayer, int weaponNum, bool rememberPrevious 
 void    P_CheckWeapon(DukePlayer_t *pPlayer);
 void    P_DisplayScuba(void);
 void    P_DisplayWeapon(bool firstPerson, bool thirdPerson);
+void    P_PredictWeapon(int playerNum, DukePlayer_t &state, uint32_t inputBits, uint32_t soundCommand);
 void P_DropWeapon(int playerNum);
 int     P_FindOtherPlayer(int playerNum, int32_t *pDist);
 void    P_FragPlayer(int playerNum);

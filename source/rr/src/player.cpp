@@ -28,6 +28,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "rnet_rules.h"
 #include "rnet_snapshot.h"
 #include "rnet_social.h"
+#include "rnet_sound.h"
 #include "render_bounds.h"
 
 #ifdef __ANDROID__
@@ -2139,7 +2140,9 @@ void P_DisplayWeapon(bool firstPerson, bool thirdPerson)
         return;
     }
 
-    DukePlayer_t *const  pPlayer     = g_player[screenpeek].ps;
+    auto const *const authoritative = g_player[screenpeek].ps;
+    auto const *const predicted = rnet::predictedWeaponPlayer(screenpeek);
+    auto const *const pPlayer = predicted ? predicted : authoritative;
     const int16_t *const weaponFrame = &pPlayer->kickback_pic;
 
     if (*weaponFrame < 0)
@@ -2183,7 +2186,12 @@ void P_DisplayWeapon(bool firstPerson, bool thirdPerson)
     // A HUD added by the camera override must not advance Redneck's gameplay RNG.
     bool const addedWeaponView = overrideCamera && recordedCameraHidesWeapon;
 
-    auto const weaponView = rnet::weaponView(screenpeek);
+    bool const predictPose = predicted && (predicted->kickback_pic || predicted->curr_weapon != authoritative->curr_weapon ||
+        predicted->holster_weapon != authoritative->holster_weapon);
+    auto const weaponView = predictPose
+        ? rnet::WeaponView{predicted->last_weapon >= 0 ? predicted->last_weapon : predicted->curr_weapon,
+                           predicted->weapon_pos * predicted->weapon_pos}
+        : rnet::weaponView(screenpeek);
     int weaponX       = (160) - 90;
     int weaponY       = klabs(pPlayer->look_ang) / 9;
     int weaponYOffset = 80 - weaponView.drop;
@@ -4619,6 +4627,18 @@ static void P_Thrust(DukePlayer_t *const pPlayer, int shift)
     pPlayer->vel.y += sintable[fix16_to_int(pPlayer->q16ang)&2047] << shift;
 }
 
+static bool P_AdvanceQuickKick(DukePlayer_t &player)
+{
+    if (player.quick_kick > 0 && sprite[player.i].pal != 1)
+    {
+        player.last_quick_kick = player.quick_kick + 1;
+        return --player.quick_kick == 8;
+    }
+    if (player.last_quick_kick > 0)
+        --player.last_quick_kick;
+    return false;
+}
+
 static int32_t P_DoCounters(int playerNum)
 {
     DukePlayer_t *const pPlayer = g_player[playerNum].ps;
@@ -4845,15 +4865,8 @@ static int32_t P_DoCounters(int playerNum)
             }
         }
 
-        if (pPlayer->quick_kick > 0 && sprite[pPlayer->i].pal != 1)
-        {
-            pPlayer->last_quick_kick = pPlayer->quick_kick + 1;
-
-            if (--pPlayer->quick_kick == 8)
-                A_Shoot(pPlayer->i, KNEE);
-        }
-        else if (pPlayer->last_quick_kick > 0)
-            --pPlayer->last_quick_kick;
+        if (P_AdvanceQuickKick(*pPlayer))
+            A_Shoot(pPlayer->i, KNEE);
     }
 
     if (pPlayer->access_incs && sprite[pPlayer->i].pal != 1)
@@ -5138,7 +5151,7 @@ void P_SetCurrentWeapon(DukePlayer_t *pPlayer, int weaponNum, bool rememberPrevi
     pPlayer->curr_weapon = weaponNum;
 }
 
-void P_AddWeapon(DukePlayer_t *pPlayer, int weaponNum, bool rememberPrevious)
+static void P_AddWeaponInternal(DukePlayer_t *pPlayer, int weaponNum, bool rememberPrevious, bool predict)
 {
     int8_t curr_weapon = pPlayer->curr_weapon;
     
@@ -5219,6 +5232,9 @@ void P_AddWeapon(DukePlayer_t *pPlayer, int weaponNum, bool rememberPrevious)
     if (REALITY)
         pPlayer->dn64_372 = curr_weapon;
 
+    if (predict)
+        return;
+
     switch (DYNAMICWEAPONMAP(weaponNum))
     {
     case SLINGBLADE_WEAPON__STATIC:
@@ -5230,6 +5246,11 @@ void P_AddWeapon(DukePlayer_t *pPlayer, int weaponNum, bool rememberPrevious)
     case PISTOL_WEAPON__STATIC:       A_PlaySound(REALITY ? 4 : INSERT_CLIP, pPlayer->i); break;
                 default:      A_PlaySound(RR ? EJECT_CLIP : (REALITY ? 176 : SELECT_WEAPON), pPlayer->i); break;
     }
+}
+
+void P_AddWeapon(DukePlayer_t *pPlayer, int weaponNum, bool rememberPrevious)
+{
+    P_AddWeaponInternal(pPlayer, weaponNum, rememberPrevious, false);
 }
 
 void P_SelectNextInvItem(DukePlayer_t *pPlayer)
@@ -5252,7 +5273,7 @@ void P_SelectNextInvItem(DukePlayer_t *pPlayer)
         pPlayer->inven_icon = ICON_NONE;
 }
 
-void P_CheckWeapon(DukePlayer_t *pPlayer)
+static void P_CheckWeaponInternal(DukePlayer_t *pPlayer, bool predict)
 {
     int playerNum;
     int weaponNum;
@@ -5270,13 +5291,13 @@ void P_CheckWeapon(DukePlayer_t *pPlayer)
 
         if (REALITY && (weaponNum == KNEE_WEAPON || weaponNum == HANDREMOTE_WEAPON))
         {
-            P_AddWeapon(pPlayer, weaponNum);
+            P_AddWeaponInternal(pPlayer, weaponNum, true, predict);
             return;
         }
 
         if ((pPlayer->gotweapon & (1<<weaponNum)) && pPlayer->ammo_amount[weaponNum] > 0)
         {
-            P_AddWeapon(pPlayer, weaponNum);
+            P_AddWeaponInternal(pPlayer, weaponNum, true, predict);
             return;
         }
     }
@@ -5317,8 +5338,11 @@ void P_CheckWeapon(DukePlayer_t *pPlayer)
     P_SetCurrentWeapon(pPlayer, weaponNum);
     if (REALITY)
         pPlayer->dn64_372 = weaponNum;
-    P_SetWeaponGamevars(playerNum, pPlayer);
-    VM_OnEvent(EVENT_CHANGEWEAPON, pPlayer->i, playerNum);
+    if (!predict)
+    {
+        P_SetWeaponGamevars(playerNum, pPlayer);
+        VM_OnEvent(EVENT_CHANGEWEAPON, pPlayer->i, playerNum);
+    }
     pPlayer->kickback_pic = 0;
     if (pPlayer->holster_weapon == 1)
     {
@@ -5326,6 +5350,11 @@ void P_CheckWeapon(DukePlayer_t *pPlayer)
         pPlayer->weapon_pos = 10;
     }
     else pPlayer->weapon_pos = -1;
+}
+
+void P_CheckWeapon(DukePlayer_t *pPlayer)
+{
+    P_CheckWeaponInternal(pPlayer, false);
 }
 
 static void DoWallTouchDamage(const DukePlayer_t *pPlayer, int32_t wallNum)
@@ -5659,13 +5688,83 @@ void P_FragPlayer(int playerNum)
 
 # define PIPEBOMB_CONTROL(playerNum) (Gv_GetVarByLabel("PIPEBOMB_CONTROL", PIPEBOMB_REMOTE, -1, playerNum))
 
-static void P_ProcessWeapon(int playerNum)
+static bool P_CanPlaceTripbomb(DukePlayer_t const &player)
 {
-    DukePlayer_t *const pPlayer      = g_player[playerNum].ps;
+    hitdata_t hit;
+    int const angle = fix16_to_int(player.q16ang);
+    hitscan(&player.pos, player.cursectnum, sintable[(angle + 512) & 2047], sintable[angle & 2047],
+            fix16_to_int(F16(100) - player.q16horiz - player.q16horizoff) * 32, &hit, CLIPMASK1);
+
+    if (hit.sect < 0 || hit.sprite >= 0 || (hit.wall >= 0 && sector[hit.sect].lotag > 2))
+        return false;
+    if (hit.wall >= 0 && wall[hit.wall].overpicnum >= 0 && wall[hit.wall].overpicnum == BIGFORCE)
+        return false;
+
+    for (int spr = headspritesect[hit.sect]; spr >= 0; spr = nextspritesect[spr])
+        if (sprite[spr].picnum == TRIPBOMB && klabs(sprite[spr].z - hit.z) < ZOFFSET4 &&
+            ((sprite[spr].x - hit.x) * (sprite[spr].x - hit.x) + (sprite[spr].y - hit.y) * (sprite[spr].y - hit.y)) < (290 * 290))
+            return false;
+
+    if (hit.wall < 0 || (wall[hit.wall].cstat & 16) != 0)
+        return false;
+
+    // ST_2_UNDERWATER
+    int const next = wall[hit.wall].nextsector;
+    return (next >= 0 ? sector[next].lotag <= 2 : next == -1 && sector[hit.sect].lotag <= 2)
+        && ((hit.x - player.pos.x) * (hit.x - player.pos.x) + (hit.y - player.pos.y) * (hit.y - player.pos.y)) < (290 * 290);
+}
+
+namespace
+{
+// The weapon state machine can advance a detached local copy. Only its
+// authoritative invocation may run scripts, spawn objects or apply hits.
+struct DukeWeaponEffects
+{
+    int player;
+    DukePlayer_t &state;
+    bool predict;
+    uint32_t sequence;
+
+    void sound(int number) const
+    {
+        if (predict)
+            rnet::audio::predictWeaponSound(player, number, sequence);
+        else if (sequence)
+            rnet::audio::playWeaponSound(player, number, sequence);
+        else
+            A_PlaySound(number, state.i);
+    }
+
+    void shoot(int projectile) const
+    {
+        if (predict)
+        {
+            if (projectile == RPG)
+                sound(RPG_SHOOT);
+            else if (projectile == HANDHOLDINGLASER && P_CanPlaceTripbomb(state))
+            {
+                --state.ammo_amount[TRIPBOMB_WEAPON];
+                sound(LASERTRIP_ONWALL);
+            }
+            return;
+        }
+
+        rnet::audio::WeaponSoundCommand const command(player,
+            projectile == RPG || projectile == HANDHOLDINGLASER ? sequence : 0);
+        A_Shoot(state.i, projectile);
+    }
+};
+}
+
+static void P_ProcessWeapon(int playerNum, uint32_t playerBits, DukePlayer_t *predicted = nullptr, uint32_t soundCommand = 0)
+{
+    DukePlayer_t *const pPlayer      = predicted ? predicted : g_player[playerNum].ps;
     int16_t *const      weaponFrame  = &pPlayer->kickback_pic;
     int const           playerShrunk = (sprite[pPlayer->i].yrepeat < (RR ? 8 : 32));
-    uint32_t            playerBits   = g_player[playerNum].inputBits->bits;
     int const           sectorLotag  = sector[pPlayer->cursectnum].lotag;
+    bool const duke = DUKE && !REALITY && !NAM_WW2GI;
+    uint32_t const sequence = predicted ? soundCommand : (duke ? rnet::appliedInputSequence(playerNum) : 0);
+    DukeWeaponEffects const effects{playerNum, *pPlayer, predicted != nullptr, sequence};
 
     if (REALITY)
         return RT_P_ProcessWeapon(playerNum);
@@ -5734,7 +5833,7 @@ static void P_ProcessWeapon(int playerNum)
         pPlayer->random_club_frame += 64; // Glowing
 
 #ifdef POLYMER
-        if (pPlayer->kickback_pic == 0 && !RR)
+        if (pPlayer->kickback_pic == 0 && !RR && !predicted)
         {
             spritetype *const pSprite     = &sprite[pPlayer->i];
             int const         glowXOffset = ((sintable[(pSprite->ang + 512) & 2047]) >> 7);
@@ -5775,13 +5874,15 @@ static void P_ProcessWeapon(int playerNum)
             {
                 pPlayer->holster_weapon = 0;
                 pPlayer->weapon_pos     = WEAPON_POS_RAISE;
-                P_DoQuote(QUOTE_WEAPON_RAISED, pPlayer);
+                if (!predicted)
+                    P_DoQuote(QUOTE_WEAPON_RAISED, pPlayer);
             }
         }
         else
         {
-            P_SetWeaponGamevars(playerNum, pPlayer);
-            if (VM_OnEvent(EVENT_FIRE, pPlayer->i, playerNum) == 0)
+            if (!predicted)
+                P_SetWeaponGamevars(playerNum, pPlayer);
+            if (predicted || VM_OnEvent(EVENT_FIRE, pPlayer->i, playerNum) == 0)
             {
                 switch (DYNAMICWEAPONMAP(WW2GI ? PWEAPON(playerNum, pPlayer->curr_weapon, WorksLike) : pPlayer->curr_weapon))
                 {
@@ -5835,47 +5936,13 @@ static void P_ProcessWeapon(int playerNum)
                         }
                         if (pPlayer->curr_weapon == BOWLINGBALL)
                             break;
-                        if (pPlayer->ammo_amount[pPlayer->curr_weapon] > 0)
+                        if (pPlayer->ammo_amount[pPlayer->curr_weapon] > 0 && P_CanPlaceTripbomb(*pPlayer))
                         {
-                            hitdata_t hitData;
-
-                            hitscan((const vec3_t *)pPlayer, pPlayer->cursectnum, sintable[(fix16_to_int(pPlayer->q16ang) + 512) & 2047],
-                                    sintable[fix16_to_int(pPlayer->q16ang) & 2047], fix16_to_int(F16(100) - pPlayer->q16horiz - pPlayer->q16horizoff) * 32, &hitData,
-                                    CLIPMASK1);
-
-                            if ((hitData.sect < 0 || hitData.sprite >= 0) ||
-                                (hitData.wall >= 0 && sector[hitData.sect].lotag > 2))
-                                break;
-
-                            if (hitData.wall >= 0 && wall[hitData.wall].overpicnum >= 0)
-                                if (wall[hitData.wall].overpicnum == BIGFORCE)
-                                    break;
-
-                            int spriteNum = headspritesect[hitData.sect];
-                            while (spriteNum >= 0)
-                            {
-                                if (sprite[spriteNum].picnum == TRIPBOMB && klabs(sprite[spriteNum].z - hitData.z) < ZOFFSET4 &&
-                                    ((sprite[spriteNum].x - hitData.x) * (sprite[spriteNum].x - hitData.x) +
-                                        (sprite[spriteNum].y - hitData.y) * (sprite[spriteNum].y - hitData.y)) < (290 * 290))
-                                    break;
-                                spriteNum = nextspritesect[spriteNum];
-                            }
-
-                            // ST_2_UNDERWATER
-                            if (spriteNum == -1 && hitData.wall >= 0 && (wall[hitData.wall].cstat & 16) == 0)
-                                if ((wall[hitData.wall].nextsector >= 0 && sector[wall[hitData.wall].nextsector].lotag <= 2) ||
-                                    (wall[hitData.wall].nextsector == -1 && sector[hitData.sect].lotag <= 2))
-                                    if (((hitData.x - pPlayer->pos.x) * (hitData.x - pPlayer->pos.x) +
-                                            (hitData.y - pPlayer->pos.y) * (hitData.y - pPlayer->pos.y)) < (290 * 290))
-                                    {
-                                        pPlayer->pos.z = pPlayer->opos.z;
-                                        pPlayer->vel.z = 0;
-                                        (*weaponFrame) = 1;
-                                        if (WW2GI && PWEAPON(playerNum, pPlayer->curr_weapon, InitialSound) > 0)
-                                        {
-                                            A_PlaySound(PWEAPON(playerNum, pPlayer->curr_weapon, InitialSound), pPlayer->i);
-                                        }
-                                    }
+                            pPlayer->pos.z = pPlayer->opos.z;
+                            pPlayer->vel.z = 0;
+                            (*weaponFrame) = 1;
+                            if (WW2GI && PWEAPON(playerNum, pPlayer->curr_weapon, InitialSound) > 0)
+                                A_PlaySound(PWEAPON(playerNum, pPlayer->curr_weapon, InitialSound), pPlayer->i);
                         }
                         break;
 
@@ -5884,7 +5951,7 @@ static void P_ProcessWeapon(int playerNum)
                         {
                             (*weaponFrame) = 1;
                             if (!WW2GI)
-                                A_PlaySound(SHRINKER_FIRE, pPlayer->i);
+                                effects.sound(SHRINKER_FIRE);
                             else if (PWEAPON(playerNum, pPlayer->curr_weapon, InitialSound) > 0)
                                 A_PlaySound(PWEAPON(playerNum, pPlayer->curr_weapon, InitialSound), pPlayer->i);
                         }
@@ -5895,7 +5962,7 @@ static void P_ProcessWeapon(int playerNum)
                         {
                             (*weaponFrame) = 1;
                             if (!WW2GI)
-                                A_PlaySound(RR ? 431 : EXPANDERSHOOT, pPlayer->i);
+                                effects.sound(RR ? 431 : EXPANDERSHOOT);
                             else if (PWEAPON(playerNum, pPlayer->curr_weapon, InitialSound) > 0)
                                 A_PlaySound(PWEAPON(playerNum, pPlayer->curr_weapon, InitialSound), pPlayer->i);
                         }
@@ -5908,7 +5975,7 @@ static void P_ProcessWeapon(int playerNum)
                             if (!RR)
                             {
                                 if (!WW2GI)
-                                    A_PlaySound(CAT_FIRE, pPlayer->i);
+                                    effects.sound(CAT_FIRE);
                                 else if (PWEAPON(playerNum, pPlayer->curr_weapon, InitialSound) > 0)
                                     A_PlaySound(PWEAPON(playerNum, pPlayer->curr_weapon, InitialSound), pPlayer->i);
                             }
@@ -5933,7 +6000,7 @@ static void P_ProcessWeapon(int playerNum)
                             if (!RR)
                             {
                                 if (!WW2GI)
-                                    A_PlaySound(CAT_FIRE, pPlayer->i);
+                                    effects.sound(CAT_FIRE);
                                 else if (PWEAPON(playerNum, pPlayer->curr_weapon, InitialSound) > 0)
                                     A_PlaySound(PWEAPON(playerNum, pPlayer->curr_weapon, InitialSound), pPlayer->i);
                             }
@@ -6759,7 +6826,7 @@ static void P_ProcessWeapon(int playerNum)
                 {
                     pPlayer->ammo_amount[pPlayer->curr_weapon]--;
 
-                    //if (numplayers < 2 || g_netServer)
+                    if (!predicted)
                     {
                         int pipeBombZvel;
                         int pipeBombFwdVel;
@@ -6808,7 +6875,7 @@ static void P_ProcessWeapon(int playerNum)
                     if (NAM)
                     {
                         // don't change to remote when in NAM: grenades are timed
-                        P_CheckWeapon(pPlayer);
+                        P_CheckWeaponInternal(pPlayer, predicted != nullptr);
                     }
                     else
                     {
@@ -6832,11 +6899,11 @@ static void P_ProcessWeapon(int playerNum)
                     int weapon = NAM ? TRIPBOMB_WEAPON : HANDBOMB_WEAPON;
                     if (pPlayer->ammo_amount[weapon] > 0)
                     {
-                        P_AddWeapon(pPlayer, weapon);
+                        P_AddWeaponInternal(pPlayer, weapon, true, predicted != nullptr);
                     }
                     else
                     {
-                        P_CheckWeapon(pPlayer);
+                        P_CheckWeaponInternal(pPlayer, predicted != nullptr);
                     }
                 }
                 break;
@@ -6844,13 +6911,14 @@ static void P_ProcessWeapon(int playerNum)
             case PISTOL_WEAPON__STATIC:
                 if ((*weaponFrame) == 1)
                 {
-                    A_Shoot(pPlayer->i, SHOTSPARK1);
-                    A_PlaySound(PISTOL_FIRE, pPlayer->i);
-                    lastvisinc = (int32_t) totalclock+32;
+                    effects.shoot(SHOTSPARK1);
+                    effects.sound(PISTOL_FIRE);
+                    if (!predicted)
+                        lastvisinc = (int32_t) totalclock+32;
                     pPlayer->visibility = 0;
                     flashColor = 255+(95<<8);
                 }
-                else if ((*weaponFrame) == 2)
+                else if ((*weaponFrame) == 2 && !predicted)
                 {
                     A_Spawn(pPlayer->i, SHELL);
                 }
@@ -6860,17 +6928,17 @@ static void P_ProcessWeapon(int playerNum)
                     if (pPlayer->ammo_amount[PISTOL_WEAPON] <= 0 || (pPlayer->ammo_amount[PISTOL_WEAPON]%(NAM ? 20 : 12)))
                     {
                         (*weaponFrame) = 0;
-                        P_CheckWeapon(pPlayer);
+                        P_CheckWeaponInternal(pPlayer, predicted != nullptr);
                     }
                     else
                     {
                         switch ((*weaponFrame))
                         {
                         case 5:
-                            A_PlaySound(EJECT_CLIP, pPlayer->i);
+                            effects.sound(EJECT_CLIP);
                             break;
                         case 8:
-                            A_PlaySound(INSERT_CLIP, pPlayer->i);
+                            effects.sound(INSERT_CLIP);
                             break;
                         }
                     }
@@ -6879,26 +6947,27 @@ static void P_ProcessWeapon(int playerNum)
                 if ((*weaponFrame) == (NAM ? 50 : 27))
                 {
                     (*weaponFrame) = 0;
-                    P_CheckWeapon(pPlayer);
+                    P_CheckWeaponInternal(pPlayer, predicted != nullptr);
                 }
                 break;
 
             case SHOTGUN_WEAPON__STATIC:
                 if (++(*weaponFrame) == 4)
                 {
-                    A_Shoot(pPlayer->i, SHOTGUN);
-                    A_Shoot(pPlayer->i, SHOTGUN);
-                    A_Shoot(pPlayer->i, SHOTGUN);
-                    A_Shoot(pPlayer->i, SHOTGUN);
-                    A_Shoot(pPlayer->i, SHOTGUN);
-                    A_Shoot(pPlayer->i, SHOTGUN);
-                    A_Shoot(pPlayer->i, SHOTGUN);
+                    effects.shoot(SHOTGUN);
+                    effects.shoot(SHOTGUN);
+                    effects.shoot(SHOTGUN);
+                    effects.shoot(SHOTGUN);
+                    effects.shoot(SHOTGUN);
+                    effects.shoot(SHOTGUN);
+                    effects.shoot(SHOTGUN);
 
                     pPlayer->ammo_amount[SHOTGUN_WEAPON]--;
 
-                    A_PlaySound(SHOTGUN_FIRE, pPlayer->i);
+                    effects.sound(SHOTGUN_FIRE);
 
-                    lastvisinc = (int32_t) totalclock + 32;
+                    if (!predicted)
+                        lastvisinc = (int32_t) totalclock + 32;
                     pPlayer->visibility = 0;
                     flashColor = 255+(95<<8);
                 }
@@ -6906,20 +6975,23 @@ static void P_ProcessWeapon(int playerNum)
                 switch ((*weaponFrame))
                 {
                 case 13:
-                    P_CheckWeapon(pPlayer);
+                    P_CheckWeaponInternal(pPlayer, predicted != nullptr);
                     break;
                 case 15:
-                    A_PlaySound(SHOTGUN_COCK, pPlayer->i);
+                    effects.sound(SHOTGUN_COCK);
                     break;
                 case 17:
                 case 20:
                     pPlayer->kickback_pic++;
                     break;
                 case 24:
-                    spriteNum = A_Spawn(pPlayer->i, SHOTGUNSHELL);
-                    sprite[spriteNum].ang += 1024;
-                    A_SetSprite(spriteNum, CLIPMASK0);
-                    sprite[spriteNum].ang += 1024;
+                    if (!predicted)
+                    {
+                        spriteNum = A_Spawn(pPlayer->i, SHOTGUNSHELL);
+                        sprite[spriteNum].ang += 1024;
+                        A_SetSprite(spriteNum, CLIPMASK0);
+                        sprite[spriteNum].ang += 1024;
+                    }
                     pPlayer->kickback_pic++;
                     break;
                 case 31:
@@ -6935,7 +7007,7 @@ static void P_ProcessWeapon(int playerNum)
                     {
                         pPlayer->ammo_amount[CHAINGUN_WEAPON]--;
 
-                        if (((*weaponFrame) % 3) == 0)
+                        if (!predicted)
                         {
                             spriteNum = A_Spawn(pPlayer->i, SHELL);
 
@@ -6946,12 +7018,13 @@ static void P_ProcessWeapon(int playerNum)
                             A_SetSprite(spriteNum, CLIPMASK0);
                         }
 
-                        A_PlaySound(CHAINGUN_FIRE, pPlayer->i);
-                        A_Shoot(pPlayer->i, CHAINGUN);
-                        lastvisinc = (int32_t) totalclock + 32;
+                        effects.sound(CHAINGUN_FIRE);
+                        effects.shoot(CHAINGUN);
+                        if (!predicted)
+                            lastvisinc = (int32_t) totalclock + 32;
                         pPlayer->visibility = 0;
                         flashColor = 255+(95<<8);
-                        P_CheckWeapon(pPlayer);
+                        P_CheckWeaponInternal(pPlayer, predicted != nullptr);
 
                         if (!TEST_SYNC_KEY(playerBits, SK_FIRE))
                         {
@@ -6985,19 +7058,18 @@ static void P_ProcessWeapon(int playerNum)
                     }
                     else
                         (*weaponFrame) = 0;
-                    if (screenpeek == playerNum)
-                    {
+                    if (!predicted && screenpeek == playerNum)
                         pus = 1;
-                    }
 
                     pPlayer->ammo_amount[GROW_WEAPON]--;
 
-                    A_Shoot(pPlayer->i, GROWSPARK);
+                    effects.shoot(GROWSPARK);
 
                     pPlayer->visibility = 0;
                     flashColor = 216+(52<<8)+(20<<16);
-                    lastvisinc = (int32_t) totalclock + 32;
-                    P_CheckWeapon(pPlayer);
+                    if (!predicted)
+                        lastvisinc = (int32_t) totalclock + 32;
+                    P_CheckWeaponInternal(pPlayer, predicted != nullptr);
                 }
                 else if (!NAM)
                 {
@@ -7010,9 +7082,10 @@ static void P_ProcessWeapon(int playerNum)
 
                     pPlayer->visibility = 0;
                     flashColor = 216+(52<<8)+(20<<16);
-                    lastvisinc = (int32_t) totalclock + 32;
-                    P_CheckWeapon(pPlayer);
-                    P_CheckWeapon(pPlayer);
+                    if (!predicted)
+                        lastvisinc = (int32_t) totalclock + 32;
+                    P_CheckWeaponInternal(pPlayer, predicted != nullptr);
+                    P_CheckWeaponInternal(pPlayer, predicted != nullptr);
                 }
                 break;
 
@@ -7029,14 +7102,15 @@ static void P_ProcessWeapon(int playerNum)
 
                     pPlayer->ammo_amount[SHRINKER_WEAPON]--;
 
-                    A_Shoot(pPlayer->i, SHRINKER);
+                    effects.shoot(SHRINKER);
 
                     if (!NAM)
                     {
                         pPlayer->visibility = 0;
                         flashColor = 176+(252<<8)+(120<<16);
-                        lastvisinc = (int32_t) totalclock + 32;
-                        P_CheckWeapon(pPlayer);
+                        if (!predicted)
+                            lastvisinc = (int32_t) totalclock + 32;
+                        P_CheckWeaponInternal(pPlayer, predicted != nullptr);
                     }
                 }
                 else if (NAM && (*weaponFrame) > 30)
@@ -7044,8 +7118,9 @@ static void P_ProcessWeapon(int playerNum)
                     (*weaponFrame) = 0;
                     pPlayer->visibility = 0;
                     flashColor = 176+(252<<8)+(120<<16);
-                    lastvisinc = (int32_t) totalclock + 32;
-                    P_CheckWeapon(pPlayer);
+                    if (!predicted)
+                        lastvisinc = (int32_t) totalclock + 32;
+                    P_CheckWeaponInternal(pPlayer, predicted != nullptr);
                 }
                 else
                 {
@@ -7060,10 +7135,11 @@ static void P_ProcessWeapon(int playerNum)
                     {
                         pPlayer->visibility = 0;
                         flashColor = 255+(95<<8);
-                        lastvisinc = (int32_t) totalclock + 32;
-                        A_Shoot(pPlayer->i, RPG);
+                        if (!predicted)
+                            lastvisinc = (int32_t) totalclock + 32;
+                        effects.shoot(RPG);
                         pPlayer->ammo_amount[DEVISTATOR_WEAPON]--;
-                        P_CheckWeapon(pPlayer);
+                        P_CheckWeaponInternal(pPlayer, predicted != nullptr);
                     }
                     if ((*weaponFrame) > 5)
                     {
@@ -7080,9 +7156,10 @@ static void P_ProcessWeapon(int playerNum)
                         pPlayer->ammo_amount[FREEZE_WEAPON]--;
                         pPlayer->visibility = 0;
                         flashColor = 72+(88<<8)+(140<<16);
-                        lastvisinc = (int32_t) totalclock + 32;
-                        A_Shoot(pPlayer->i, FREEZEBLAST);
-                        P_CheckWeapon(pPlayer);
+                        if (!predicted)
+                            lastvisinc = (int32_t) totalclock + 32;
+                        effects.shoot(FREEZEBLAST);
+                        P_CheckWeaponInternal(pPlayer, predicted != nullptr);
                     }
                     if (sprite[pPlayer->i].xrepeat < 32)
                     {
@@ -7094,7 +7171,7 @@ static void P_ProcessWeapon(int playerNum)
                     if (TEST_SYNC_KEY(playerBits, SK_FIRE))
                     {
                         (*weaponFrame) = 1;
-                        A_PlaySound(CAT_FIRE, pPlayer->i);
+                        effects.sound(CAT_FIRE);
                     }
                     else
                     {
@@ -7110,13 +7187,13 @@ static void P_ProcessWeapon(int playerNum)
                     pPlayer->vel.z = 0;
                     if ((*weaponFrame) == 3)
                     {
-                        A_Shoot(pPlayer->i, HANDHOLDINGLASER);
+                        effects.shoot(HANDHOLDINGLASER);
                     }
                 }
                 if ((*weaponFrame) == 16)
                 {
                     (*weaponFrame) = 0;
-                    P_CheckWeapon(pPlayer);
+                    P_CheckWeaponInternal(pPlayer, predicted != nullptr);
                     pPlayer->weapon_pos = WEAPON_POS_LOWER;
                 }
                 else
@@ -7128,13 +7205,13 @@ static void P_ProcessWeapon(int playerNum)
             case KNEE_WEAPON__STATIC:
                 if (++(*weaponFrame) == 7)
                 {
-                    A_Shoot(pPlayer->i, KNEE);
+                    effects.shoot(KNEE);
                 }
                 else if ((*weaponFrame) == 14)
                 {
                     if (TEST_SYNC_KEY(playerBits, SK_FIRE))
                     {
-                        (*weaponFrame) = 1+(krand2()&3);
+                        (*weaponFrame) = 1 + (predicted ? 0 : (krand2() & 3));
                     }
                     else
                     {
@@ -7144,7 +7221,7 @@ static void P_ProcessWeapon(int playerNum)
 
                 if (pPlayer->wantweaponfire >= 0)
                 {
-                    P_CheckWeapon(pPlayer);
+                    P_CheckWeaponInternal(pPlayer, predicted != nullptr);
                 }
                 break;
 
@@ -7152,11 +7229,12 @@ static void P_ProcessWeapon(int playerNum)
                 if (++(*weaponFrame) == 4)
                 {
                     pPlayer->ammo_amount[RPG_WEAPON]--;
-                    lastvisinc = (int32_t) totalclock + 32;
+                    if (!predicted)
+                        lastvisinc = (int32_t) totalclock + 32;
                     pPlayer->visibility = 0;
                     flashColor = 255+(95<<8);
-                    A_Shoot(pPlayer->i, RPG);
-                    P_CheckWeapon(pPlayer);
+                    effects.shoot(RPG);
+                    P_CheckWeaponInternal(pPlayer, predicted != nullptr);
                 }
                 else if ((*weaponFrame) == 20)
                 {
@@ -7166,10 +7244,11 @@ static void P_ProcessWeapon(int playerNum)
             }
         }
 #ifdef USE_OPENGL
-        G_RecordWeaponLight(playerNum, flashColor);
+        if (!predicted)
+            G_RecordWeaponLight(playerNum, flashColor);
 #endif
 #ifdef POLYMER
-        if (flashColor)
+        if (flashColor && !predicted)
         {
             spritetype *s = &sprite[pPlayer->i];
             int32_t     x = ((sintable[(s->ang + 512) & 2047]) >> 7), y = ((sintable[(s->ang) & 2047]) >> 7);
@@ -7183,6 +7262,35 @@ static void P_ProcessWeapon(int playerNum)
         }
 #endif  // POLYMER
     }
+}
+
+static void P_AdvanceWeaponPosition(DukePlayer_t &player)
+{
+    switch (player.weapon_pos)
+    {
+        case WEAPON_POS_LOWER:
+            if (player.last_weapon >= 0)
+            {
+                player.weapon_pos  = WEAPON_POS_RAISE;
+                player.last_weapon = -1;
+            }
+            else if (player.holster_weapon == 0)
+                player.weapon_pos = WEAPON_POS_RAISE;
+            break;
+        case 0: break;
+        default: player.weapon_pos--; break;
+    }
+}
+
+void P_PredictWeapon(int playerNum, DukePlayer_t &state, uint32_t inputBits, uint32_t soundCommand)
+{
+    if (TEST_SYNC_KEY(inputBits, SK_QUICK_KICK) && state.quick_kick == 0 &&
+        (state.curr_weapon != KNEE_WEAPON || state.kickback_pic == 0))
+        state.quick_kick = 14;
+
+    P_AdvanceQuickKick(state);
+    P_AdvanceWeaponPosition(state);
+    P_ProcessWeapon(playerNum, inputBits, &state, soundCommand);
 }
 
 void P_EndLevel(void)
@@ -8389,7 +8497,7 @@ check_enemy_sprite:
         P_DoCounters(playerNum);
 
         if ((WW2GI ? PWEAPON(playerNum, pPlayer->curr_weapon, WorksLike) : pPlayer->curr_weapon) == HANDREMOTE_WEAPON)
-            P_ProcessWeapon(playerNum);
+            P_ProcessWeapon(playerNum, g_player[playerNum].inputBits->bits);
 
         return;
     }
@@ -9532,22 +9640,8 @@ HORIZONLY:;
     if (P_DoCounters(playerNum))
         return;
 
-    switch (pPlayer->weapon_pos)
-    {
-        case WEAPON_POS_LOWER:
-            if (pPlayer->last_weapon >= 0)
-            {
-                pPlayer->weapon_pos  = WEAPON_POS_RAISE;
-                pPlayer->last_weapon = -1;
-            }
-            else if (pPlayer->holster_weapon == 0)
-                pPlayer->weapon_pos = WEAPON_POS_RAISE;
-            break;
-        case 0: break;
-        default: pPlayer->weapon_pos--; break;
-    }
-
-    P_ProcessWeapon(playerNum);
+    P_AdvanceWeaponPosition(*pPlayer);
+    P_ProcessWeapon(playerNum, g_player[playerNum].inputBits->bits);
 }
 
 void P_DHProcessInput(int playerNum)

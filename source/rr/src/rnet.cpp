@@ -72,6 +72,8 @@ bool pumping = false, loading = false, isPlayback = false;
 int capacity = MAXPLAYERS, local = 0, recordView = -1;
 int32_t packetCopies = 1, snapshotRate = 20;
 uint32_t generation = 0, serverTick = 0, snapshotSequence = 0, inputSequence = 0;
+uint32_t discardedInputSequence = 0;
+bool missingWeaponInput = false;
 uint32_t connectPhaseStart = 0, playbackStart = 0, lastApplied = 0;
 uint32_t recordedSnapshot = 0;
 uint32_t loadedMapCrc = 0, playbackMapCrc = 0;
@@ -253,6 +255,8 @@ void clearHistory() {
     snapshotSequence = lastApplied = inputSequence = recordedSnapshot = 0;
     presentationTime = presentationInterval = 0;
     localCommands.clear();
+    missingWeaponInput = false;
+    clearWeaponPrediction();
     for (auto& slot : slots) {
         slot.acknowledged = slot.applied = 0;
         slot.commands.clear(); slot.held = input_t{};
@@ -639,7 +643,18 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
         history[seq % HistorySize] = State{seq, canonical};
         lastApplied = seq; serverTick = time;
         while (!localCommands.empty() && !netwire::newer(localCommands.front().sequence, applied)) localCommands.pop_front();
-        if (!cinematic) for (auto const& cmd : localCommands) predict(cmd.input, true);
+        if (missingWeaponInput && !netwire::newer(discardedInputSequence, applied)) missingWeaponInput = false;
+        if (cinematic)
+            clearWeaponPrediction();
+        else
+        {
+            resetWeaponPrediction(inputSequence, applied);
+            for (auto const& cmd : localCommands)
+            {
+                predict(cmd.input, true);
+                if (!missingWeaponInput) predictWeapon(cmd.input, cmd.sequence, true);
+            }
+        }
         netwire::Writer ack; ack.u32(seq); send(-1, SnapshotAck, ack.data);
         social::snapshot(seq, unsigned(localCommands.size()));
         if (!cinematic) audio::snapshot();
@@ -913,6 +928,7 @@ int localPlayer() { return dedicated() ? -1 : local; }
 int maxPlayers() { return capacity; }
 bool connected(int p) { return validSlot(p) && (server() ? slots[p].authenticated : g_player[p].playerquitflag != 0); }
 bool playing(int p) { return validSlot(p) && (server() ? slots[p].authenticated && slots[p].ready : g_player[p].playerquitflag != 0); }
+uint32_t appliedInputSequence(int p) { return server() && validSlot(p) ? slots[p].applied : 0; }
 uint32_t connectedSince(int p) { return validSlot(p) ? slots[p].joined : 0; }
 uint32_t ping(int p) { return server() ? (validSlot(p) && slots[p].peer ? slots[p].peer->roundTripTime : 0) : (g_netClientPeer ? g_netClientPeer->roundTripTime : 0); }
 std::string address(int p) {
@@ -947,6 +963,10 @@ void send(int p, uint8_t type, const std::vector<uint8_t>& data, bool reliable, 
             if (p == recordView && (includeInAutoServerDemo || !(dedicated() && automaticRecording))) remember(type, data);
         }
     } else if (client()) transmit(g_netClientPeer, type, data, reliable);
+}
+void sendUnrecorded(int p, uint8_t type, const std::vector<uint8_t>& data) {
+    if (server() && validSlot(p) && slots[p].authenticated)
+        transmit(slots[p].peer, type, data, true);
 }
 void broadcast(uint8_t type, const std::vector<uint8_t>& data, bool reliable) {
     if (!server()) { send(-1, type, data, reliable); return; }
@@ -1348,11 +1368,19 @@ void gameTick() {
             if (g_player[local].ps->gm & (MODE_MENU | MODE_TYPE)) cmd.input = input_t{};
             if (client()) {
                 localCommands.push_back(cmd);
-                if (localCommands.size() > 64) localCommands.pop_front();
+                if (localCommands.size() > 64) {
+                    // A missing trigger or release can change every weapon
+                    // frame after it. Resume when a snapshot covers the gap.
+                    missingWeaponInput = true;
+                    discardedInputSequence = localCommands.front().sequence;
+                    localCommands.pop_front();
+                    suspendWeaponProjection();
+                }
                 netwire::Writer out; size_t const count = std::min<size_t>(8, localCommands.size()); out.u8(uint8_t(count));
                 for (size_t i = localCommands.size() - count; i < localCommands.size(); ++i) writeInput(out, localCommands[i]);
                 send(-1, Input, out.data, false);
                 predict(cmd.input, false);
+                if (!missingWeaponInput) predictWeapon(cmd.input, cmd.sequence, false);
             } else { slots[local].held = cmd.input; slots[local].applied = cmd.sequence; }
         } else if (!dedicated() && playback() && inGame()
                    && !(g_player[local].ps->gm & (MODE_MENU | MODE_TYPE | MODE_SENDTOWHOM))

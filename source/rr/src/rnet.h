@@ -48,6 +48,13 @@ _ENetPeer* peer(int player);
 // On clients, player=-1 addresses the server. On servers it addresses all peers.
 // Set includeInAutoServerDemo to false for private messages.
 void send(int player, uint8_t type, const std::vector<uint8_t>& data, bool reliable = true, bool includeInAutoServerDemo = true);
+#ifdef NETCODE_DISABLE
+inline uint32_t appliedInputSequence(int) { return 0; }
+inline void sendUnrecorded(int, uint8_t, const std::vector<uint8_t>&) {}
+#else
+uint32_t appliedInputSequence(int player);
+void sendUnrecorded(int player, uint8_t type, const std::vector<uint8_t>& data);
+#endif
 void broadcast(uint8_t type, const std::vector<uint8_t>& data, bool reliable = true);
 void disconnect(const std::string& reason = std::string());
 void reject(int player, const std::string& reason);

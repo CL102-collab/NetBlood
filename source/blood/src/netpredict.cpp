@@ -64,9 +64,10 @@ constexpr double PresentationDelay = 3;
 constexpr double TicksPerMillisecond = kTicsPerSec / 1000.0;
 constexpr size_t PresentationHistory = 8;
 std::deque<Command> commands;
-struct PredictedSound { uint32_t sequence, time; int sprite, sound, variants, channel; };
+struct PredictedSound { uint32_t sequence, time, spriteGeneration; int sprite, sound, variants, channel; };
 std::deque<PredictedSound> sounds;
 uint32_t predictingSequence = 0;
+bool predictingLiveCommand = false;
 CosmeticRandomGenerator commandCosmetics;
 std::deque<PresentationSnapshot> presentationSnapshots;
 PresentationSnapshot const *renderFrom = nullptr, *renderTo = nullptr;
@@ -231,7 +232,9 @@ void predict(Command const &command, bool replay)
     // Recreate the same visual choices on every replay, independently of
     // one-shot sounds (which are deliberately not emitted during replay).
     commandCosmetics.seed(command.cosmeticSeed);
+    predictingLiveCommand = !replay;
     WeaponPredictCommand(gMe, command.input, replay, command.sequence);
+    predictingLiveCommand = false;
 }
 }
 
@@ -373,6 +376,15 @@ void netPredictSnapshot(uint32_t acknowledgedCommand, uint32_t serverTick, bool 
     stats.pendingCommands = uint32_t(commands.size());
 }
 
+static void rememberSound(int soundId, int variants, int channel)
+{
+    int const spriteIndex = gMe->pSprite->index;
+    if (sounds.size() == 256) sounds.pop_front();
+    sounds.push_back({predictingSequence, timerGetTicks(), netSnapshotSpriteGeneration(spriteIndex),
+                      spriteIndex, soundId, variants, channel});
+    ++stats.predictedSounds;
+}
+
 int netPredictLocalSound(int soundId, int variantCount, int channel)
 {
     if (!netPredictActive() || !localPlayerValid()) return soundId;
@@ -380,10 +392,20 @@ int netPredictLocalSound(int soundId, int variantCount, int channel)
     // different from the authoritative variant received a moment later.
     int const variants = int(std::min<int64_t>(std::max(1, variantCount),
         int64_t(std::numeric_limits<int>::max()) - soundId + 1));
-    if (sounds.size() == 256) sounds.pop_front();
-    sounds.push_back({predictingSequence, timerGetTicks(), gMe->pSprite->index, soundId, variants, channel});
-    ++stats.predictedSounds;
+    rememberSound(soundId, variants, channel);
     return soundId + CosmeticRandom(variants);
+}
+
+bool netPredictWeaponSoundActive(spritetype const *player)
+{
+    return predictingLiveCommand && predictingSequence && netIsClient() && !netDemoIsPlaying() &&
+        netPredictActive() && localPlayerValid() && player == gMe->pSprite && unsigned(player->index) < kMaxSprites;
+}
+
+void netPredictRememberSound(int soundId, int channel)
+{
+    if (gMe && netPredictWeaponSoundActive(gMe->pSprite))
+        rememberSound(soundId, 1, channel);
 }
 
 int netPredictCosmeticRandom(int upperExclusive)
@@ -399,6 +421,7 @@ bool netPredictSuppressSound(int spriteIndex, int soundId, uint32_t commandSeque
     while (!sounds.empty() && now - sounds.front().time > 10000) sounds.pop_front();
     for (auto it = sounds.begin(); it != sounds.end(); ++it)
         if ((spriteIndex == it->sprite || spriteIndex == -1) && commandSequence == it->sequence && channel == it->channel &&
+            netSnapshotSpriteGeneration(it->sprite) == it->spriteGeneration &&
             soundId >= it->sound && int64_t(soundId) - it->sound < it->variants)
         {
             sounds.erase(it);

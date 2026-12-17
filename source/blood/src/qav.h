@@ -90,6 +90,7 @@ struct QAV
     //SPRITE *pSprite; // 1c
     char pad3[4]; // 20
     FRAMEINFO frames[1]; // 24
+    int FirstFrameAfter(int tick) const { return tick < 0 ? (tick + 1) / ticksPerFrame : tick / ticksPerFrame + 1; }
     void Draw(int ticks, int stat, int shade, int palnum, int uniqid = 0, int subtick = -1);
     void Play(int, int, int, void *);
     void Preload(void);

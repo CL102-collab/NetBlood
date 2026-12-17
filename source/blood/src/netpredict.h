@@ -48,6 +48,10 @@ bool netPredictPlayerView(int player, NetPlayerView &view);
 // Returns a cosmetic sound choice while tracking the full variant range.
 // Call only for fresh feedback: replay must not emit or choose a new sound.
 int netPredictLocalSound(int soundId, int variantCount = 1, int channel = -1);
+// Fixed native sound IDs need no cosmetic RNG draw. Play first, then remember
+// one echo only if the mixer accepted a voice on the local player's live step.
+bool netPredictWeaponSoundActive(spritetype const *player);
+void netPredictRememberSound(int soundId, int channel);
 // Use inside WeaponPredictCommand for visual choices that must survive replay.
 int netPredictCosmeticRandom(int upperExclusive);
 bool netPredictSuppressSound(int spriteIndex, int soundId, uint32_t commandSequence, int channel = -1);

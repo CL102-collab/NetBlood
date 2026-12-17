@@ -8,6 +8,7 @@
 #include "mmulti.h"
 #include "netpredict.h"
 #include "player.h"
+#include "qav.h"
 #include "view.h"
 
 #include <cstdio>
@@ -71,7 +72,7 @@ vec2_t viewPredictionPendingLook() { return {0, 0}; }
 void viewPredictionApplyPendingLook(vec2_t) {}
 void viewPredictionSnap() { predictedOld = predicted; }
 void WeaponPredictReset(PLAYER const *, uint32_t) {}
-void WeaponPredictCommand(PLAYER *, GINPUT const &, bool replay, uint32_t)
+void WeaponPredictCommand(PLAYER *, GINPUT const &input, bool replay, uint32_t)
 {
     // Animation choices need to survive reconciliation; audio must only play
     // for live commands. Exercise the production helpers for both paths.
@@ -83,6 +84,8 @@ void WeaponPredictCommand(PLAYER *, GINPUT const &, bool replay, uint32_t)
         liveWeaponChoices.push_back(choices);
         liveWeaponSounds.push_back(netPredictLocalSound(123));
     }
+    if (input.buttonFlags.shoot2)
+        netPredictRememberSound(replay ? 412 : 411, 2);
 }
 
 static void check(bool value, const char *message)
@@ -263,6 +266,31 @@ static void checkPredictedCosmetics()
 static int renderedLocalX()
 {
     return predictedOld.x + int(int64_t(predicted.x - predictedOld.x) * netPredictLocalFraction() / 65536);
+}
+
+static void checkNativeWeaponFeedback()
+{
+    QAV shotgun{};
+    shotgun.ticksPerFrame = 5;
+    check(shotgun.FirstFrameAfter(-kTicsPerFrame) == 0 && shotgun.FirstFrameAfter(0) == 1,
+          "an attack starts with QAV frame zero and does not play it again next tick");
+
+    reset();
+    auto shot = input(0);
+    shot.buttonFlags.shoot2 = 1;
+    netPredictCommand(1, shot);
+    snapshot(0, 2, 0);
+    check(replayWeaponCalls == 1 && netPredictGetStats().predictedSounds == 2,
+          "a native weapon sound can be recorded only on the fresh local command");
+    check(!netPredictSuppressSound(0, 412, 1, 2) && !netPredictSuppressSound(1, 411, 1, 2) &&
+          !netPredictSuppressSound(0, 411, 2, 2) && !netPredictSuppressSound(0, 411, 1, -1),
+          "replay, other emitters, other commands and other channels leave native echoes audible");
+    check(netPredictSuppressSound(0, 411, 1, 2) && !netPredictSuppressSound(0, 411, 1, 2),
+          "a native weapon sound consumes exactly one matching authoritative echo");
+
+    netPredictCommand(2, shot);
+    ++generations[0];
+    check(!netPredictSuppressSound(0, 411, 2, 2), "a reused sprite slot does not consume an old native sound prediction");
 }
 
 static void checkLocalCameraReconciliation()
@@ -613,6 +641,7 @@ int main()
 {
     checkCosmeticRandom();
     checkPredictedCosmetics();
+    checkNativeWeaponFeedback();
     checkLocalCameraReconciliation();
     checkBufferedRemotePresentation();
     checkFastGeometryPresentation();

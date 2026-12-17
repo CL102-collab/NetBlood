@@ -121,14 +121,8 @@ void QAV::Draw(int ticks, int stat, int shade, int palnum, int uniqid, int subti
 void QAV::Play(int start, int end, int nCallback, void *pData)
 {
     dassert(ticksPerFrame > 0);
-    int frame;
-    int ticks;
-    if (start < 0)
-        frame = (start + 1) / ticksPerFrame;
-    else
-        frame = start / ticksPerFrame + 1;
-    
-    for (ticks = ticksPerFrame * frame; ticks <= end; frame++, ticks += ticksPerFrame)
+    int frame = FirstFrameAfter(start);
+    for (int ticks = ticksPerFrame * frame; ticks <= end; frame++, ticks += ticksPerFrame)
     {
         if (frame >= 0 && frame < nFrames)
         {

@@ -7,11 +7,12 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <deque>
 #include <string>
 #include <vector>
 
 namespace rnet { namespace audio { namespace {
-enum Kind { Play, Stop, StopAll, Pitch };
+enum Kind { Play, Stop, StopAll, Pitch, WeaponSoundTag, WeaponSoundSupport };
 struct Voice {
     int number=0,emitter=-1,tile=-1,owner=-1,pitch=0;
     bool loop=false,valid=true;
@@ -19,15 +20,35 @@ struct Voice {
     uint32_t born=0;
 };
 struct Metadata {std::string filename;uint32_t duration=0;bool read=false;};
+struct PredictedWeaponSound
+{
+    uint32_t sequence, time;
+    int number, emitter;
+    bool confirmed = false;
+};
+struct TaggedWeaponSound
+{
+    Voice voice;
+    uint32_t sequence = 0;
+};
 std::array<Metadata,MAXSOUNDS> metadata;
 std::array<uint32_t,MAXSOUNDS> startCount{},receiveCount{},playCount{};
+std::array<uint32_t,MAXSOUNDS> predictedCount{}, suppressedCount{};
 std::vector<Voice> voices,pending;
+std::deque<PredictedWeaponSound> predictedWeaponSounds;
+TaggedWeaponSound taggedWeaponSound;
+std::array<_ENetPeer*, MAXPLAYERS> weaponSoundClients{};
+bool weaponSoundSupported = false;
+int weaponSoundPlayer = -1, weaponSoundNumber = -1;
+uint32_t weaponSoundSequence = 0;
 std::array<uint32_t,MAXPLAYERS> lastTaunt{};
 std::array<bool,MAXPLAYERS> taunted{};
 unsigned depth=0;
 bool simulation=false,replay=false;
 uint32_t started=0,received=0,audible=0,expired=0,taunts=0;
 constexpr size_t MaxVoices=4096;
+constexpr size_t MaxPredictedWeaponSounds = 128;
+constexpr uint32_t PredictedWeaponSoundLifetime = 10000;
 bool publish() {return server()&&inGame()&&simulation&&!replay&&depth==1;}
 bool valid(int n) {return n>=0&&n<MAXSOUNDS&&n<=g_highestSoundIdx;}
 bool emitterValid(const Voice& v) {
@@ -69,11 +90,66 @@ bool validVoice(const Voice& v) {
     return v.valid&&valid(v.number)&&v.emitter>=-1&&v.emitter<MAXSPRITES&&v.tile>=-1&&v.tile<MAXTILES&&
         v.pitch>=-32768&&v.pitch<=32767;
 }
+int playerEmitter(int player)
+{
+    return unsigned(player) < MAXPLAYERS && g_player[player].ps ? g_player[player].ps->i : -1;
+}
+bool mineEmitter(Voice const& v, int shooter)
+{
+    return v.number == LASERTRIP_ONWALL && v.emitter >= 0 && v.tile == TRIPBOMB && v.owner == shooter;
+}
+void announceWeaponSoundSupport(int player)
+{
+    netwire::Writer out;
+    out.u32(mapSerial()); out.u8(WeaponSoundSupport);
+    if (server()) sendUnrecorded(player, Event, out.data);
+    else send(-1, Event, out.data);
+}
+void tagWeaponSound(Voice const& v)
+{
+    if (!weaponSoundSequence || v.loop || v.emitter < 0 || unsigned(weaponSoundPlayer) >= MAXPLAYERS)
+        return;
+    auto *const connection = weaponSoundClients[weaponSoundPlayer];
+    if (!connection || connection != peer(weaponSoundPlayer)) return;
+    int const shooter = playerEmitter(weaponSoundPlayer);
+    if (shooter < 0) return;
+
+    bool const matches = weaponSoundNumber >= 0 ? v.emitter == shooter && v.number == weaponSoundNumber
+        : (v.emitter == shooter && v.number == RPG_SHOOT) || mineEmitter(v, shooter);
+    if (!matches) return;
+
+    // Older clients ignore this optional record and still receive the usual Play.
+    // Both records use the ordered reliable channel, so the tag belongs to the next Play.
+    netwire::Writer out;
+    out.u32(mapSerial()); out.u8(WeaponSoundTag); writeVoice(out, v); out.u32(weaponSoundSequence);
+    sendUnrecorded(weaponSoundPlayer, Event, out.data);
+}
+void expirePredictedWeaponSounds(uint32_t now)
+{
+    while (!predictedWeaponSounds.empty() && now - predictedWeaponSounds.front().time > PredictedWeaponSoundLifetime)
+        predictedWeaponSounds.pop_front();
+}
+bool confirmPredictedWeaponSound(Voice const& v, TaggedWeaponSound const& tag)
+{
+    if (!client() || !tag.sequence || v.loop || v.number != tag.voice.number || v.emitter != tag.voice.emitter
+        || v.tile != tag.voice.tile || v.owner != tag.voice.owner || v.born != tag.voice.born)
+        return false;
+    expirePredictedWeaponSounds(timerGetTicks());
+    auto const match = std::find_if(predictedWeaponSounds.begin(), predictedWeaponSounds.end(), [&](PredictedWeaponSound const& sound) {
+        return !sound.confirmed && sound.sequence == tag.sequence && sound.number == v.number
+            && (v.emitter == sound.emitter || mineEmitter(v, sound.emitter));
+    });
+    if (match == predictedWeaponSounds.end()) return false;
+    match->confirmed = true;
+    ++suppressedCount[v.number];
+    return true;
+}
 void event(Kind kind,const Voice& v=Voice{}) {
+    if (kind == Play) tagWeaponSound(v);
     netwire::Writer out;out.u32(mapSerial());out.u8(kind);writeVoice(out,v);broadcast(Event,out.data);
 }
-void playLocal(const Voice& v,bool fallback=false) {
-    if(dedicated())return;
+bool playLocal(const Voice& v,bool fallback=false) {
+    if(dedicated())return false;
     replay=true;
     auto flags=g_sounds[v.number].m;
     if(v.loop)g_sounds[v.number].m|=SF_LOOP;
@@ -84,11 +160,13 @@ void playLocal(const Voice& v,bool fallback=false) {
         S_ChangeSoundPitch(v.number,fallback?-1:v.emitter,v.pitch);
     }
     replay=false;
+    return id >= 0;
 }
-void localEvent(Kind kind,const Voice& v) {
+void localEvent(Kind kind,const Voice& v,TaggedWeaponSound const& tag) {
     ++received;
     if(kind==Play) {
         ++receiveCount[v.number];
+        if (confirmPredictedWeaponSound(v, tag)) return;
         if(v.loop) {
             voices.erase(std::remove_if(voices.begin(),voices.end(),[&](const Voice& p){return p.number==v.number&&p.emitter==v.emitter;}),voices.end());
             if(voices.size()>=MaxVoices)return;
@@ -126,16 +204,64 @@ int32_t command(const osdfuncparm_t*) {
         unsigned(voices.size()),loops,unsigned(pending.size()),started,received,audible,expired,taunts);
     for(auto const& v:voices)OSD_Printf("NET voice sound=%d emitter=%d loop=%d remaining_ms=%d pitch=%d\n",v.number,v.emitter,v.loop,v.loop?0:int(v.remaining),v.pitch);
     for(int n=0;n<MAXSOUNDS;++n)if(startCount[n]||receiveCount[n]||playCount[n])
-        OSD_Printf("NET audio_sound sound=%d started=%u received=%u played=%u local_voices=%d\n",n,startCount[n],receiveCount[n],playCount[n],g_sounds[n].num);
+        OSD_Printf("NET audio_sound sound=%d started=%u received=%u played=%u local_voices=%d predicted=%u suppressed=%u\n",
+                   n,startCount[n],receiveCount[n],playCount[n],g_sounds[n].num,predictedCount[n],suppressedCount[n]);
     return OSDCMD_OK;
 }
 } // namespace
 Scope::Scope(){++depth;}
 Scope::~Scope(){--depth;}
+WeaponSoundCommand::WeaponSoundCommand(int player, uint32_t sequence)
+    : previousPlayer(weaponSoundPlayer), previousSound(weaponSoundNumber), previousSequence(weaponSoundSequence)
+{
+    weaponSoundPlayer = player;
+    weaponSoundNumber = -1;
+    weaponSoundSequence = sequence;
+}
+WeaponSoundCommand::~WeaponSoundCommand()
+{
+    weaponSoundPlayer = previousPlayer;
+    weaponSoundNumber = previousSound;
+    weaponSoundSequence = previousSequence;
+}
+int playWeaponSound(int player, int number, uint32_t sequence)
+{
+    WeaponSoundCommand command(player, sequence);
+    weaponSoundNumber = number;
+    return A_PlaySound(number, playerEmitter(player));
+}
+void predictWeaponSound(int player, int number, uint32_t sequence)
+{
+    if (!weaponSoundSupported || !client() || !inGame() || player != localPlayer() || !sequence || !valid(number)
+        || (g_sounds[number].m & (SF_LOOP | SF_DTAG)))
+        return;
+    int const emitter = playerEmitter(player);
+    if (unsigned(emitter) >= MAXSPRITES || sprite[emitter].statnum >= MAXSTATUS || sprite[emitter].statnum == STAT_NETALLOC)
+        return;
+
+    uint32_t const now = timerGetTicks();
+    expirePredictedWeaponSounds(now);
+    auto const alreadyPlayed = std::any_of(predictedWeaponSounds.begin(), predictedWeaponSounds.end(), [&](PredictedWeaponSound const& sound) {
+        return sound.sequence == sequence && sound.number == number;
+    });
+    if (alreadyPlayed) return;
+
+    Voice v;
+    v.number = number;
+    v.emitter = emitter;
+    v.pitch = (int(g_sounds[number].ps) + int(g_sounds[number].pe)) / 2;
+    if (!playLocal(v)) return;
+    if (predictedWeaponSounds.size() == MaxPredictedWeaponSounds) predictedWeaponSounds.pop_front();
+    predictedWeaponSounds.push_back({ sequence, now, number, emitter });
+    ++predictedCount[number];
+}
 void reset() {
     simulation=false;
     if(!dedicated()&&(!voices.empty()||!pending.empty())){replay=true;S_StopAllSounds();replay=false;}
     voices.clear();pending.clear();startCount.fill(0);receiveCount.fill(0);playCount.fill(0);
+    predictedWeaponSounds.clear(); taggedWeaponSound = {}; weaponSoundSupported = false;
+    weaponSoundClients.fill(nullptr);
+    predictedCount.fill(0); suppressedCount.fill(0);
     taunted.fill(false);lastTaunt.fill(0);started=received=audible=expired=taunts=0;
 }
 bool authoritative(){return server()&&(simulation||dedicated())&&!replay;}
@@ -216,7 +342,10 @@ void deleted(int emitter) {
     }),voices.end());
 }
 void ready(int p) {
-    if(server())send(p,Baseline,demoState());
+    if (!server() || unsigned(p) >= MAXPLAYERS) return;
+    // ENet can reuse the same peer storage for a later occupant of this slot.
+    weaponSoundClients[p] = nullptr;
+    send(p, Baseline, demoState());
 }
 void snapshot() {
     std::vector<Voice> later;
@@ -236,16 +365,43 @@ bool handle(int sender,uint8_t type,const std::vector<uint8_t>& body) {
         else {int who=in.u8();if(sender==-1&&in.end()&&number>=1&&number<=10&&who>=0&&who<MAXPLAYERS){++taunts;G_StartRTS(number,0);}}
         return true;
     }
-    if(server()||sender!=-1)return true;
+    if (server()) {
+        if (type == Event && unsigned(sender) < MAXPLAYERS && rnet::playing(sender)
+            && in.u32() == mapSerial() && in.u8() == WeaponSoundSupport && in.end()) {
+            auto *const connection = peer(sender);
+            if (connection && weaponSoundClients[sender] != connection) {
+                weaponSoundClients[sender] = connection;
+                announceWeaponSoundSupport(sender);
+            }
+        }
+        return true;
+    }
+    if(sender!=-1)return true;
     uint32_t serial=in.u32();if(serial!=mapSerial())return true;
     if(type==Event) {
-        unsigned kind=in.u8();Voice v=readVoice(in);
-        if(in.end()&&kind<=Pitch&&validVoice(v)&&(kind!=Play||pending.size()<MaxVoices))localEvent(Kind(kind),v);
+        unsigned kind=in.u8();
+        TaggedWeaponSound const tag = taggedWeaponSound;
+        taggedWeaponSound = {};
+        if (kind == WeaponSoundSupport) {
+            if (client() && in.end()) weaponSoundSupported = true;
+            return false;
+        }
+        Voice v=readVoice(in);
+        if (kind == WeaponSoundTag) {
+            uint32_t const sequence = in.u32();
+            if (client() && in.end() && validVoice(v) && !v.loop && v.emitter >= 0)
+                taggedWeaponSound = { v, sequence };
+            return false; // This is private to the live shooter and is not recorded.
+        }
+        if(in.end()&&kind<=Pitch&&validVoice(v)&&(kind!=Play||pending.size()<MaxVoices))localEvent(Kind(kind),v,tag);
     } else {
         unsigned count=in.u16();if(count>MaxVoices)return true;
         std::vector<Voice> loops;for(unsigned i=0;i<count;++i){Voice v=readVoice(in);if(!validVoice(v)||!v.loop)return true;loops.push_back(v);}
         if(!in.end())return true;
         replay=true;S_StopAllSounds();replay=false;voices=loops;pending=std::move(loops);
+        // A server has acknowledged Ready if it sends this baseline. Ask it
+        // about optional weapon tags before predicting any local weapon sound.
+        if (client() && !weaponSoundSupported) announceWeaponSoundSupport(-1);
     }
     return true;
 }

@@ -12,4 +12,10 @@ void resetPrediction(bool preserveInterpolation = false);
 // replay the unacknowledged input queue in sequence using this same operation.
 // Weapons, inventory, actors, RNG and world simulation remain server-owned.
 void predict(const input_t& input, bool replay);
+
+void clearWeaponPrediction();
+void suspendWeaponProjection();
+void resetWeaponPrediction(uint32_t lastInput, uint32_t acknowledgedInput);
+void predictWeapon(const input_t& input, uint32_t sequence, bool replay);
+const DukePlayer_t* predictedWeaponPlayer(int player);
 }

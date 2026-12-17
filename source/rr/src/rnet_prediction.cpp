@@ -1,14 +1,38 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "duke3d.h"
+#include "gameexec.h"
 #include "rnet.h"
 #include "rnet_prediction.h"
 #include "rnet_rules.h"
+#include "../../blood/src/netprotocol.h"
 
 namespace rnet
 {
 namespace
 {
 double localCommandTime = -1;
+
+struct WeaponPrediction
+{
+    DukePlayer_t state{};
+    uint32_t replayAfter = 0;
+    bool skipOldReplay = false;
+    bool hasSnapshot = false;
+    bool awaitingSelection = false;
+    bool projected = false;
+} weaponPrediction;
+
+bool canPredictWeapon(int player)
+{
+    if (!DUKE || RR || NAM_WW2GI || REALITY || DEER || !canPredictMovement(player) ||
+        !playing(player) || rules::cinematicPlaying() || ud.pause_on ||
+        VM_HaveEvent(EVENT_FIRE) || VM_HaveEvent(EVENT_CHANGEWEAPON) || VM_HaveEvent(EVENT_QUICKKICK))
+        return false;
+
+    auto const& p = *g_player[player].ps;
+    return (p.gm & MODE_GAME) && !(p.gm & (MODE_MENU | MODE_TYPE | MODE_SENDTOWHOM)) &&
+        !p.dead_flag && sprite[p.i].extra > 0 && !p.over_shoulder_on;
+}
 }
 
 bool canPredictMovement(int player)
@@ -76,5 +100,87 @@ void predict(const input_t& input, bool replay)
         localCommandTime = timerGetFractionalTicks();
         ototalclock = totalclock;
     }
+}
+
+void clearWeaponPrediction()
+{
+    weaponPrediction = {};
+}
+
+void suspendWeaponProjection()
+{
+    weaponPrediction.projected = false;
+}
+
+void resetWeaponPrediction(uint32_t lastInput, uint32_t acknowledgedInput)
+{
+    if (!canPredictWeapon(myconnectindex))
+    {
+        clearWeaponPrediction();
+        return;
+    }
+
+    auto const& player = *g_player[myconnectindex].ps;
+    // Inputs already in flight at a new life or after a passive view belong
+    // to the old presentation. Resume from the authoritative weapon state.
+    if (!weaponPrediction.hasSnapshot || weaponPrediction.state.i != player.i)
+    {
+        weaponPrediction.replayAfter = lastInput;
+        weaponPrediction.skipOldReplay = true;
+    }
+    if (weaponPrediction.skipOldReplay && !netwire::newer(weaponPrediction.replayAfter, acknowledgedInput))
+        weaponPrediction.skipOldReplay = false;
+
+    weaponPrediction.state = player;
+    weaponPrediction.hasSnapshot = true;
+    weaponPrediction.awaitingSelection = false;
+    weaponPrediction.projected = false;
+}
+
+void predictWeapon(const input_t& input, uint32_t sequence, bool replay)
+{
+    if (!canPredictWeapon(myconnectindex))
+    {
+        clearWeaponPrediction();
+        return;
+    }
+    if (input.bits & ((15u << SK_WEAPON_BITS) | BIT(SK_HOLSTER)))
+    {
+        weaponPrediction.awaitingSelection = true;
+        weaponPrediction.projected = false;
+    }
+    if (!weaponPrediction.hasSnapshot || weaponPrediction.awaitingSelection ||
+        (replay && weaponPrediction.skipOldReplay && !netwire::newer(sequence, weaponPrediction.replayAfter)))
+        return;
+
+    auto& state = weaponPrediction.state;
+    if (unsigned(mycursectnum) < unsigned(numsectors))
+    {
+        state.opos.z = state.pos.z;
+        state.pos = mypos;
+        state.q16ang = myang;
+        state.q16horiz = myhoriz;
+        state.q16horizoff = myhorizoff;
+        state.cursectnum = mycursectnum;
+    }
+    P_PredictWeapon(myconnectindex, state, input.bits, replay ? 0u : sequence);
+    weaponPrediction.projected = true;
+}
+
+const DukePlayer_t* predictedWeaponPlayer(int player)
+{
+    if (!weaponPrediction.projected || !canPredictWeapon(player))
+        return nullptr;
+
+    auto const& predicted = weaponPrediction.state;
+    auto const& authoritative = *g_player[player].ps;
+    // Let snapshot interpolation finish ordinary switches. A predicted idle
+    // frame can also be newer than an authoritative frame still firing.
+    bool const animated = predicted.kickback_pic || authoritative.kickback_pic ||
+                          predicted.quick_kick != authoritative.quick_kick ||
+                          predicted.last_quick_kick != authoritative.last_quick_kick;
+    bool const changedWeapon = predicted.curr_weapon != authoritative.curr_weapon ||
+                               predicted.holster_weapon != authoritative.holster_weapon;
+    return animated || changedWeapon ? &predicted : nullptr;
 }
 } // namespace rnet

@@ -34,6 +34,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "sfx.h"
 #include "sound.h"
 #include "netevents.h"
+#include "netpredict.h"
 #include "network.h"
 #include "netsnapshot.h"
 #include "trig.h"
@@ -158,26 +159,23 @@ void sfxPlay3DSound(int x, int y, int z, int soundId, int nSector)
     }
 }
 
-void sfxPlay3DSound(spritetype *pSprite, int soundId, int chanId, int nFlags)
+static bool PlaySpriteSound(spritetype *pSprite, int soundId, int chanId, int nFlags, bool oneShotOnly)
 {
-    if (pSprite) netSoundSprite(NetSoundKind::Sprite, pSprite->index, soundId, chanId, nFlags);
-    if (!SoundToggle)
-        return;
-    if (!pSprite)
-        return;
-    if (soundId < 0)
-        return;
+    if (!SoundToggle || !pSprite || soundId < 0)
+        return false;
     DICTNODE *hRes = gSoundRes.Lookup(soundId, "SFX");
     if (!hRes)
-        return;
+        return false;
 
     SFX *pEffect = (SFX*)gSoundRes.Load(hRes);
+    if (oneShotOnly && pEffect->loopStart >= 0)
+        return false;
     hRes = gSoundRes.Lookup(pEffect->rawName, "RAW");
     if (!hRes)
-        return;
+        return false;
     int size = hRes->size;
     if (size <= 0)
-        return;
+        return false;
     int v14;
     v14 = mulscale16(pEffect->pitch, sndGetRate(pEffect->format));
     BONKLE *pBonkle = NULL;
@@ -190,9 +188,9 @@ void sfxPlay3DSound(spritetype *pSprite, int soundId, int chanId, int nFlags)
             if (pBonkle->chanId == chanId && (pBonkle->pSndSpr == pSprite || (nFlags & 1) != 0))
             {
                 if ((nFlags & 4) != 0 && pBonkle->chanId == chanId)
-                    return;
+                    return false;
                 if ((nFlags & 2) != 0 && pBonkle->sfxId == soundId)
-                    return;
+                    return false;
                 if (pBonkle->lChan > 0)
                     FX_StopSound(pBonkle->lChan);
                 if (pBonkle->rChan > 0)
@@ -208,7 +206,7 @@ void sfxPlay3DSound(spritetype *pSprite, int soundId, int chanId, int nFlags)
         if (i == nBonkles)
         {
             if (nBonkles >= 256)
-                return;
+                return false;
             pBonkle = BonkleCache[nBonkles++];
         }
         pBonkle->pSndSpr = !(nFlags & 8) ? pSprite : NULL;
@@ -217,7 +215,7 @@ void sfxPlay3DSound(spritetype *pSprite, int soundId, int chanId, int nFlags)
     else
     {
         if (nBonkles >= 256)
-            return;
+            return false;
         pBonkle = BonkleCache[nBonkles++];
         pBonkle->pSndSpr = NULL;
     }
@@ -271,6 +269,19 @@ void sfxPlay3DSound(spritetype *pSprite, int soundId, int chanId, int nFlags)
         }
     }
     // MV_Unlock();
+    return pBonkle->lChan > 0 || pBonkle->rChan > 0;
+}
+
+void sfxPlay3DSound(spritetype *pSprite, int soundId, int chanId, int nFlags)
+{
+    if (pSprite) netSoundSprite(NetSoundKind::Sprite, pSprite->index, soundId, chanId, nFlags);
+    PlaySpriteSound(pSprite, soundId, chanId, nFlags, false);
+}
+
+void sfxPlayPredictedWeaponSound(spritetype *player, int soundId, int channel, int flags)
+{
+    if (netPredictWeaponSoundActive(player) && PlaySpriteSound(player, soundId, channel, flags, true))
+        netPredictRememberSound(soundId, channel);
 }
 
 // by NoOne: same as previous, but allows to set custom pitch for sound AND volume.
