@@ -880,10 +880,10 @@ void status()
 {
     unsigned viewers=0;
     for (int n=0;n<MAXPLAYERS;++n) viewers+=watching && connected(n) && cinemaPending[n];
-    OSD_Printf("NET rules gametype=%s friendly_fire=%d scorelimit=%d timelimit=%d difficulty=%d autoaim=%s weapon_mode=%d item_mode=%d monster_mode=%d keepkeys=%d holster_weapon=%d chase_view=%d instant_hitscan=%d\n",
+    OSD_Printf("NET rules gametype=%s friendly_fire=%d scorelimit=%d timelimit=%d difficulty=%d autoaim=%s weapon_mode=%d item_mode=%d monster_mode=%d keepkeys=%d holster_weapon=%d chase_view=%d instant_hitscan=%d inventory_respawn=%d\n",
         coop()?"coop":teams()?"teams":"deathmatch",settings.friendlyFire,settings.fragLimit,settings.timeLimit,settings.difficulty,
         settings.autoAim == UnsetAutoAim ? "unset" : std::to_string(settings.autoAim).c_str(),
-        settings.weaponStay,settings.items,settings.monsters,settings.keys,canHolster(),canChase(),instantHitscan());
+        settings.weaponStay,settings.items,settings.monsters,settings.keys,canHolster(),canChase(),instantHitscan(),ud.respawn_inventory);
     OSD_Printf("NET intermission active=%d remaining_seconds=%u cinematic=%d level_ticks=%d viewers=%u\n",intermission(),remainingSeconds(),watching,
         validPlayer(connecthead)?g_player[connecthead].ps->player_par:0,viewers);
     for (int n=0;n<MAXPLAYERS;++n) if (connected(n))
