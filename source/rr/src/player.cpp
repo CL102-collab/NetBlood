@@ -5716,6 +5716,9 @@ static bool P_CanPlaceTripbomb(DukePlayer_t const &player)
 
 namespace
 {
+constexpr int DukeShotgunFireFrame = 4;
+constexpr int DukeChaingunShotInterval = 3;
+
 // The weapon state machine can advance a detached local copy. Only its
 // authoritative invocation may run scripts, spawn objects or apply hits.
 struct DukeWeaponEffects
@@ -5763,6 +5766,7 @@ static void P_ProcessWeapon(int playerNum, uint32_t playerBits, DukePlayer_t *pr
     int const           playerShrunk = (sprite[pPlayer->i].yrepeat < (RR ? 8 : 32));
     int const           sectorLotag  = sector[pPlayer->cursectnum].lotag;
     bool const duke = DUKE && !REALITY && !NAM_WW2GI;
+    bool const instantHitscan = duke && rnet::rules::instantHitscan();
     uint32_t const sequence = predicted ? soundCommand : (duke ? rnet::appliedInputSequence(playerNum) : 0);
     DukeWeaponEffects const effects{playerNum, *pPlayer, predicted != nullptr, sequence};
 
@@ -5861,7 +5865,11 @@ static void P_ProcessWeapon(int playerNum, uint32_t playerBits, DukePlayer_t *pr
         pPlayer->rapid_fire_hold = 0;
     }
 
-    if (playerShrunk || pPlayer->tipincs || pPlayer->access_incs)
+    // Discharge instant attacks on frame 1 without shortening the animation cycle.
+    bool const weaponBlocked = playerShrunk || pPlayer->tipincs || pPlayer->access_incs;
+    bool const advanceFrame = !weaponBlocked && *weaponFrame != 0;
+    bool instantAttack = false;
+    if (weaponBlocked)
         playerBits &= ~BIT(SK_FIRE);
     else if (playerShrunk == 0 && (playerBits & (1 << 2)) && (*weaponFrame) == 0 && pPlayer->fist_incs == 0 &&
              pPlayer->last_weapon == -1 && (pPlayer->weapon_pos == 0 || pPlayer->holster_weapon == 1))
@@ -5884,7 +5892,8 @@ static void P_ProcessWeapon(int playerNum, uint32_t playerBits, DukePlayer_t *pr
                 P_SetWeaponGamevars(playerNum, pPlayer);
             if (predicted || VM_OnEvent(EVENT_FIRE, pPlayer->i, playerNum) == 0)
             {
-                switch (DYNAMICWEAPONMAP(WW2GI ? PWEAPON(playerNum, pPlayer->curr_weapon, WorksLike) : pPlayer->curr_weapon))
+                int const weaponType = DYNAMICWEAPONMAP(WW2GI ? PWEAPON(playerNum, pPlayer->curr_weapon, WorksLike) : pPlayer->curr_weapon);
+                switch (weaponType)
                 {
                     case HANDBOMB_WEAPON__STATIC:
                         pPlayer->hbomb_hold_delay = 0;
@@ -5909,6 +5918,7 @@ static void P_ProcessWeapon(int playerNum, uint32_t playerBits, DukePlayer_t *pr
                             if (!WW2GI)
                                 pPlayer->ammo_amount[PISTOL_WEAPON]--;
                             (*weaponFrame) = 1;
+                            instantAttack = instantHitscan;
                             if (WW2GI && PWEAPON(playerNum, pPlayer->curr_weapon, InitialSound) > 0)
                                 A_PlaySound(PWEAPON(playerNum, pPlayer->curr_weapon, InitialSound), pPlayer->i);
                         }
@@ -5918,6 +5928,7 @@ static void P_ProcessWeapon(int playerNum, uint32_t playerBits, DukePlayer_t *pr
                         if (pPlayer->ammo_amount[SHOTGUN_WEAPON] > 0 && pPlayer->random_club_frame == 0)
                         {
                             (*weaponFrame) = 1;
+                            instantAttack = instantHitscan;
                             if (WW2GI && PWEAPON(playerNum, pPlayer->curr_weapon, InitialSound) > 0)
                                 A_PlaySound(PWEAPON(playerNum, pPlayer->curr_weapon, InitialSound), pPlayer->i);
                         }
@@ -5987,6 +5998,7 @@ static void P_ProcessWeapon(int playerNum, uint32_t playerBits, DukePlayer_t *pr
                         if (pPlayer->ammo_amount[pPlayer->curr_weapon] > 0)
                         {
                             (*weaponFrame) = 1;
+                            instantAttack = instantHitscan && weaponType == CHAINGUN_WEAPON__STATIC;
                             if (WW2GI && PWEAPON(playerNum, pPlayer->curr_weapon, InitialSound) > 0)
                                 A_PlaySound(PWEAPON(playerNum, pPlayer->curr_weapon, InitialSound), pPlayer->i);
                         }
@@ -6037,7 +6049,8 @@ static void P_ProcessWeapon(int playerNum, uint32_t playerBits, DukePlayer_t *pr
             }
         }
     }
-    else if (*weaponFrame)
+
+    if (advanceFrame || instantAttack)
     {
         int spriteNum;
         int flashColor = 0;
@@ -6909,7 +6922,7 @@ static void P_ProcessWeapon(int playerNum, uint32_t playerBits, DukePlayer_t *pr
                 break;
 
             case PISTOL_WEAPON__STATIC:
-                if ((*weaponFrame) == 1)
+                if (instantAttack || (!instantHitscan && (*weaponFrame) == 1))
                 {
                     effects.shoot(SHOTSPARK1);
                     effects.sound(PISTOL_FIRE);
@@ -6922,6 +6935,9 @@ static void P_ProcessWeapon(int playerNum, uint32_t playerBits, DukePlayer_t *pr
                 {
                     A_Spawn(pPlayer->i, SHELL);
                 }
+
+                if (instantAttack)
+                    break;
 
                 if (++(*weaponFrame) >= 5)
                 {
@@ -6952,7 +6968,10 @@ static void P_ProcessWeapon(int playerNum, uint32_t playerBits, DukePlayer_t *pr
                 break;
 
             case SHOTGUN_WEAPON__STATIC:
-                if (++(*weaponFrame) == 4)
+                if (!instantAttack)
+                    ++(*weaponFrame);
+
+                if (instantAttack || (!instantHitscan && (*weaponFrame) == DukeShotgunFireFrame))
                 {
                     effects.shoot(SHOTGUN);
                     effects.shoot(SHOTGUN);
@@ -7001,51 +7020,50 @@ static void P_ProcessWeapon(int playerNum, uint32_t playerBits, DukePlayer_t *pr
                 break;
 
             case CHAINGUN_WEAPON__STATIC:
-                if (++(*weaponFrame) <= 12)
+            {
+                bool const fireHeld = TEST_SYNC_KEY(playerBits, SK_FIRE);
+                if (!instantAttack && ++(*weaponFrame) > 12)
                 {
-                    if (((*weaponFrame) % 3) == 0)
-                    {
-                        pPlayer->ammo_amount[CHAINGUN_WEAPON]--;
-
-                        if (!predicted)
-                        {
-                            spriteNum = A_Spawn(pPlayer->i, SHELL);
-
-                            sprite[spriteNum].ang += 1024;
-                            sprite[spriteNum].ang &= 2047;
-                            sprite[spriteNum].xvel += 32;
-                            sprite[spriteNum].z += (3 << 8);
-                            A_SetSprite(spriteNum, CLIPMASK0);
-                        }
-
-                        effects.sound(CHAINGUN_FIRE);
-                        effects.shoot(CHAINGUN);
-                        if (!predicted)
-                            lastvisinc = (int32_t) totalclock + 32;
-                        pPlayer->visibility = 0;
-                        flashColor = 255+(95<<8);
-                        P_CheckWeaponInternal(pPlayer, predicted != nullptr);
-
-                        if (!TEST_SYNC_KEY(playerBits, SK_FIRE))
-                        {
-                            (*weaponFrame) = 0;
-                            break;
-                        }
-                    }
-                }
-                else if ((*weaponFrame) > 10)
-                {
-                    if (TEST_SYNC_KEY(playerBits, SK_FIRE))
-                    {
-                        (*weaponFrame) = 1;
-                    }
-                    else
-                    {
-                        (*weaponFrame) = 0;
-                    }
+                    // Finish the interval across the burst boundary even if fire was released.
+                    (*weaponFrame) = (instantHitscan || fireHeld) ? 1 : 0;
+                    if (!instantHitscan)
+                        break;
                 }
 
+                int const firePhase = instantHitscan ? 1 : 0;
+                if ((*weaponFrame) % DukeChaingunShotInterval != firePhase)
+                    break;
+                if (instantHitscan && !fireHeld)
+                {
+                    (*weaponFrame) = 0;
+                    break;
+                }
+
+                pPlayer->ammo_amount[CHAINGUN_WEAPON]--;
+
+                if (!predicted)
+                {
+                    spriteNum = A_Spawn(pPlayer->i, SHELL);
+
+                    sprite[spriteNum].ang += 1024;
+                    sprite[spriteNum].ang &= 2047;
+                    sprite[spriteNum].xvel += 32;
+                    sprite[spriteNum].z += (3 << 8);
+                    A_SetSprite(spriteNum, CLIPMASK0);
+                }
+
+                effects.sound(CHAINGUN_FIRE);
+                effects.shoot(CHAINGUN);
+                if (!predicted)
+                    lastvisinc = (int32_t) totalclock + 32;
+                pPlayer->visibility = 0;
+                flashColor = 255+(95<<8);
+                P_CheckWeaponInternal(pPlayer, predicted != nullptr);
+
+                if (!fireHeld)
+                    (*weaponFrame) = 0;
                 break;
+            }
 
             case GROW_WEAPON__STATIC:
                 if ((!NAM && (*weaponFrame) > 3) || (NAM && ++(*weaponFrame) == 3))

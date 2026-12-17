@@ -1792,6 +1792,9 @@ static MenuRangeInt32_t MEO_NETLISTEN_LIVES = MAKE_MENURANGE( &MenuHostRules.lif
 static MenuRangeInt32_t MEO_NETLISTEN_SCORE = MAKE_MENURANGE( &MenuHostScoreLimitIndex, &MF_Bluefont,
     0, ARRAY_SIZE(MenuHostScoreLimits) - 1, 0, ARRAY_SIZE(MenuHostScoreLimits), DisplayTypeInteger, MenuHostScoreLimits );
 static MenuFont_t MF_NetListenLongLabel;
+static MenuOption_t MEO_NETLISTEN_INSTANT_HITSCAN = MAKE_MENUOPTION( &MF_Bluefont, &MEOS_OffOn, &MenuHostRules.instantHitscan );
+static MenuEntry_t ME_NETLISTEN_INSTANT_HITSCAN = MAKE_MENUENTRY( "Instant Hitscan Weapons", &MF_NetListenLongLabel,
+    &MEF_BigOptionsRt, &MEO_NETLISTEN_INSTANT_HITSCAN, Option );
 static MenuEntry_t ME_NETLISTEN_LIMIT = MAKE_MENUENTRY( "Number of Lives", &MF_NetListenLongLabel, &MEF_BigOptionsRt, &MEO_NETLISTEN_LIVES, RangeInt32 );
 static MenuRangeInt32_t MEO_NETLISTEN_TIME = MAKE_MENURANGE( &MenuHostTimeLimitIndex, &MF_Bluefont,
     0, ARRAY_SIZE(MenuHostTimeLimits) - 1, 0, ARRAY_SIZE(MenuHostTimeLimits), DisplayTypeInteger, MenuHostTimeLimits );
@@ -1822,6 +1825,7 @@ static MenuEntry_t *MEL_NETLISTENRULES[] = {
     &ME_NETLISTEN_ITEMS,
     &ME_NETLISTEN_INVENTORY,
     &ME_NETLISTEN_KEYS,
+    &ME_NETLISTEN_INSTANT_HITSCAN,
     &ME_NETLISTEN_AUTOAIM,
     &ME_NETLISTEN_LIMIT,
     &ME_NETLISTEN_TIME,
@@ -2672,7 +2676,7 @@ void Menu_Init(void)
         }
     }
 
-    // Fit the longer rule labels beside the standard sliders and their values.
+    // Fit the longer rule labels beside their controls and values.
     MF_NetListenLongLabel = MF_Redfont;
     MF_NetListenLongLabel.zoom = scale(MF_Redfont.zoom, 5, 6);
 }
@@ -2945,6 +2949,7 @@ static void Menu_Pre(MenuID_t cm)
         ME_NETLISTEN_LIMIT.font = coop ? &MF_NetListenLongLabel : &MF_Redfont;
         ME_NETLISTEN_LIMIT.entry = coop ? &MEO_NETLISTEN_LIVES : &MEO_NETLISTEN_SCORE;
         MenuEntry_DisableOnCondition(&ME_NETLISTEN_KEYS, !coop);
+        MenuEntry_HideOnCondition(&ME_NETLISTEN_INSTANT_HITSCAN, !DUKE || !rnet::canHost());
         break;
     }
 

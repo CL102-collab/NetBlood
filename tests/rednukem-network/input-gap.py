@@ -37,7 +37,7 @@ class InputRelay(Relay):
                         if offset < 0:
                             break
                         if (offset + 22 <= len(data) and data[offset + 16] == 6 and
-                                struct.unpack_from('<I', data, offset + 4)[0] == 3):
+                                struct.unpack_from('<I', data, offset + 4)[0] == 4):
                             count = data[offset + 17]
                             if 1 <= count <= 8 and offset + 18 + 21 * count <= len(data):
                                 has_input = True

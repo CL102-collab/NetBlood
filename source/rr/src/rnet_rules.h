@@ -14,9 +14,12 @@ struct HostSettings
     int autoAim = 0;
     int weaponStay = 1, items = 0, monsters = -1, inventory = 0, keys = 0;
     int lifeLimit = 3;
+    int instantHitscan = 0;
 };
 
 void setHostSettings(const HostSettings& host);
+void setInstantHitscan(bool enabled);
+bool instantHitscan();
 void startup();
 void shutdown();
 void applySettings();

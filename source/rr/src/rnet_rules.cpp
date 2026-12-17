@@ -26,6 +26,7 @@ struct Settings
     int autoAim = 0;
     int weaponStay = 1, items = 0, monsters = 1, inventory = 0;
     int keys = 0, holster = 0, chase = 0, lifeLimit = 4;
+    bool instantHitscan = false;
 } settings;
 bool autoAimSpecified = false;
 std::array<int, MAXPLAYERS> playerAutoAimPreferences;
@@ -292,6 +293,10 @@ int command(osdcmdptr_t parm)
 
 bool coop() { return settings.mode == 0; }
 bool teams() { return settings.mode == 2; }
+bool instantHitscan()
+{
+    return settings.instantHitscan && (server() || client()) && DUKE && !RR && !REALITY && !NAM_WW2GI && !DEER;
+}
 bool intermission() { return active() && ending; }
 bool frozen() { return active() && (ending || watching); }
 unsigned remainingSeconds() { return ending && finishAt>rnet::tick() ? (finishAt-rnet::tick()+TickRate-1)/TickRate : 0; }
@@ -379,8 +384,11 @@ void setHostSettings(const HostSettings& host)
     settings.inventory = host.inventory != 0;
     settings.keys = host.keys != 0;
     settings.lifeLimit = clamp(host.lifeLimit, 0, 255);
+    settings.instantHitscan = host.instantHitscan != 0;
     mapIndex = maps.empty() ? 0 : maps.size() - 1;
 }
+
+void setInstantHitscan(bool enabled) { settings.instantHitscan = enabled; }
 
 void applySettings()
 {
@@ -454,6 +462,7 @@ void shutdown()
     flagsSaved=false; ending=watching=pendingCinema=levelExit=introPending=false; departed.clear();
     startedAtMap = 0;
     settings.autoAim = 0;
+    settings.instantHitscan = false;
     autoAimSpecified = false;
     playerAutoAimPreferences.fill(DefaultPlayerAutoAim);
     scores.fill(Score());
@@ -871,10 +880,10 @@ void status()
 {
     unsigned viewers=0;
     for (int n=0;n<MAXPLAYERS;++n) viewers+=watching && connected(n) && cinemaPending[n];
-    OSD_Printf("NET rules gametype=%s friendly_fire=%d scorelimit=%d timelimit=%d difficulty=%d autoaim=%s weapon_mode=%d item_mode=%d monster_mode=%d keepkeys=%d holster_weapon=%d chase_view=%d\n",
+    OSD_Printf("NET rules gametype=%s friendly_fire=%d scorelimit=%d timelimit=%d difficulty=%d autoaim=%s weapon_mode=%d item_mode=%d monster_mode=%d keepkeys=%d holster_weapon=%d chase_view=%d instant_hitscan=%d\n",
         coop()?"coop":teams()?"teams":"deathmatch",settings.friendlyFire,settings.fragLimit,settings.timeLimit,settings.difficulty,
         settings.autoAim == UnsetAutoAim ? "unset" : std::to_string(settings.autoAim).c_str(),
-        settings.weaponStay,settings.items,settings.monsters,settings.keys,canHolster(),canChase());
+        settings.weaponStay,settings.items,settings.monsters,settings.keys,canHolster(),canChase(),instantHitscan());
     OSD_Printf("NET intermission active=%d remaining_seconds=%u cinematic=%d level_ticks=%d viewers=%u\n",intermission(),remainingSeconds(),watching,
         validPlayer(connecthead)?g_player[connecthead].ps->player_par:0,viewers);
     for (int n=0;n<MAXPLAYERS;++n) if (connected(n))

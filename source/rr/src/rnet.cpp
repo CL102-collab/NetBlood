@@ -94,6 +94,7 @@ bool recordWelcomePending = false, recordWelcomeRebase = false, playbackFinished
 bool recordMapPending = false;
 bool autoRecordAttempted = false, automaticRecording = false;
 bool serverDemoEnabled = false, serverDemoAttempted = false;
+bool instantHitscanRequested = false;
 bool contentLoadPending = false;
 struct PlaybackControl
 {
@@ -160,7 +161,8 @@ bool remember(uint8_t type, const std::vector<uint8_t>& body, bool rebase = fals
     out.u8(in.u8()); out.u8(in.u8()); out.u32(in.u32()); out.u32(in.u32());
     out.u16(in.u16()); out.u16(in.u16()); out.u16(in.u16());
     std::string name = in.text(BMAX_PATH - 1);
-    if (!in.end()) return false;
+    // Packet demos store the authoritative result, not live weapon rules.
+    if (in.u8() > 1 || !in.end()) return false;
 
     // Preserve the verified local cache path for offline playback.
     out.text(client() ? content::resolveMap(name.c_str()) : name.c_str(), BMAX_PATH - 1);
@@ -270,6 +272,7 @@ std::vector<uint8_t> welcome(int player) {
     out.u32(g_gameType); out.u32(g_scriptcrc);
     out.u16(ud.volume_number); out.u16(ud.level_number); out.u16(ud.player_skill);
     out.text(currentMap, BMAX_PATH - 1);
+    out.u8(rules::instantHitscan());
     return std::move(out.data);
 }
 void beginJoin(int p) {
@@ -584,7 +587,8 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
         int const volume = in.u16(), level = in.u16(), skill = in.u16();
         std::string const name = in.text(BMAX_PATH - 1);
         uint32_t const mapCrc = playback() ? in.u32() : 0;
-        if (!in.end() || !validSlot(player) || maximum < 1 || maximum > MAXPLAYERS || player >= maximum || volume >= MAXVOLUMES || level >= MAXLEVELS || skill > 4 || name.empty()) { fail("Invalid server map announcement"); return; }
+        unsigned const instantHitscan = playback() ? 0 : in.u8();
+        if (!in.end() || instantHitscan > 1 || !validSlot(player) || maximum < 1 || maximum > MAXPLAYERS || player >= maximum || volume >= MAXVOLUMES || level >= MAXLEVELS || skill > 4 || name.empty()) { fail("Invalid server map announcement"); return; }
         if (variant != uint32_t(g_gameType)) { fail("Server requires a different Rednukem game edition. Select its matching base game data."); return; }
         if (playback()) {
             if (!haveWelcome && !demoControl.checkpointWelcome
@@ -599,6 +603,7 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
         bool const newMap = generation != map || currentMap != name;
         local = player; capacity = maximum; generation = map; serverTick = time;
         pendingVolume = volume; pendingLevel = level; pendingSkill = skill;
+        rules::setInstantHitscan(instantHitscan != 0);
         currentMap = name; haveWelcome = true; loaded = false;
         welcomeBytes = body; clearHistory();
         recordWelcomePending = netDemoIsRecording(); recordWelcomeRebase = newMap;
@@ -1075,6 +1080,7 @@ void startup() {
     if (g_networkMode == NET_SERVER && pendingConnect.empty()) {
         if (!supportedGame()) { G_GameExit("Authoritative multiplayer requires Duke Nukem 3D or Redneck Rampage game data."); return; }
         if (!bindServer(capacity, g_netPort)) { G_GameExit("Could not create server UDP socket"); return; }
+        rules::setInstantHitscan(instantHitscanRequested);
         setPassword(g_netPassword);
         Bmemset(g_netPassword, 0, sizeof(g_netPassword));
         std::string name = boardfilename;
@@ -1593,6 +1599,9 @@ bool argument(int argc, const char* const* argv, int& i) {
     if (!Bstrcasecmp(arg, "-recordserverdemos")) {
         serverDemoEnabled = true; ++i; return true;
     }
+    if (!Bstrcasecmp(arg, "-instanthitscan")) {
+        instantHitscanRequested = true; ++i; return true;
+    }
     if (!Bstrcasecmp(arg, "-server")) {
         g_networkMode = NET_SERVER; g_noSetup = g_noLogo = true; ++i;
         if (i < argc && argv[i][0] >= '0' && argv[i][0] <= '9') { int n = std::atoi(argv[i++]); if (n < 1 || n > MAXPLAYERS) G_GameExit("Server capacity must be 1..16"); setMaxPlayers(n); }
@@ -1656,6 +1665,11 @@ bool argument(int argc, const char* const* argv, int& i) {
 
 void validateArguments()
 {
+    if (instantHitscanRequested && (!dedicated() || !pendingConnect.empty()))
+    {
+        std::fprintf(stderr, "-instanthitscan requires -dedicated.\n");
+        Bexit(EXIT_FAILURE);
+    }
     if (rconPasswordSpecified && (!dedicated() || !pendingConnect.empty()))
     {
         std::fprintf(stderr, "-rconpassword requires -dedicated.\n");

@@ -63,7 +63,8 @@ def check_menu_host(args, root, library, port, games):
 
     # More Rules -> Auto Aim. Cycle from the default Off through to Unset.
     tap(host, KEY_END, KEY_UP, KEY_ENTER, KEY_END, KEY_UP, KEY_UP)
-    tap(host, KEY_RIGHT, KEY_RIGHT, KEY_RIGHT, KEY_ESCAPE)
+    tap(host, KEY_RIGHT, KEY_RIGHT, KEY_RIGHT)
+    tap(host, KEY_UP, KEY_RIGHT, KEY_ESCAPE)  # Enable Instant Hitscan Weapons.
 
     # A busy UDP port should leave the host offline and preserve the menu settings for retry.
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as busy_port:
@@ -82,7 +83,7 @@ def check_menu_host(args, root, library, port, games):
     require(Path(state['map']).name.upper() == 'RNET2.MAP', f'host menu selected the wrong map: {state}')
     settings = records(host.text(), 'NET rules ')[-1]
     require(settings['gametype'] == 'teams' and settings['friendly_fire'] == '1' and
-            settings['weapon_mode'] == '2' and settings['autoaim'] == 'unset',
+            settings['weapon_mode'] == '2' and settings['autoaim'] == 'unset' and settings['instant_hitscan'] == '1',
             f'host menu did not apply game rules: {settings}')
 
     client = Game('menu-host-client', args, root, library, launch_arguments=[], password='',
@@ -96,6 +97,8 @@ def check_menu_host(args, root, library, port, games):
     joined = poll_status(client, lambda row: row['role'] == 'client' and row['state'] == 'playing',
                          'peer joins menu-hosted game', args.timeout)
     require(state['map'] == joined['map'], 'host and client loaded different maps')
+    require(records(client.text(), 'NET rules ')[-1]['instant_hitscan'] == '1',
+            'client did not inherit Instant Hitscan Weapons from the listen host')
 
     def expect_autoaim(rule, host_mode, client_mode):
         expected = {'0': host_mode, '1': client_mode}

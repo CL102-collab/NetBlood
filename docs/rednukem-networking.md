@@ -8,7 +8,7 @@ validated world snapshots; they do not run a second copy of the gameplay
 simulation. Players can join after a level has started.
 
 This protocol is separate from NBlood's protocol and from the original
-lockstep multiplayer protocol. Live sessions use Rednukem protocol 3.
+lockstep multiplayer protocol. Live sessions use Rednukem protocol 4.
 Clients and servers must use the same live protocol version and base game
 edition. Duke Nukem 64, NAM/NAPALM, World War II GI, and Deer Huntin' are
 outside this multiplayer port's scope.
@@ -72,6 +72,11 @@ every player, including the listen host, starts with their saved Auto Aim
 preference and can change it during play in **Options → Game Setup → Auto Aim**
 or with `cl_autoaim 0` to turn it off. The other three modes apply to every player.
 
+In Duke Nukem 3D, **More Rules → Instant Hitscan Weapons** lets the pistol,
+chaingun, and shotgun fire on the same simulation tick that accepts the trigger
+input. The wind-up time moves into recovery, preserving the stock interval
+between shots. The host sets this for all players. The option defaults to **Off**.
+
 **Multiplayer → Join a Game** accepts a server address, port, and optional masked
 password. Protected connections, including Discord invitations and URI links,
 open a password prompt when needed. Submit the password to retry, or press
@@ -108,8 +113,9 @@ public endpoint; it does not relay traffic or bypass restrictive NAT/CGNAT.
 
 ### Match rules and map rotation
 
-These settings also apply to graphical hosts started with `-server`. Boolean
-arguments accept `on`/`off`, `yes`/`no`, or `1`/`0`, regardless of case for words.
+Except where noted, these settings also apply to graphical hosts started with
+`-server`. Boolean arguments accept `on`/`off`, `yes`/`no`, or `1`/`0`, regardless
+of case for words.
 
 | Argument | Values and defaults |
 | --- | --- |
@@ -119,6 +125,7 @@ arguments accept `on`/`off`, `yes`/`no`, or `1`/`0`, regardless of case for word
 | `-timelimit MINUTES` | 0–10080 minutes. Default `0` means unlimited. |
 | `-difficulty N`, `-s N`, `-sN` | Difficulty 0–4. Default `2`. |
 | `-autoaim MODE` | `unset` (dedicated default) lets each player choose their own mode. `off` (graphical host default), `on`, and `hitscan` (Hitscan Only) set one mode for all players. |
+| `-instanthitscan` | Enable **Instant Hitscan Weapons** on a dedicated Duke Nukem 3D server. Off by default. |
 | `-weaponsstay MODE` | `norespawn`, `permanent` (default), `respawn`, or `markers`. |
 | `-weaponstay on\|off` | Older form for `-weaponsstay permanent` (`on`) or `norespawn` (`off`). |
 | `-itemsstay MODE` | `norespawn` (default), `respawn`, or `markers`. Both respawn modes also restore inventory pickups. |
