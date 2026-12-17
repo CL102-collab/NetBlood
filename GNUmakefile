@@ -314,6 +314,7 @@ engine_excl := \
     a-c.cpp \
     netmaster.cpp \
     netmaster_browser.cpp \
+    netrcon.cpp \
     sdlayer12.cpp \
     sdlkeytrans.cpp \
     startgtk.editor.cpp \
@@ -386,7 +387,7 @@ engine_objs := \
 
 netmaster_src := $(engine_src)
 netmaster_obj := $(obj)/netmaster
-netmaster_objs := netmaster.cpp netmaster_browser.cpp
+netmaster_objs := netmaster.cpp netmaster_browser.cpp netrcon.cpp
 
 ifeq (0,$(NOASM))
   engine_objs += a.nasm

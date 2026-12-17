@@ -398,6 +398,7 @@ integers for numeric server rules. A repeated rule takes its last value.
 | `-port PORT` | UDP listen port 1–65535, default 23513. The server listens on all interfaces. |
 | `-servername NAME` | Dedicated server name in the [server browser](server-browser.md#set-a-server-name), up to 20 characters. The default is the IP address and port. |
 | `-password TEXT` | Case-sensitive, up to 128 bytes, with spaces allowed and control characters excluded. Omit it or use `-password ""` for an open server. Use this flag to set a dedicated server's password. |
+| `-rconpassword TEXT` | Enable the dedicated server's [remote console](#remote-console-rcon) with a separate password. An empty value disables RCON. |
 | `-stunserver VALUE` | `auto` (default, Google), `off`, an empty value, or a hostname/IP with an optional port. Custom endpoints default to port 3478. Use brackets around IPv6 addresses. A `netblood://` prefix is accepted for an endpoint. See [STUN configuration](stun.md#configuration). |
 
 ### Game mode and maps
@@ -525,6 +526,37 @@ messages as needed. Input and snapshot updates use separate channels.
 
 Only the server chooses maps and match rules. Clients can change presentation
 settings without changing authoritative gameplay.
+
+## Remote console (RCON)
+
+Start a dedicated NBlood server with `-rconpassword "your-rcon-password"`.
+In the game console, set the same password and issue the command.
+
+```text
+rconpassword "your-rcon-password"
+rcon status
+rcon kick 1
+```
+
+RCON uses the current server's game UDP address by default. From the title
+screen, or to manage a different server, first enter `rconaddress host:port`.
+The port defaults to 23513. Enclose IPv6 addresses in brackets. Use
+`rconaddress ""` to select the current server again. The client password is
+kept for the current process. Use `rconpassword ""` to clear it.
+
+| Command | Effect |
+| --- | --- |
+| `rcon status` | List the current map, game mode, and connected players with slot numbers. |
+| `rcon kick SLOT` | Disconnect the player at the slot number shown by `rcon status`. |
+| `rcon map E1M2` | Load an available server map. |
+| `rcon next` | Advance to the next co-op level or the next map in the configured rotation. |
+| `rcon restart` | Restart the current map. |
+| `rcon shuffle` | Reassign teams and restart the map in team games. |
+
+The last three commands apply the corresponding successful vote action
+immediately. Authentication uses a one-use challenge on the game port, and
+commands and replies are sent in readable form. Use a strong RCON password
+distinct from the server's join password.
 
 ## Lagometer
 

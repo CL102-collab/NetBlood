@@ -26,6 +26,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "screens.h"
 #include "renderlayer.h"
 #include "cmdline.h"
+#include "osd_redact.h"
 
 int32_t g_commandSetup = 0;
 int32_t g_noSetup = 0;
@@ -54,6 +55,7 @@ void G_ShowParameterHelp(void)
         "-servername [text]\tSet a dedicated server's public name (up to 20 ASCII characters)\n"
         "-port [1-65535]\tMultiplayer UDP port (default 23513)\n"
         "-password [text]\tRequire or supply the server password\n"
+        "-rconpassword [text]\tEnable authenticated remote commands on a dedicated server\n"
         "-gametype [mode]\tServer mode: coop, deathmatch, or teams\n"
         "-autoaim unset|off|on|hitscan\tSet the server's auto aim mode (dedicated default: unset)\n"
         "-maprotation [list]\tComma-separated server map rotation\n"
@@ -197,9 +199,10 @@ void G_CheckCommandLine(int32_t argc, char const * const * argv)
     if (argc > 1)
     {
         initprintf("Application parameters: ");
+        bool redactNextPassword = false;
         while (i < argc) {
-            bool const password = i > 1 && !Bstrcasecmp(argv[i-1], "-password");
-            initprintf("%s ", password ? "[redacted]" : argv[i]);
+            std::string const visible = OSD_RedactPasswordArgument(argv[i], redactNextPassword);
+            initprintf("%s ", visible.c_str());
             ++i;
         }
         initprintf("\n");

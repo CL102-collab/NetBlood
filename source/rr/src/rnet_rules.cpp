@@ -547,10 +547,10 @@ void shuffleRotation()
     std::mt19937 generator(std::random_device{}());
     std::shuffle(maps.begin(),maps.end(),generator); mapIndex=maps.size()-1;
 }
-bool validMap(const std::string& map)
+bool validMap(const std::string& map, bool requireRotation)
 {
     if (map.empty() || map.size()>240 || map.find("..")!=std::string::npos || map[0]=='/' || map[0]=='\\' || map.find(':')!=std::string::npos) return false;
-    if (!maps.empty() && std::find(maps.begin(),maps.end(),map)==maps.end()) return false;
+    if (requireRotation && !maps.empty() && std::find(maps.begin(),maps.end(),map)==maps.end()) return false;
     int volume=0,level=0,n=0;
     if ((sscanf(map.c_str(),"E%dL%d%n",&volume,&level,&n)==2 || sscanf(map.c_str(),"e%dl%d%n",&volume,&level,&n)==2) && size_t(n)==map.size())
         return volume>=1 && volume<=MAXVOLUMES && level>=1 && level<=MAXLEVELS && g_mapInfo[(volume-1)*MAXLEVELS+level-1].filename;

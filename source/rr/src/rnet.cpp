@@ -31,9 +31,12 @@
 #include <deque>
 #include <cstdlib>
 #include <cstring>
+#include <iomanip>
 #include <limits>
+#include <sstream>
 #ifndef NETCODE_DISABLE
 #include "netmaster.h"
+#include "netrcon.h"
 #ifndef _WIN32
 #include <fcntl.h>
 #include <unistd.h>
@@ -75,7 +78,7 @@ double presentationTime = 0, presentationInterval = 0;
 std::string remote, pendingConnect, currentMap, pendingMap, lastError, pendingError, loadedMapPath;
 std::string playbackFirstMap;
 std::string serverName;
-bool serverNameSpecified = false;
+bool serverNameSpecified = false, rconPasswordSpecified = false;
 char serverPassword[sizeof(g_netPassword)] = {};
 std::string passwordRetryAddress;
 bool passwordPromptQueued = false, passwordWasIncorrect = false;
@@ -648,8 +651,67 @@ netmaster::ServerInfo masterServerInfo()
     info.passworded = serverPassword[0] != '\0';
     return info;
 }
+std::string rconStatus()
+{
+    auto const info = masterServerInfo();
+    std::ostringstream result;
+    result << "OK status\nmap=" << currentMap << " mode=" << (rules::coop() ? "coop" : rules::teams() ? "teams" : "deathmatch")
+           << " players=" << info.players << " maxplayers=" << capacity;
+    for (int p = 0; p < capacity; ++p)
+        if (connected(p)) result << "\nslot=" << p << " name=" << std::quoted(g_player[p].user_name);
+    return result.str();
+}
+std::string rconKick(const std::string& target)
+{
+    if (target.empty() || target.find_first_not_of("0123456789") != std::string::npos)
+        return "Error: Usage: kick <slot>";
+    auto const slot = std::strtoul(target.c_str(), nullptr, 10);
+    if (slot >= unsigned(capacity) || !connected(int(slot)) || !slots[slot].peer)
+        return "Error: No connected player in that slot.";
+    reject(int(slot), "Kicked by the server operator.");
+    return "OK kicked slot=" + std::to_string(slot);
+}
+std::string executeRcon(const std::vector<std::string>& arguments)
+{
+    if (!server() || !dedicated()) return "Error: RCON requires a running dedicated server.";
+    if (arguments.empty()) return "Error: Enter an RCON command.";
+    std::string const &action = arguments[0];
+    if (action == "status")
+        return arguments.size() == 1 ? rconStatus() : "Error: Usage: status";
+    if (action == "kick")
+        return arguments.size() == 2 ? rconKick(arguments[1]) : "Error: Usage: kick <slot>";
+
+    if (action != "map" && action != "next" && action != "restart" && action != "shuffle")
+        return "Error: Unknown RCON command. Available commands are status, kick, map, next, restart, and shuffle.";
+    if (action == "map" ? arguments.size() != 2 : arguments.size() != 1)
+        return "Error: Usage: " + action + (action == "map" ? " <map>" : "");
+    if (!inGame() || mapQueued) return "Error: The server is changing maps.";
+
+    if (action == "map")
+    {
+        if (!rules::validMap(arguments[1], false)) return "Error: Map is not available.";
+        queueMap(arguments[1]);
+    }
+    else if (action == "next") rules::nextMap();
+    else if (action == "restart") queueMap(mapName(), true);
+    else
+    {
+        if (!rules::teams()) return "Error: Shuffle requires a team game.";
+        social::shuffle();
+        return "OK shuffle map=" + currentMap;
+    }
+    return "OK " + action + " map=" + pendingMap;
+}
+bool rconServerAddress(ENetAddress& address)
+{
+    if (!client() || !g_netClientPeer || g_netClientPeer->state != ENET_PEER_STATE_CONNECTED) return false;
+    address = g_netClientPeer->address;
+    return true;
+}
 int ENET_CALLBACK masterIntercept(ENetHost* host, void*)
 {
+    int const rconResult = dedicated() ? netrcon::intercept(host) : 0;
+    if (rconResult) return rconResult;
     return masterReporter.intercept(host, masterServerInfo);
 }
 bool bindServer(int players, uint16_t port) {
@@ -963,6 +1025,7 @@ static void resetSession(const std::string& reason, bool returnToMain) {
     if (dedicated() && automaticRecording) finishRecording();
     else netDemoStopRecording();
     presence::detachHost(); rules::shutdown(); content::shutdown(); netDemoStopPlayback();
+    netrcon::resetServer();
     masterReporter.stop();
     autoRecordAttempted = automaticRecording = serverDemoAttempted = false;
     if (host()) {
@@ -1055,6 +1118,7 @@ static void pumpDemoTool()
 void pump() {
     if (!initialized || pumping) return;
     pumping = true;
+    netrcon::pumpClient();
     if (host()) {
         host()->packetCopies = std::max(1, std::min(8, packetCopies));
         ENetEvent event{}; unsigned budget = 256;
@@ -1084,6 +1148,7 @@ void pump() {
         }
         if (server()) for (int p = 0; p < capacity; ++p) if (slots[p].peer && !slots[p].authenticated && timerGetTicks() - slots[p].lastInput > 15000) reject(p, "Authentication timed out");
     }
+    if (server() && dedicated()) netrcon::pumpServer(g_netServer, executeRcon);
     if (client() && !transportConnected && timerGetTicks() - connectStart > 15000)
         fail("No response from server. Check its address and UDP port forwarding; STUN cannot bypass restrictive NAT or CGNAT.");
     if (playback() && !rules::cinematicPlaying()) {
@@ -1384,6 +1449,7 @@ void setDemoSpeed(double speed)
         demoControl.state.speed = clamp(speed, 0.125, 8.0);
 }
 void registerCommands() {
+    netrcon::registerConsole(rconServerAddress);
     for (const char* name : {"net_status", "net_disconnect", "net_stoprecord", "net_playback"})
         OSD_RegisterFunction(name, name, command);
     OSD_RegisterFunction("net_record", "net_record <path>: record a multiplayer demo (adds .rnpd if needed)", command);
@@ -1434,6 +1500,22 @@ bool argument(int argc, const char* const* argv, int& i) {
         if (++i >= argc || std::strlen(argv[i]) >= sizeof(g_netPassword)) G_GameExit("Missing or overly long server password");
         Bstrncpyz(g_netPassword, argv[i++], sizeof(g_netPassword)); return true;
     }
+    constexpr char rconPasswordOption[] = "-rconpassword";
+    constexpr size_t rconOptionLength = sizeof(rconPasswordOption) - 1;
+    if (!Bstrncasecmp(arg, rconPasswordOption, rconOptionLength) && (arg[rconOptionLength] == '\0' || arg[rconOptionLength] == '='))
+    {
+        char const *value = arg[rconOptionLength] == '=' ? arg + rconOptionLength + 1 : nullptr;
+        ++i;
+        if (!value && i < argc && argv[i][0] != '-') value = argv[i++];
+        std::string const error = value ? netrcon::setServerPassword(value) : "Missing password.";
+        if (!error.empty())
+        {
+            std::fprintf(stderr, "-rconpassword: %s\n", error.c_str());
+            Bexit(EXIT_FAILURE);
+        }
+        rconPasswordSpecified = true;
+        return true;
+    }
     constexpr char serverNameOption[] = "-servername";
     constexpr size_t optionLength = sizeof(serverNameOption) - 1;
     if (!Bstrncasecmp(arg, serverNameOption, optionLength) && (arg[optionLength] == '\0' || arg[optionLength] == '='))
@@ -1462,6 +1544,11 @@ bool argument(int argc, const char* const* argv, int& i) {
 
 void validateArguments()
 {
+    if (rconPasswordSpecified && (!dedicated() || !pendingConnect.empty()))
+    {
+        std::fprintf(stderr, "-rconpassword requires -dedicated.\n");
+        Bexit(EXIT_FAILURE);
+    }
     if (serverDemoEnabled && (!dedicated() || !pendingConnect.empty()))
     {
         std::fprintf(stderr, "-recordserverdemos requires -dedicated.\n");

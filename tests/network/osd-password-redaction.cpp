@@ -19,6 +19,9 @@ int main()
         {"password \"unterminated secret", "password [redacted]"},
         {"// password example; password comment", "// password example; password comment"},
         {"password \"\\ncontrol\";echo done", "password [redacted];echo done"},
+        {"RCONPASSWORD \"private; key\"; net_status", "RCONPASSWORD [redacted]; net_status"},
+        {"rconpassword \"\";\"rconpassword\" hidden", "rconpassword [redacted];\"rconpassword\" [redacted]"},
+        {"rcon say rconpassword", "rcon say rconpassword"},
         {"", ""}, {"   ", "   "},
     };
     for (auto& test : cases)
@@ -27,5 +30,28 @@ int main()
             std::fprintf(stderr, "Password redaction test failed\n");
             return EXIT_FAILURE;
         }
-    std::puts("PASS: console password redaction (15 token/quote/chaining cases)");
+    const char* arguments[][2] = {
+        {"-port", "-port"},
+        {"23513", "23513"},
+        {"-rconpassword", "-rconpassword"},
+        {"private key", "[redacted]"},
+        {"/RconPassword=private key", "/RconPassword=[redacted]"},
+        {"-rconpassword=", "-rconpassword=[redacted]"},
+        {"-rconpassword-file", "-rconpassword-file"},
+        {"/RCONPASSWORD", "/RCONPASSWORD"},
+        {"", "[redacted]"},
+        {"-Password", "-Password"},
+        {"join secret", "[redacted]"},
+        {"/password=join secret", "/password=[redacted]"},
+        {"-password_file", "-password_file"},
+        {"-dedicated", "-dedicated"},
+    };
+    bool redactNext = false;
+    for (auto& test : arguments)
+        if (OSD_RedactPasswordArgument(test[0], redactNext) != test[1])
+        {
+            std::fprintf(stderr, "Startup argument redaction test failed\n");
+            return EXIT_FAILURE;
+        }
+    std::puts("PASS: console and startup argument password redaction");
 }

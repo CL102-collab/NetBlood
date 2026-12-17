@@ -4,6 +4,7 @@
 #define NOMINMAX
 #endif
 #include "enet.h"
+#include "net_random.h"
 #include "netmaster.h"
 #include "netmaster_internal.h"
 #include "../../blood/src/netcountry.h"
@@ -19,8 +20,6 @@
 
 #ifdef _WIN32
 #include <process.h>
-#include <windows.h>
-#include <wincrypt.h>
 #else
 #include <pthread.h>
 #endif
@@ -336,19 +335,7 @@ bool queryMaster(const detail::Master& master, const Registration& registration,
 std::string statusNonce()
 {
     unsigned char bytes[16];
-#ifdef _WIN32
-    HCRYPTPROV provider;
-    if (!CryptAcquireContext(&provider, nullptr, nullptr, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT))
-        return {};
-    bool const ready = CryptGenRandom(provider, sizeof(bytes), bytes) != 0;
-    CryptReleaseContext(provider, 0);
-#else
-    auto* random = std::fopen("/dev/urandom", "rb");
-    if (!random) return {};
-    bool const ready = std::fread(bytes, 1, sizeof(bytes), random) == sizeof(bytes);
-    std::fclose(random);
-#endif
-    if (!ready) return {};
+    if (!netSecureRandom(bytes, sizeof(bytes))) return {};
 
     constexpr char hex[] = "0123456789abcdef";
     std::string nonce;

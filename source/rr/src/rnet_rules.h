@@ -62,7 +62,7 @@ void levelEnded();
 void nextMap();
 void shuffleRotation();
 const std::vector<std::string>& rotation();
-bool validMap(const std::string& map);
+bool validMap(const std::string& map, bool requireRotation = true);
 void cutsceneBegin();
 void cutsceneDone();
 bool cutsceneWaiting();

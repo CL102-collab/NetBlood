@@ -72,6 +72,7 @@ bool argument(int, const char* const* argv, int& index)
         !Bstrcasecmp(arg,"-recordserverdemos") ||
         !Bstrcasecmp(arg,"-client") || !Bstrcasecmp(arg,"-connect") ||
         !Bstrcasecmp(arg,"-port") || !Bstrcasecmp(arg,"-password") ||
+        !Bstrcasecmp(arg,"-rconpassword") || !Bstrncasecmp(arg,"-rconpassword=",sizeof("-rconpassword=")-1) ||
         !Bstrcasecmp(arg,"-servername") || !Bstrncasecmp(arg,"-servername=",sizeof("-servername=")-1))
     {
         initprintf("Multiplayer requires a build compiled with NETCODE=1.\n");

@@ -69,3 +69,4 @@ std::vector<std::string> netServerVoteMaps();
 bool netServerResolveVote(NetServerVoteAction action, const std::string& map,
                           size_t& rotationIndex, std::string& error);
 bool netServerApplyVote(NetServerVoteAction action, size_t rotationIndex, std::string& error);
+bool netServerApplyRconAction(NetServerVoteAction action, const std::string& map, std::string& error);

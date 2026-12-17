@@ -25,6 +25,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "pragmas.h"
 #ifndef NETCODE_DISABLE
 #include "enet.h"
+#include "netrcon.h"
 #include "netstun_client.h"
 #endif
 #include "compat.h"
@@ -115,6 +116,7 @@ PKT_STARTGAME gPacketStartGame;
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -382,6 +384,11 @@ netmaster::ServerInfo masterServerInfo()
 
 int interceptServerDatagram(ENetHost *owner, void *)
 {
+    if (gDedicated)
+    {
+        int const handled = netrcon::intercept(owner);
+        if (handled) return handled;
+    }
     int const handled = stun.intercept(owner);
     return handled ? handled : masterServer.intercept(owner, masterServerInfo);
 }
@@ -733,6 +740,73 @@ void sendReject(ENetPeer *peer, const char *why)
     w.text(why, 160);
     sendTo(peer, netwire::Reject, w.data);
     enet_peer_disconnect_later(peer, 1);
+}
+
+bool rconPlayerConnected(const ClientSlot& client)
+{
+    return client.peer && client.admitted && !client.rejected && !client.pendingDrop;
+}
+
+std::string rconStatus()
+{
+    auto const info = masterServerInfo();
+    auto const count = std::count_if(std::begin(slots), std::end(slots), rconPlayerConnected);
+    char const* mode = gGameOptions.nGameType == kGameTypeCoop ? "coop"
+        : gGameOptions.nGameType == kGameTypeTeams ? "teams" : "bloodbath";
+    std::string reply = "OK status\nmap=" + info.map + " mode=" + mode
+        + " players=" + std::to_string(count) + " maxplayers=" + std::to_string(info.maxPlayers);
+    for (int p = 0; p < kMaxPlayers; ++p)
+    {
+        if (!rconPlayerConnected(slots[p])) continue;
+        reply += "\nslot=" + std::to_string(p) + " name=\"";
+        for (const char* ch = gProfile[p].name; *ch; ++ch)
+        {
+            if (*ch == '\\' || *ch == '"') reply += '\\';
+            reply += static_cast<unsigned char>(*ch) < 32 || *ch == 127 ? ' ' : *ch;
+        }
+        reply += '"';
+    }
+    return reply;
+}
+
+std::string rconKick(const std::string& target)
+{
+    if (target.empty() || target.find_first_not_of("0123456789") != std::string::npos)
+        return "Error: Usage: kick <slot>";
+    auto const slot = std::strtoul(target.c_str(), nullptr, 10);
+    if (slot >= kMaxPlayers || !rconPlayerConnected(slots[slot]))
+        return "Error: No connected player in that slot.";
+
+    auto& client = slots[slot];
+    sendReject(client.peer, "Kicked by a server administrator.");
+    client.ready = client.pendingReady = false;
+    client.pendingDrop = true;
+    LOG_F(INFO, "NET RCON kicked slot=%lu", slot);
+    return "OK kicked slot=" + std::to_string(slot);
+}
+
+std::string executeRconCommand(const std::vector<std::string>& args)
+{
+    if (args.empty()) return "Error: Missing command.";
+    auto const& command = args[0];
+    if (command == "status")
+        return args.size() == 1 ? rconStatus() : "Error: Usage: status";
+    if (command == "kick")
+        return args.size() == 2 ? rconKick(args[1]) : "Error: Usage: kick <slot>";
+
+    NetServerVoteAction action;
+    if (command == "next") action = NetServerVoteAction::Next;
+    else if (command == "restart") action = NetServerVoteAction::Restart;
+    else if (command == "shuffle") action = NetServerVoteAction::Shuffle;
+    else if (command == "map") action = NetServerVoteAction::Map;
+    else return "Error: Unknown command. Available commands: status, kick, map, next, shuffle, restart.";
+
+    if (command == "map" && args.size() != 2) return "Error: Usage: map <mapname>";
+    if (command != "map" && args.size() != 1) return "Error: Usage: " + command;
+    std::string error;
+    if (!netServerApplyRconAction(action, args.size() == 2 ? args[1] : std::string(), error))
+        return "Error: " + error;
+    return "OK " + command + " map=" + gGameOptions.zLevelName;
 }
 
 void sendPublicEndpoint(ENetPeer* peer)
@@ -3156,6 +3230,38 @@ void netParsePasswordOption(const char* value)
     passwordOption = value;
     hasPasswordOption = true;
 }
+
+void netParseRconPasswordOption(const char* value)
+{
+#ifndef NETCODE_DISABLE
+    auto const error = netrcon::setServerPassword(value);
+    if (!error.empty()) ThrowError("-rconpassword: %s", error.c_str());
+#else
+    UNREFERENCED_PARAMETER(value);
+    ThrowError("-rconpassword requires a build with networking enabled");
+#endif
+}
+
+void netRegisterRconConsole()
+{
+#ifndef NETCODE_DISABLE
+    netrcon::registerConsole([](ENetAddress& address) {
+        if (!netIsClient() || !clientTransportConnected || !serverPeer) return false;
+        address = serverPeer->address;
+        return true;
+    });
+#endif
+}
+
+void netPumpRcon()
+{
+#ifndef NETCODE_DISABLE
+    netrcon::pumpClient();
+    if (gDedicated && netIsServer() && host)
+        netrcon::pumpServer(host, executeRconCommand);
+#endif
+}
+
 void netApplyPasswordOption()
 {
     if (!hasPasswordOption) return;
@@ -3601,6 +3707,9 @@ void netInitialize(bool bConsole)
 }
 void netDeinitialize(void)
 {
+#ifndef NETCODE_DISABLE
+    netrcon::resetServer();
+#endif
     gShowScoreboard = false;
     viewResetScoreboardJoinHint();
     netLagCompensationReset();

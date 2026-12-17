@@ -99,6 +99,7 @@ public endpoint; it does not relay traffic or bypass restrictive NAT/CGNAT.
 | `-port PORT` | UDP port 1–65535. Default `23513`. |
 | `-servername "NAME"` | Name a dedicated server in the browser. Use up to 20 printable ASCII characters. Quote names with spaces. Omit the option or pass `""` to list the server by address. |
 | `-password TEXT` | Require a join password of up to 128 bytes. Quote passwords containing spaces. Omit the option or pass `""` to allow open joins. |
+| `-rconpassword TEXT` | Enable the dedicated server's [remote console](#remote-console-rcon) with a separate password. An empty value disables RCON. |
 | `-stunserver VALUE` | Choose automatic STUN discovery, a custom server, or `off`. Uses the values and defaults of `net_stunserver` below. |
 | `-discord-server-address URI` | Override the public `rednukem://` join link for this server. See `discord_server_address` below. |
 | `-noinstancechecking` | On Windows, skip the startup prompt when another game process is running. |
@@ -244,7 +245,7 @@ per-player cooldown. Votes cannot interrupt the match intermission.
 
 Team balancing is controlled by `sv_autoteambalance` in the
 [network console settings](#network-console-settings). A passed shuffle vote
-assigns balanced random teams and restarts the current map.
+assigns balanced random teams on the current map.
 
 Press **F11** to open the scoreboard and press it again to close it. The
 **Show DukeMatch Scores** control can be remapped. The `scores` console command
@@ -402,6 +403,37 @@ Original lockstep demos are not converted to packet demos, and their fixed
 roster format cannot represent hot joins. Existing lockstep multiplayer clients
 cannot connect to the authoritative server. A `NETCODE=0` build retains offline
 play and legacy demos but cannot host or join this multiplayer protocol.
+
+## Remote console (RCON)
+
+Start a dedicated Rednukem server with `-rconpassword "your-rcon-password"`.
+In the game console, set the same password and issue the command.
+
+```text
+rconpassword "your-rcon-password"
+rcon status
+rcon kick 1
+```
+
+RCON uses the current server's game UDP address by default. From the title
+screen, or to manage a different server, first enter `rconaddress host:port`.
+The port defaults to 23513. Enclose IPv6 addresses in brackets. Use
+`rconaddress ""` to select the current server again. The client password is
+kept for the current process. Use `rconpassword ""` to clear it.
+
+| Command | Effect |
+| --- | --- |
+| `rcon status` | List the current map, game mode, and connected players with slot numbers. |
+| `rcon kick SLOT` | Disconnect the player at the slot number shown by `rcon status`. |
+| `rcon map E1L2` | Load an available server map. |
+| `rcon next` | Advance through the map rotation or co-op episode. In a competitive game without a rotation, restart the current map. |
+| `rcon restart` | Restart the current map. |
+| `rcon shuffle` | Reassign teams on the current map in team games. |
+
+The last three commands apply the corresponding successful vote action
+immediately. Authentication uses a one-use challenge on the game port, and
+commands and replies are sent in readable form. Use a strong RCON password
+distinct from the server's join password.
 
 ## Diagnostics and transport settings
 

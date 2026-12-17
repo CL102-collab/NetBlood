@@ -1429,6 +1429,7 @@ int32_t registerosdcommands(void)
     OSD_RegisterCvar(&demoAutorecord, osdcmd_demo_autorecord);
 #ifndef NETCODE_DISABLE
     OSD_RegisterNetEmulationCommands();
+    netRegisterRconConsole();
 #endif
     OSD_RegisterFunction("net_status", "net_status: show session and prediction statistics", osdcmd_net_status);
     OSD_RegisterFunction("servername", "servername [\"name\"]: show or set the listen server name (up to 20 characters, \"\" resets)", osdcmd_servername);

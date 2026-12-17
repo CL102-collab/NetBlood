@@ -23,6 +23,7 @@
 // EDUKE32 MODIFICATION
 #include "log.h"
 #include "compat.h"
+#include "osd_redact.h"
 //#include "loguru.hpp"
 
 #ifndef LOGURU_HAS_BEEN_IMPLEMENTED
@@ -655,11 +656,12 @@ namespace loguru
 		}
 
 		s_arguments.clear();
-		for (int i = 0; i < argc; ++i) {
-			escape(s_arguments, argv[i]);
-			if (i + 1 < argc) {
-				s_arguments += " ";
-			}
+		escape(s_arguments, argv[0]);
+		bool redactNextPassword = false;
+		for (int i = 1; i < argc; ++i) {
+			s_arguments += ' ';
+			const std::string visible = OSD_RedactPasswordArgument(argv[i], redactNextPassword);
+			escape(s_arguments, visible.c_str());
 		}
 
 		if (options.verbosity_flag) {

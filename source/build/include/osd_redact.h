@@ -2,6 +2,32 @@
 #pragma once
 #include <string>
 
+// Match the exact startup switch before copying an argument into a log.
+inline std::string OSD_RedactPasswordArgument(const char* argument, bool& redactNext)
+{
+    const char* end = argument;
+    bool matches = *end == '-' || *end == '/';
+    if (matches)
+    {
+        ++end;
+        const char* expected = (*end == 'r' || *end == 'R') ? "rconpassword" : "password";
+        for (; *expected; ++expected, ++end)
+        {
+            char actual = *end;
+            if (actual >= 'A' && actual <= 'Z') actual += 'a' - 'A';
+            if (actual == *expected) continue;
+            matches = false;
+            break;
+        }
+    }
+
+    bool const redact = redactNext;
+    redactNext = matches && !*end;
+    if (redact) return "[redacted]";
+    if (matches && *end == '=') return std::string(argument, end + 1) + "[redacted]";
+    return argument;
+}
+
 // Follow the console tokenizer's spaces, quotes, escapes, and statement
 // separators. Only an exact command name is sensitive, never another command's
 // quoted argument. The caller must dispatch the original command separately.
@@ -48,7 +74,7 @@ inline std::string OSD_RedactPasswords(const std::string& command)
             if (at == command.size() || command[at] == ';') break;
             token();
         }
-        if (name == "password") { result.append(command, start, nameEnd-start); result += " [redacted]"; }
+        if (name == "password" || name == "rconpassword") { result.append(command, start, nameEnd-start); result += " [redacted]"; }
         else result.append(command, start, at-start);
         if (at < command.size()) result.push_back(command[at++]);
     }

@@ -1403,6 +1403,7 @@ SWITCH switches[] = {
     { "monsters", 65, 1 },
     { "servername", 66, 1 },
     { "recordserverdemos", 67, 0 },
+    { "rconpassword", 68, 1 },
     { NULL, 0, 0 }
 };
 
@@ -1439,6 +1440,7 @@ void PrintHelp(void)
         "-server [players]\tStart a multiplayer server with 1 to 16 player slots (implies -quick and -nodemo)\n"
         "-dedicated\tRun a server without a window or audio device\n"
         "-recordserverdemos\tRecord dedicated server demos while at least two players are connected\n"
+        "-rconpassword [text]\tEnable authenticated remote administration on the dedicated server\n"
         "-servername [name]\tDedicated server browser name, up to 20 characters (default: IP address and port)\n"
         "-gametype [type]\tServer mode: coop (default), bloodbath, or teams\n"
         "-port [port]\tUDP listen/connect port; Range:1..65535; Default:23513\n"
@@ -1841,6 +1843,11 @@ void ParseOptions(void)
         case 67:
             gRecordServerDemos = true;
             break;
+        case 68:
+            if (!gDedicated) ThrowError("-rconpassword requires -dedicated");
+            if (OptArgc < 1) ThrowError("Missing argument for -rconpassword");
+            netParseRconPasswordOption(OptArgv[0]);
+            break;
         }
     }
     if (gRecordServerDemos && !gDedicated)
@@ -1999,6 +2006,7 @@ static int RunDedicatedServer()
     {
         timerUpdateClock();
         netUpdate();
+        netPumpRcon();
         DedicatedConsole();
         OSD_DispatchQueued();
         while (!gQuitGame && netServerBeginTick())
@@ -2490,6 +2498,7 @@ RESTART:
         }
         discordPresencePump();
         discordPresenceApplyPendingJoin();
+        netPumpRcon();
         if (netIsLive())
             netClientPump();
         if (gGameStarted && (!netIsClient() || netClientHasSnapshot()))

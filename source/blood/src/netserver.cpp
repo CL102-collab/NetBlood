@@ -75,6 +75,15 @@ std::string canonical(const char* name)
     return result;
 }
 
+size_t rotationMapIndex(const std::string& map)
+{
+    std::string const key = canonical(map.c_str());
+    auto const entry = std::find_if(rotation.begin(), rotation.end(), [&](const std::string& name) {
+        return canonical(name.c_str()) == key;
+    });
+    return size_t(entry - rotation.begin());
+}
+
 void checkMap(const char* name, const char* source)
 {
     std::vector<uint8_t> bytes;
@@ -181,18 +190,25 @@ void queueAdvance(int exitType, const char* reason, bool limit = false)
     LOG_F(INFO, "NET dedicated map finished: reason=%s map=%s elapsed_ticks=%d", reason, gGameOptions.zLevelName, gLevelTime);
 }
 
+bool mapActionReady(std::string& error)
+{
+    if (!gGameStarted || !ready2send || pendingAdvance || gStartNewGame || netCinematicActive()
+        || netIntermissionActive() || (gGameOptions.uGameFlags & (kGameFlagContinuing | kGameFlagEnding)))
+    {
+        error = "A map change is already in progress.";
+        return false;
+    }
+    return true;
+}
+
 bool voteAllowed(std::string& error)
 {
     if (!netIsServer())
         error = "Only a multiplayer server can run votes.";
     else if (!settings.mapVoteEnabled)
         error = "Voting is disabled on this server.";
-    else if (!gGameStarted || !ready2send || pendingAdvance || gStartNewGame || netCinematicActive()
-             || netIntermissionActive()
-             || (gGameOptions.uGameFlags & (kGameFlagContinuing | kGameFlagEnding)))
-        error = "A map change is already in progress.";
     else
-        return true;
+        return mapActionReady(error);
     return false;
 }
 
@@ -597,9 +613,7 @@ bool netServerResolveVote(NetServerVoteAction action, const std::string& map,
             error = "Invalid map name.";
             return false;
         }
-        std::string const key = canonical(map.c_str());
-        for (; index < rotation.size(); ++index)
-            if (canonical(rotation[index].c_str()) == key) break;
+        index = rotationMapIndex(map);
     }
     else if (!map.empty())
     {
@@ -612,20 +626,15 @@ bool netServerResolveVote(NetServerVoteAction action, const std::string& map,
     return true;
 }
 
-bool netServerApplyVote(NetServerVoteAction action, size_t rotationIndex, std::string& error)
+static bool applyServerMapAction(NetServerVoteAction action, size_t rotationIndex, const std::string& name,
+                                 bool fromVote, std::string& error)
 {
-    error.clear();
-    if (!voteAllowed(error)) return false;
-    std::string name;
-    if (!voteTarget(action, rotationIndex, name, error)) return false;
-    // Rotation entries were checked at startup, but their files may have been
-    // removed while a vote was running. Reject the vote without killing the
-    // dedicated server or changing any game settings.
+    // Check resources again before changing the roster or map settings.
     std::vector<uint8_t> bytes;
     std::string mapError;
     if (!netMapRead(name.c_str(), bytes, mapError))
     {
-        error = "Cannot load voted map '" + name + "': " + mapError;
+        error = (fromVote ? "Cannot load voted map '" : "Cannot load map '") + name + "': " + mapError;
         return false;
     }
     // Validate the map before changing authoritative team assignments. A player
@@ -636,7 +645,7 @@ bool netServerApplyVote(NetServerVoteAction action, size_t rotationIndex, std::s
     {
         if (gDedicated)
         {
-            queueAdvance(kLevelExitNormal, "mapvote-next");
+            queueAdvance(kLevelExitNormal, fromVote ? "mapvote-next" : "rcon-next");
             netServerAdvanceMap();
         }
         else
@@ -655,8 +664,9 @@ bool netServerApplyVote(NetServerVoteAction action, size_t rotationIndex, std::s
     {
         if (action == NetServerVoteAction::Map)
         {
-            settings.rotationIndex = rotationIndex;
-            selectMap(rotation[rotationIndex].c_str());
+            if (rotationIndex < rotation.size())
+                settings.rotationIndex = rotationIndex;
+            selectMap(name.c_str());
         }
         // Selecting a rotation map, restarting the map or shuffling teams starts
         // a fresh round; co-op Next retains the usual episode inventory behavior.
@@ -667,9 +677,67 @@ bool netServerApplyVote(NetServerVoteAction action, size_t rotationIndex, std::s
         // Keep szUserMap intact so it still has no implicit next episode level.
         if ((action == NetServerVoteAction::Restart || action == NetServerVoteAction::Shuffle) && !gDedicated)
             gPacketStartGame.userMap = 0;
-        LOG_F(INFO, "NET map vote applied: map=%s rotation_index=%u rotation_count=%u",
-              gGameOptions.zLevelName, unsigned(settings.rotationIndex), unsigned(settings.rotationCount));
+        LOG_F(INFO, "NET %s applied: map=%s rotation_index=%u rotation_count=%u",
+              fromVote ? "map vote" : "RCON map change", gGameOptions.zLevelName,
+              unsigned(settings.rotationIndex), unsigned(settings.rotationCount));
     }
     gStartNewGame = true;
     return true;
+}
+
+bool netServerApplyVote(NetServerVoteAction action, size_t rotationIndex, std::string& error)
+{
+    error.clear();
+    std::string name;
+    return voteAllowed(error) && voteTarget(action, rotationIndex, name, error)
+        && applyServerMapAction(action, rotationIndex, name, true, error);
+}
+
+bool netServerApplyRconAction(NetServerVoteAction action, const std::string& map, std::string& error)
+{
+    error.clear();
+    if (!gDedicated || !netIsServer())
+    {
+        error = "This command requires a dedicated server.";
+        return false;
+    }
+    if (!mapActionReady(error)) return false;
+
+    size_t index = rotation.size();
+    std::string name;
+    if (action == NetServerVoteAction::Map)
+    {
+        index = rotationMapIndex(map);
+        if (index < rotation.size())
+            name = rotation[index];
+        else
+        {
+            std::string const key = canonical(map.c_str());
+            for (auto const& entry : initialMaps)
+                if (canonical(entry.metadata.Filename) == key)
+                {
+                    name = entry.metadata.Filename;
+                    break;
+                }
+        }
+        if (name.empty())
+        {
+            error = "The map is not in the server's episode list or rotation.";
+            return false;
+        }
+    }
+    else if (action == NetServerVoteAction::Next && settings.gameType != kGameTypeCoop)
+    {
+        if (rotation.empty())
+        {
+            error = "No map rotation is configured for this game mode.";
+            return false;
+        }
+        index = (settings.rotationIndex + 1) % rotation.size();
+        action = NetServerVoteAction::Map;
+        name = rotation[index];
+    }
+    else if (!voteTarget(action, index, name, error)) return false;
+
+    return applyServerMapAction(action, index, name, false, error);
 }
