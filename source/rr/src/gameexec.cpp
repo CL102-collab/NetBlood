@@ -1321,6 +1321,20 @@ static int32_t VM_ResetPlayer(int const playerNum, int32_t vmFlags)
     return vmFlags;
 }
 
+static void VM_SetSpriteStrength(int16_t strength)
+{
+    auto* const body = vm.pSprite;
+    if (strength < body->extra && body->picnum == APLAYER && body->owner == vm.spriteNum
+        && rnet::rules::spawnProtected(P_GetP(body)))
+        return;
+    body->extra = strength;
+}
+
+static bool VM_CanSetPlayerHealth(const DukePlayer_t* player, int health)
+{
+    return health >= sprite[player->i].extra || !rnet::rules::spawnProtected(P_Get(player->i));
+}
+
 void G_GetTimeDate(int32_t * const pValues)
 {
     time_t timeStruct;
@@ -1611,12 +1625,12 @@ GAMEEXEC_STATIC void VM_Execute(native_t loop)
 
             case CON_ADDSTRENGTH:
                 insptr++;
-                vm.pSprite->extra += *insptr++;
+                VM_SetSpriteStrength(vm.pSprite->extra + *insptr++);
                 continue;
 
             case CON_STRENGTH:
                 insptr++;
-                vm.pSprite->extra = *insptr++;
+                VM_SetSpriteStrength(*insptr++);
                 continue;
 
             case CON_SMACKSPRITE:
@@ -2063,7 +2077,7 @@ GAMEEXEC_STATIC void VM_Execute(native_t loop)
                     if (newHealth < 0)
                         newHealth = 0;
 
-                    if (ud.god == 0)
+                    if (ud.god == 0 && VM_CanSetPlayerHealth(pPlayer, newHealth))
                     {
                         if (*insptr > 0)
                         {
@@ -2077,7 +2091,8 @@ GAMEEXEC_STATIC void VM_Execute(native_t loop)
                     if (pPlayer->drink_amt > 100)
                         pPlayer->drink_amt = 100;
 
-                    if (sprite[pPlayer->i].extra >= pPlayer->max_player_health)
+                    if (sprite[pPlayer->i].extra >= pPlayer->max_player_health
+                        && VM_CanSetPlayerHealth(pPlayer, pPlayer->max_player_health))
                     {
                         sprite[pPlayer->i].extra = pPlayer->max_player_health;
                         pPlayer->last_extra = pPlayer->max_player_health;
@@ -2245,7 +2260,7 @@ GAMEEXEC_STATIC void VM_Execute(native_t loop)
                     if (newHealth < 0)
                         newHealth = 0;
 
-                    if (ud.god == 0)
+                    if (ud.god == 0 && VM_CanSetPlayerHealth(pPlayer, newHealth))
                     {
                         if (*insptr > 0)
                         {
@@ -2296,7 +2311,7 @@ GAMEEXEC_STATIC void VM_Execute(native_t loop)
                     if (newHealth < 0)
                         newHealth = 0;
 
-                    if (ud.god == 0)
+                    if (ud.god == 0 && VM_CanSetPlayerHealth(pPlayer, newHealth))
                     {
                         if (*insptr > 0)
                         {

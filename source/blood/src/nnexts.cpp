@@ -3530,7 +3530,7 @@ void damageSprites(XSPRITE* pXSource, spritetype* pSpr)
         return;
     
     PLAYER* pPlayer = getPlayerById(pSpr->type);
-    if (pPlayer && (powerupCheck(pPlayer, kPwUpDeathMask) || pPlayer->godMode))
+    if (pPlayer && (powerupCheck(pPlayer, kPwUpDeathMask) || pPlayer->godMode || netPlayerHasSpawnProtection(pPlayer->nPlayer)))
         return;
     
     int health = 0;

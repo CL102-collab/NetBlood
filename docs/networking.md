@@ -86,6 +86,10 @@ host, starts with their saved Auto Aim preference and can change it during play
 in **Options → Game Setup → Auto Aim** or with `cl_autoaim 0` to turn it off.
 The other three modes apply to every player.
 
+Set **Spawn protection** on the multiplayer setup screen to give players 0–30
+seconds of invulnerability after respawning in any game type. The default is 0.
+A protected player's sprite is drawn at half opacity while protection lasts.
+
 Add `-password "crypt key"` to a dedicated or graphical server launch to require a
 password. On a running graphical host, use `password "crypt key"` in the
 console to set or change it, or `password ""` to open the game. Changes apply
@@ -429,6 +433,7 @@ before the server starts listening.
 | `-timelimit MINUTES` | 0–10080 minutes per map. `0` (default) means unlimited. |
 | `-scorelimit N` | 0–2147483647. `0` (default) means unlimited. A nonzero limit requires Bloodbath (individual frags) or teams (team score). |
 | `-autoaim MODE` | `unset` (dedicated default) lets each player choose their own mode. `off` (graphical host default), `on`, and `hitscan` (Hitscan Only) set one mode for all players. |
+| `-spawnprotection SECONDS` | 0–30 seconds of invulnerability after respawning in any game type. Default `0` disables protection. |
 | `-weaponsstay MODE` | `norespawn`, `permanent` (default), `respawn`, or `markers`. |
 | `-itemsstay MODE` | `norespawn` (default), `respawn`, or `markers`. |
 | `-monsters MODE`, `-nodudes` | `none`, `spawn`, or `respawn`. Defaults to `spawn` in co-op and `none` in Bloodbath or teams. `-nodudes` takes no value and selects `none`. The last of the two flags wins. |

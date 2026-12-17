@@ -214,6 +214,7 @@ struct ClientSlot
     netcoop::LifeState     coopLives;
     bool                  coopDowned = false;
     uint8_t               coopGiveUpTicks = 0;
+    uint32_t              spawnProtectionEnd = 0;
     uint32_t              voteRequestWindow = 0, voteRequests = 0;
 };
 ClientSlot                   slots[kMaxPlayers];
@@ -221,6 +222,7 @@ struct CoopReconnect { std::string identity; netcoop::LifeState lives; bool down
 std::deque<CoopReconnect>     coopReconnects;
 int                          listenCoopLives = 0;
 int                          listenAutoAim = 0;
+int                          listenSpawnProtectionSeconds = 0;
 uint64_t                     nextJoinOrder = 0;
 netscoreboard::State          scoreboard;
 netintermission::State        intermission;
@@ -1150,6 +1152,19 @@ int serverAutoAim()
 {
     return gDedicated ? netServerSettings().autoAim : listenAutoAim;
 }
+int serverSpawnProtectionSeconds()
+{
+    return gDedicated ? netServerSettings().spawnProtectionSeconds : listenSpawnProtectionSeconds;
+}
+void clearSpawnProtection(int player)
+{
+    auto& slot = slots[player];
+    if (!slot.spawnProtectionEnd) return;
+    slot.spawnProtectionEnd = 0;
+    if (gPlayer[player].pSprite)
+        spriteext[gPlayer[player].nSprite].flags &= ~SPREXT_SPAWN_PROTECTED;
+    lastSnapshotTick = 0;
+}
 int serverPlayerAutoAim(int player)
 {
     int const mode = serverAutoAim();
@@ -1733,6 +1748,7 @@ void removePlayer(int p)
     if (p < 0 || p >= kMaxPlayers)
         return;
     netLagCompensationInvalidatePlayer(p);
+    clearSpawnProtection(p);
     rememberCoopLives(p);
     if (slots[p].active && gGameStarted && gPlayer[p].pSprite)
     {
@@ -3608,20 +3624,37 @@ void netOnPlayerDeath(int p)
     netMessageForPlayer(p, remaining ? "Press Use to respawn."
         : "Spectating until the next level or restart.");
 }
-void netOnPlayerSpawned(int p)
+void netOnPlayerSpawned(int p, bool respawn)
 {
     netLagCompensationInvalidatePlayer(p);
-    if (!netIsServer() || !netCoopLifeLimit() || p < 0 || p >= kMaxPlayers || !slots[p].active) return;
-    bool const wasDowned = slots[p].coopDowned;
-    slots[p].coopDowned = false;
-    slots[p].coopGiveUpTicks = 0;
-    if (!slots[p].coopLives.respawn() || wasDowned)
+    if (!netIsServer() || p < 0 || p >= kMaxPlayers || !slots[p].active) return;
+    auto& client = slots[p];
+    clearSpawnProtection(p);
+    if (netCoopLifeLimit())
     {
-        // Reconnects retain incapacitation/exhaustion and still need a valid
-        // player sprite in the authoritative snapshot roster.
-        playerDamageSprite(gPlayer[p].nSprite, &gPlayer[p], kDamageFall, 65535);
+        bool const wasDowned = client.coopDowned;
+        client.coopDowned = false;
+        client.coopGiveUpTicks = 0;
+        if (!client.coopLives.respawn() || wasDowned)
+        {
+            // Reconnects retain incapacitation/exhaustion and still need a valid
+            // player sprite in the authoritative snapshot roster.
+            playerDamageSprite(gPlayer[p].nSprite, &gPlayer[p], kDamageFall, 65535);
+            respawn = false;
+        }
+        scoreboardDirty = true;
     }
-    scoreboardDirty = true;
+    int const seconds = serverSpawnProtectionSeconds();
+    if (respawn && seconds)
+    {
+        client.spawnProtectionEnd = uint32_t(gLevelTime) + seconds * kTicsPerSec;
+        spriteext[gPlayer[p].nSprite].flags |= SPREXT_SPAWN_PROTECTED;
+        lastSnapshotTick = 0;
+    }
+}
+bool netPlayerHasSpawnProtection(int p)
+{
+    return netIsServer() && p >= 0 && p < kMaxPlayers && uint32_t(gLevelTime) < slots[p].spawnProtectionEnd;
 }
 bool netClientHasSnapshot()
 { return clientSnapshotReady; }
@@ -3838,6 +3871,8 @@ void netDeinitialize(void)
     coopReconnects.clear();
     listenCoopLives = 0;
     listenAutoAim = 0;
+    listenSpawnProtectionSeconds = 0;
+    for (int p = 0; p < kMaxPlayers; ++p) clearSpawnProtection(p);
     netMapClear();
     Bytes().swap(serverMapBytes);
     Bytes().swap(clientMapBytes);
@@ -4463,11 +4498,13 @@ void netOnLevelChanging()
     intermission = {};
     coopReconnects.clear();
     unsigned const lives = netCoopLifeLimit();
-    for (auto& slot : slots)
+    for (int p = 0; p < kMaxPlayers; ++p)
     {
+        auto& slot = slots[p];
         slot.coopLives.reset(lives);
         slot.coopDowned = false;
         slot.coopGiveUpTicks = 0;
+        clearSpawnProtection(p);
     }
     stopLocalCinematic();
     serverCinematic = clientCinematic = {};
@@ -4727,6 +4764,12 @@ void netServerEndTick()
     if (!netIsServer())
         return;
     serverTick++;
+    // Publish the render flag with the authoritative world, including the
+    // first snapshot after the player's protection expires.
+    for (int p = connecthead; p >= 0; p = connectpoint2[p])
+        if (slots[p].spawnProtectionEnd && (!netPlayerHasSpawnProtection(p)
+            || !gPlayer[p].pXSprite || gPlayer[p].pXSprite->health <= 0))
+            clearSpawnProtection(p);
     netLagCompensationCapture(serverTick);
     if (netCoopLifeLimit() && !netIntermissionActive() && !gStartNewGame && !(gGameOptions.uGameFlags & kGameFlagContinuing))
     {
@@ -4887,7 +4930,7 @@ void netPrepareCurrentMapSettings()
     netServerApplySettings();
     configureStart(gGameOptions);
 }
-void netBroadcastNewGame(int coopLives, int autoAim)
+void netBroadcastNewGame(int coopLives, int autoAim, int spawnProtectionSeconds)
 {
     if (!netIsServer())
         return;
@@ -4900,6 +4943,7 @@ void netBroadcastNewGame(int coopLives, int autoAim)
     }
     listenCoopLives = ClipRange(coopLives, 0, 255);
     listenAutoAim = ClipRange(autoAim, kNetAutoAimUnset, 2);
+    listenSpawnProtectionSeconds = ClipRange(spawnProtectionSeconds, 0, kNetMaxSpawnProtectionSeconds);
     gGameOptions.nGameType   = settings.gameType;
     gGameOptions.nEpisode    = settings.episodeId;
     gGameOptions.nLevel      = settings.levelId;
@@ -5181,11 +5225,12 @@ void netPrintStatus()
             for (auto const& item : gPlayer[p].packSlots) pack += item.curAmount;
             for (unsigned i = 0; i < ARRAY_SIZE(gPlayer[p].hasKey); ++i) if (gPlayer[p].hasKey[i]) keys |= 1u << i;
             for (unsigned i = 0; i < ARRAY_SIZE(gPlayer[p].hasWeapon); ++i) if (gPlayer[p].hasWeapon[i]) weapons |= 1u << i;
-            LOG_F(INFO, "NET player slot=%d x=%d y=%d z=%d health=%d ack=%u autoaim=%d skill=%d team=%d join_order=%llu palette=%d frags=%d weapon=%d ammo_sum=%lld armor_sum=%lld keys_mask=%u weapons_mask=%u pack_sum=%lld lives=%d spectator=%d downed=%d giveup=%d",
+            LOG_F(INFO, "NET player slot=%d x=%d y=%d z=%d health=%d ack=%u autoaim=%d skill=%d team=%d join_order=%llu palette=%d frags=%d weapon=%d ammo_sum=%lld armor_sum=%lld keys_mask=%u weapons_mask=%u pack_sum=%lld lives=%d spectator=%d downed=%d giveup=%d spawn_protected=%d",
                   p, int(s->x), int(s->y), int(s->z), int(gPlayer[p].pXSprite->health), netAppliedCommandSequence(p), gProfile[p].nAutoAim, gProfile[p].skill,
                   gPlayer[p].teamId, (unsigned long long)(netIsServer() ? slots[p].joinOrder : 0), int(s->pal), gPlayer[p].fragCount,
                   int(gPlayer[p].curWeapon), (long long)ammo, (long long)armor, keys, weapons, (long long)pack,
-                  netCoopLivesRemaining(p), int(netCoopPlayerIsSpectator(p)), int(netCoopPlayerIsDowned(p)), netCoopGiveUpProgress(p));
+                  netCoopLivesRemaining(p), int(netCoopPlayerIsSpectator(p)), int(netCoopPlayerIsDowned(p)), netCoopGiveUpProgress(p),
+                  int((spriteext[s->index].flags & SPREXT_SPAWN_PROTECTED) != 0));
         }
     if (netIsServer()) scoreboard = collectScoreboard();
     auto const pause = currentIntermission();
@@ -5206,12 +5251,15 @@ void netPrintStatus()
             Bstrcpy(aim, "unset");
         else
             Bsnprintf(aim, sizeof(aim), "%u", rules.autoAim);
-        LOG_F(INFO, "NET rules gametype=%d timelimit=%u scorelimit=%u maxplayers=%u autoaim=%s weaponsstay=%d difficulty=%d losekeys=%d episode=%d level=%d rotation_index=%u rotation_count=%u mapvote=%u friendly_fire=%d holster_weapon=%d chase_view=%d coop_lives=%d weapon_mode=%d item_mode=%d monster_mode=%d",
+        char spawnProtection[32] = {};
+        if (netIsServer())
+            Bsnprintf(spawnProtection, sizeof(spawnProtection), " spawn_protection=%d", serverSpawnProtectionSeconds());
+        LOG_F(INFO, "NET rules gametype=%d timelimit=%u scorelimit=%u maxplayers=%u autoaim=%s weaponsstay=%d difficulty=%d losekeys=%d episode=%d level=%d rotation_index=%u rotation_count=%u mapvote=%u friendly_fire=%d holster_weapon=%d chase_view=%d coop_lives=%d weapon_mode=%d item_mode=%d monster_mode=%d%s",
               int(gGameOptions.nGameType), rules.timeLimitMinutes, rules.scoreLimit, rules.maxPlayers, aim,
               int(gGameOptions.nWeaponSettings == 1), int(gGameOptions.nDifficulty), int(gGameOptions.bPlayerKeys == LOSTONDEATH),
               gGameOptions.nEpisode + 1, gGameOptions.nLevel + 1, rules.rotationIndex, rules.rotationCount, rules.mapVoteEnabled,
               int(gGameOptions.bFriendlyFire), int(netAllowHolsterWeapon()), int(netAllowChaseView()), netCoopLifeLimit(),
-              int(gGameOptions.nWeaponSettings), int(gGameOptions.nItemSettings), int(gGameOptions.nMonsterSettings));
+              int(gGameOptions.nWeaponSettings), int(gGameOptions.nItemSettings), int(gGameOptions.nMonsterSettings), spawnProtection);
         int monsters = 0, pickups = 0;
         for (int n = headspritestat[kStatDude]; n >= 0; n = nextspritestat[n])
             if (!IsPlayerSprite(&sprite[n]) && sprite[n].extra > 0 && xsprite[sprite[n].extra].health > 0) ++monsters;

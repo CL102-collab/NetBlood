@@ -58,6 +58,7 @@ void G_ShowParameterHelp(void)
         "-rconpassword [text]\tEnable authenticated remote commands on a dedicated server\n"
         "-gametype [mode]\tServer mode: coop, deathmatch, or teams\n"
         "-autoaim unset|off|on|hitscan\tSet the server's auto aim mode (dedicated default: unset)\n"
+        "-spawnprotection [0-30]\tSeconds of invulnerability after respawn (default 0)\n"
         "-instanthitscan\tEnable instant hitscan on a dedicated Duke Nukem 3D server\n"
         "-respawninventory on|off\tEnable inventory pickup respawns independently of item respawns\n"
         "-maprotation [list]\tComma-separated server map rotation\n"

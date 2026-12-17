@@ -7,6 +7,7 @@
 
 namespace rnet { namespace rules {
 constexpr int UnsetAutoAim = -1;
+constexpr int MaxSpawnProtection = 30;
 
 struct HostSettings
 {
@@ -15,6 +16,7 @@ struct HostSettings
     int weaponStay = 1, items = 0, monsters = -1, inventory = 0, keys = 0;
     int lifeLimit = 3;
     int instantHitscan = 0;
+    int spawnProtection = 0;
 };
 
 void setHostSettings(const HostSettings& host);
@@ -52,7 +54,8 @@ bool spectating(int player);
 unsigned giveUpProgress(int player); // percent
 bool death(int player); // true: handled by the co-op life rules.
 bool allowRespawn(int player);
-void respawned(int player);
+void respawned(int player, bool afterDeath);
+bool spawnProtected(int player);
 bool damageAllowed(int victim, int attacker);
 bool canHolster();
 bool canChase();

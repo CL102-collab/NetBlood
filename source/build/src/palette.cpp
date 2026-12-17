@@ -21,7 +21,7 @@
 uint8_t *basepaltable[MAXBASEPALS] = { palette };
 uint8_t basepalreset=1;
 uint8_t curbasepal;
-int32_t globalblend;
+const char *globalblendtable;
 
 XXH64_hash_t g_lastpalettesum = 0;
 palette_t curpalette[256];			// the current palette, unadjusted for brightness or tint
@@ -157,19 +157,30 @@ void videoFadeToBlack(int32_t moreopaquep)
 
 void setup_blend(int32_t blend, int32_t doreverse)
 {
-    if (blendtable[blend] == NULL)
-        blend = 0;
+    const char *const table = blendtable[blend] ? blendtable[blend] : blendtable[0];
 
-    if (globalblend != blend)
+    if (globalblendtable != table)
     {
-        globalblend = blend;
-        fixtransluscence(FP_OFF(paletteGetBlendTable(blend)));
+        globalblendtable = table;
+        fixtransluscence(FP_OFF(table));
     }
 
     if (doreverse)
         settransreverse();
     else
         settransnormal();
+}
+
+void setup_half_blend(void)
+{
+    // Keep the generated table separate from the game's and mods' blend indices.
+    const char *const table = paletteGetHalfBlendTable();
+    if (globalblendtable != table)
+    {
+        globalblendtable = table;
+        fixtransluscence(FP_OFF(table));
+    }
+    settransnormal();
 }
 
 static void alloc_palookup(int32_t pal)
@@ -351,7 +362,8 @@ void palettePostLoadTables(void)
     globalpalwritten = palookup[0];
     setpalookupaddress(globalpalwritten);
 
-    fixtransluscence(FP_OFF(blendtable[0]));
+    globalblendtable = blendtable[0];
+    fixtransluscence(FP_OFF(globalblendtable));
 
     char const * const palookup0 = palookup[0];
 

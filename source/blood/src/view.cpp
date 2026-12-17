@@ -3553,6 +3553,13 @@ void viewProcessSprites(int32_t cX, int32_t cY, int32_t cZ, int32_t cA, int32_t 
             continue;
         }
 
+        bool const spawnProtected = pTSprite->statnum == kStatDude && IsPlayerSprite(pTSprite)
+            && (spriteext[nSprite].flags & SPREXT_SPAWN_PROTECTED);
+        if (spawnProtected)
+            pTSprite->clipdist |= TSPR_FLAGS_HALF_ALPHA;
+        // Classic voxels cannot blend with the background. Draw the player ART
+        // during protection when a replacement voxel would hide the effect.
+        bool const allowVoxel = !spawnProtected || videoGetRenderMode() != REND_CLASSIC;
         auto const tsprflags = pTSprite->clipdist;
 
         if (gView && (gView->pSprite == &sprite[nSprite]) && IsPlayerSprite(pTSprite) && interpolateView && !VanillaMode()) // improve network player prediction while in third person/co-op view
@@ -3598,7 +3605,7 @@ void viewProcessSprites(int32_t cX, int32_t cY, int32_t cZ, int32_t cA, int32_t 
                 break;
             case 1:
             {
-                if (tilehasmodelorvoxel(pTSprite->picnum, pTSprite->pal) && !(spriteext[nSprite].flags&SPREXT_NOTMD))
+                if (allowVoxel && tilehasmodelorvoxel(pTSprite->picnum, pTSprite->pal) && !(spriteext[nSprite].flags&SPREXT_NOTMD))
                 {
                     pTSprite->cstat &= ~4;
                     break;
@@ -3620,7 +3627,7 @@ void viewProcessSprites(int32_t cX, int32_t cY, int32_t cZ, int32_t cA, int32_t 
             }
             case 2:
             {
-                if (tilehasmodelorvoxel(pTSprite->picnum, pTSprite->pal) && !(spriteext[nSprite].flags&SPREXT_NOTMD))
+                if (allowVoxel && tilehasmodelorvoxel(pTSprite->picnum, pTSprite->pal) && !(spriteext[nSprite].flags&SPREXT_NOTMD))
                 {
                     pTSprite->cstat &= ~4;
                     break;
@@ -3655,7 +3662,7 @@ void viewProcessSprites(int32_t cX, int32_t cY, int32_t cZ, int32_t cA, int32_t 
                     break;
 #endif
                 // Can be overridden by def script
-                if (usevoxels && gDetail >= 4 && videoGetRenderMode() != REND_POLYMER && tiletovox[pTSprite->picnum] == -1 && voxelIndex[pTSprite->picnum] != -1 && !(spriteext[nSprite].flags&SPREXT_NOTMD))
+                if (allowVoxel && usevoxels && gDetail >= 4 && videoGetRenderMode() != REND_POLYMER && tiletovox[pTSprite->picnum] == -1 && voxelIndex[pTSprite->picnum] != -1 && !(spriteext[nSprite].flags&SPREXT_NOTMD))
                 {
                     if ((pTSprite->flags&kHitagRespawn) == 0)
                     {
@@ -3682,7 +3689,7 @@ void viewProcessSprites(int32_t cX, int32_t cY, int32_t cZ, int32_t cA, int32_t 
         }
         pTSprite->picnum = int16_t(animatedTile);
 
-        if (!(tsprflags & TSPR_FLAGS_SLAB) && usevoxels && videoGetRenderMode() != REND_POLYMER && !(spriteext[nSprite].flags&SPREXT_NOTMD))
+        if (allowVoxel && !(tsprflags & TSPR_FLAGS_SLAB) && usevoxels && videoGetRenderMode() != REND_POLYMER && !(spriteext[nSprite].flags&SPREXT_NOTMD))
         {
             int const nRootTile = pTSprite->picnum;
 #if 0
@@ -4922,7 +4929,7 @@ RORHACK:
         {
             gView->pSprite->cstat |= CSTAT_SPRITE_INVISIBLE;
         }
-        else // chase camera - render as transparent
+        else if (!(spriteext[gView->nSprite].flags & SPREXT_SPAWN_PROTECTED)) // chase camera translucency
         {
             gView->pSprite->cstat |= CSTAT_SPRITE_TRANSLUCENT_INVERT | CSTAT_SPRITE_TRANSLUCENT;
         }

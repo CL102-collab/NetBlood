@@ -407,8 +407,10 @@ CGameMenuItemZBool itemNetStart10("V1.0x WEAPONS BALANCE:", 3, 66, 140, 180, fal
 static const char* zNetAutoAimStrings[] = { "OFF", "ON", "HITSCAN ONLY", "UNSET" };
 static constexpr int kNetStartUnsetAutoAim = ARRAY_SSIZE(zNetAutoAimStrings) - 1;
 static CGameMenuItemZCycle itemNetStartAutoAim("AUTO AIM:", 3, 66, 150, 180, 0, nullptr, zNetAutoAimStrings, ARRAY_SSIZE(zNetAutoAimStrings), 0);
-CGameMenuItemChain itemNetStart11("USER MAP", 3, 66, 160, 180, 0, &menuMultiUserMaps, 0, NULL, 0);
-CGameMenuItemChain itemNetStart12("START GAME", 1, 66, 175, 280, 0, 0, -1, StartNetGame, 0);
+static CGameMenuItemSlider itemNetStartSpawnProtection("Spawn protection", 3, 66, 160, 180, 0, 0,
+    kNetMaxSpawnProtectionSeconds, 1, nullptr, -1, -1, kMenuSliderValue);
+CGameMenuItemChain itemNetStart11("USER MAP", 3, 66, 170, 180, 0, &menuMultiUserMaps, 0, NULL, 0);
+CGameMenuItemChain itemNetStart12("START GAME", 1, 66, 185, 280, 0, 0, -1, StartNetGame, 0);
 
 CGameMenuItemText itemLoadingText("LOADING...", 1, 160, 100, 1);
 
@@ -1434,6 +1436,7 @@ void SetupNetStartMenu(void)
     menuNetStart.Add(&itemNetStart9, false);
     menuNetStart.Add(&itemNetStart10, false);
     menuNetStart.Add(&itemNetStartAutoAim, false);
+    menuNetStart.Add(&itemNetStartSpawnProtection, false);
     menuNetStart.Add(&itemNetStart11, false);
     menuNetStart.Add(&itemNetStart12, false);
     menuMultiUserMaps.Add(&itemNetStartUserMapTitle, true);
@@ -2045,7 +2048,7 @@ void UpdateNetworkMenus(void)
     itemNetworkHost.bEnable = itemNetworkHostHost.bEnable = !client;
     CGameMenuItem *const serverSettings[] = { &itemNetStart1, &itemNetStart2, &itemNetStart3, &itemNetStart4,
         &itemNetStart5, &itemNetStart6, &itemNetStart7, &itemNetStart8, &itemNetStart9, &itemNetStart10,
-        &itemNetStartAutoAim, &itemNetStart11, &itemNetStart12 };
+        &itemNetStartAutoAim, &itemNetStartSpawnProtection, &itemNetStart11, &itemNetStart12 };
     for (auto *item : serverSettings)
         item->bEnable = !client;
     UpdateNetStartLives(&itemNetStart1);
@@ -3507,7 +3510,7 @@ void StartNetGame(CGameMenuItemChain *pItem)
     gGameOptions.uGameFlags = kGameFlagNone;
     int const autoAim = itemNetStartAutoAim.m_nFocus == kNetStartUnsetAutoAim
         ? kNetAutoAimUnset : itemNetStartAutoAim.m_nFocus;
-    netBroadcastNewGame(itemNetStartLives.nValue, autoAim);
+    netBroadcastNewGame(itemNetStartLives.nValue, autoAim, itemNetStartSpawnProtection.nValue);
     gStartNewGame = 1;
     gGameMenuMgr.Deactivate();
 }

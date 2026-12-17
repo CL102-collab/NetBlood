@@ -12,6 +12,7 @@ extern void paletteInitClosestColorGrid(void);
 extern int32_t paletteGetClosestColorWithBlacklist(int32_t r, int32_t g, int32_t b, int32_t lastokcol, uint8_t const * blacklist);
 extern int32_t paletteGetClosestColorWithBlacklistNoCache(int32_t r, int32_t g, int32_t b, int32_t lastokcol, uint8_t const * blacklist);
 extern void paletteFlushClosestColor(void);
+extern const char *paletteGetHalfBlendTable(void);
 
 static FORCE_INLINE int32_t paletteGetClosestColorUpToIndex(int32_t r, int32_t g, int32_t b, int32_t lastokcol)
 {

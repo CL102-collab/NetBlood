@@ -27,10 +27,12 @@ struct Settings
     int weaponStay = 1, items = 0, monsters = 1, inventory = 0;
     int keys = 0, holster = 0, chase = 0, lifeLimit = 4;
     bool instantHitscan = false;
+    int spawnProtection = 0;
 } settings;
 bool autoAimSpecified = false;
 std::array<int, MAXPLAYERS> playerAutoAimPreferences;
 std::array<Life, MAXPLAYERS> life;
+std::array<unsigned, MAXPLAYERS> spawnProtectionTicks;
 std::array<Score, MAXPLAYERS> scores;
 struct CarriedInventory
 {
@@ -60,6 +62,12 @@ bool monstersSet = false;
 std::array<int, 16> originalOptions;
 
 bool validPlayer(int n) { return unsigned(n) < MAXPLAYERS && g_player[n].ps; }
+void clearSpawnProtection(int n)
+{
+    spawnProtectionTicks[n] = 0;
+    if (validPlayer(n) && unsigned(g_player[n].ps->i) < MAXSPRITES)
+        spriteext[g_player[n].ps->i].flags &= ~SPREXT_SPAWN_PROTECTED;
+}
 int savedLocalAutoAimPreference() { return clamp(ud.config.AutoAim, 0, 3); }
 int serverAutoAim(int player)
 {
@@ -385,6 +393,7 @@ void setHostSettings(const HostSettings& host)
     settings.keys = host.keys != 0;
     settings.lifeLimit = clamp(host.lifeLimit, 0, 255);
     settings.instantHitscan = host.instantHitscan != 0;
+    settings.spawnProtection = clamp(host.spawnProtection, 0, MaxSpawnProtection);
     mapIndex = maps.empty() ? 0 : maps.size() - 1;
 }
 
@@ -435,6 +444,7 @@ void mapChanging(bool restart)
 {
     for (int n=0;n<MAXPLAYERS;++n)
     {
+        clearSpawnProtection(n);
         auto& saved=carried[n]; saved.pending=false;
         if (restart || !server() || !coop() || !usable(n)) continue;
         auto* p=g_player[n].ps;
@@ -463,6 +473,9 @@ void shutdown()
     startedAtMap = 0;
     settings.autoAim = 0;
     settings.instantHitscan = false;
+    settings.spawnProtection = 0;
+    if (active())
+        for (int i=0;i<MAXPLAYERS;++i) clearSpawnProtection(i);
     autoAimSpecified = false;
     playerAutoAimPreferences.fill(DefaultPlayerAutoAim);
     scores.fill(Score());
@@ -502,6 +515,7 @@ void playerLeft(int n)
 {
     if (!server() || !validPlayer(n)) return;
     playerAutoAimPreferences[n] = DefaultPlayerAutoAim;
+    clearSpawnProtection(n);
     if (finiteLives() && !identities[n].empty()) departed[identities[n]]=life[n];
     identities[n].clear();
     carried[n].pending=false;
@@ -510,7 +524,12 @@ void playerLeft(int n)
 }
 bool death(int n)
 {
-    if (!finiteLives() || !validPlayer(n)) return false;
+    if (!validPlayer(n)) return false;
+    // Hidden multiplayer starts can report zero health for an active slot.
+    int const body = g_player[n].ps->i;
+    if (spawnProtectionTicks[n] && unsigned(body) < MAXSPRITES && sprite[body].extra <= 0)
+        clearSpawnProtection(n);
+    if (!finiteLives()) return false;
     if (life[n].state==Dead) return false;
     if (server() && life[n].state==Alive)
     {
@@ -524,15 +543,29 @@ bool allowRespawn(int n)
 {
     return !finiteLives() || (validPlayer(n) && canRespawn(life[n]));
 }
-void respawned(int n)
+void respawned(int n, bool afterDeath)
 {
-    if (!finiteLives() || !validPlayer(n)) return;
-    life[n].state=Alive; life[n].hold=0; life[n].useWasDown=false; state();
+    if (!validPlayer(n)) return;
+    if (server() && afterDeath && settings.spawnProtection)
+    {
+        spawnProtectionTicks[n] = unsigned(settings.spawnProtection) * TickRate;
+        g_player[n].ps->extra_extra8 = 0;
+        // Snapshot sprite extensions already carry presentation flags to peers.
+        spriteext[g_player[n].ps->i].flags |= SPREXT_SPAWN_PROTECTED;
+    }
+    if (finiteLives())
+    {
+        life[n].state=Alive; life[n].hold=0; life[n].useWasDown=false; state();
+    }
+}
+bool spawnProtected(int n)
+{
+    return unsigned(n) < MAXPLAYERS && spawnProtectionTicks[n] != 0;
 }
 bool damageAllowed(int victim,int attacker)
 {
     if (!active()) return true;
-    if (frozen() || downed(victim) || spectating(victim)) return false;
+    if (frozen() || downed(victim) || spectating(victim) || spawnProtected(victim)) return false;
     if (victim==attacker || !validPlayer(attacker) || !validPlayer(victim) || settings.friendlyFire) return true;
     return !coop() && (!teams() || g_player[victim].ps->team != g_player[attacker].ps->team);
 }
@@ -598,6 +631,16 @@ void tick()
     if (!active()) return;
     if (!canChase()) for (int i=0;i<MAXPLAYERS;++i) if (validPlayer(i)) g_player[i].ps->over_shoulder_on=0;
     if (!server()) return;
+    for (int n=0; n<MAXPLAYERS; ++n)
+    {
+        auto& remaining = spawnProtectionTicks[n];
+        if (remaining && --remaining == 0)
+        {
+            // Discard hits queued late in the final protected tick.
+            if (usable(n)) actor[g_player[n].ps->i].extra = -1;
+            clearSpawnProtection(n);
+        }
+    }
     for (int n=0;n<MAXPLAYERS;++n) if (connected(n) && validPlayer(n))
         updateScore(scores[n],g_player[n].ps->frag,g_player[n].ps->fraggedself);
     for (int n=0;n<MAXPLAYERS;++n) restoreInventory(n);
@@ -779,6 +822,7 @@ bool parseArgument(int argc,const char* const* argv,int& index)
     if (!Bstrcasecmp(name,"friendlyfire")) { value=&settings.friendlyFire; toggle=true; }
     else if (!Bstrcasecmp(name,"fraglimit") || !Bstrcasecmp(name,"scorelimit")) value=&settings.fragLimit;
     else if (!Bstrcasecmp(name,"timelimit")) { value=&settings.timeLimit; hi=10080; }
+    else if (!Bstrcasecmp(name,"spawnprotection")) { value=&settings.spawnProtection; hi=MaxSpawnProtection; }
     else if (!Bstrcasecmp(name,"difficulty") || !Bstrcasecmp(name,"s")) { value=&settings.difficulty; hi=4; }
     else if (!Bstrcasecmp(name,"weaponstay")) { value=&settings.weaponStay; toggle=true; }
     else if (!Bstrcasecmp(name,"respawnitems") || !Bstrcasecmp(name,"itemrespawn")) { value=&settings.items; toggle=true; }
@@ -880,10 +924,11 @@ void status()
 {
     unsigned viewers=0;
     for (int n=0;n<MAXPLAYERS;++n) viewers+=watching && connected(n) && cinemaPending[n];
-    OSD_Printf("NET rules gametype=%s friendly_fire=%d scorelimit=%d timelimit=%d difficulty=%d autoaim=%s weapon_mode=%d item_mode=%d monster_mode=%d keepkeys=%d holster_weapon=%d chase_view=%d instant_hitscan=%d inventory_respawn=%d\n",
+    std::string const protection = server() ? " spawn_protection=" + std::to_string(settings.spawnProtection) : "";
+    OSD_Printf("NET rules gametype=%s friendly_fire=%d scorelimit=%d timelimit=%d difficulty=%d autoaim=%s weapon_mode=%d item_mode=%d monster_mode=%d keepkeys=%d holster_weapon=%d chase_view=%d instant_hitscan=%d inventory_respawn=%d%s\n",
         coop()?"coop":teams()?"teams":"deathmatch",settings.friendlyFire,settings.fragLimit,settings.timeLimit,settings.difficulty,
         settings.autoAim == UnsetAutoAim ? "unset" : std::to_string(settings.autoAim).c_str(),
-        settings.weaponStay,settings.items,settings.monsters,settings.keys,canHolster(),canChase(),instantHitscan(),ud.respawn_inventory);
+        settings.weaponStay,settings.items,settings.monsters,settings.keys,canHolster(),canChase(),instantHitscan(),ud.respawn_inventory,protection.c_str());
     OSD_Printf("NET intermission active=%d remaining_seconds=%u cinematic=%d level_ticks=%d viewers=%u\n",intermission(),remainingSeconds(),watching,
         validPlayer(connecthead)?g_player[connecthead].ps->player_par:0,viewers);
     for (int n=0;n<MAXPLAYERS;++n) if (connected(n))

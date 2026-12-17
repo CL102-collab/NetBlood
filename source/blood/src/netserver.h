@@ -7,6 +7,7 @@
 
 // Dedicated rules live outside GAMEOPTIONS to preserve the legacy demo layout.
 constexpr int kNetAutoAimUnset = -1;
+constexpr int kNetMaxSpawnProtectionSeconds = 30;
 struct NetServerSettings
 {
     int gameType = 1;
@@ -21,6 +22,7 @@ struct NetServerSettings
     bool mapVoteEnabled = true;
     int timeLimitMinutes = 0;
     int scoreLimit = 0;
+    int spawnProtectionSeconds = 0;
     int difficulty = 2;
     int coopLives = 4; // Includes the initial life; replenished each level. Zero keeps legacy respawning.
     bool loseKeys = true;

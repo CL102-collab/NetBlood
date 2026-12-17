@@ -818,7 +818,7 @@ static inline void P_ResetTintFade(DukePlayer_t *const pPlayer)
     pPlayer->pals.f = 0;
 }
 
-void P_ResetPlayer(int playerNum)
+void P_ResetPlayer(int playerNum, bool respawning)
 {
     if (rnet::active() && !rnet::rules::allowRespawn(playerNum))
         return;
@@ -827,6 +827,7 @@ void P_ResetPlayer(int playerNum)
     uint8_t savedKeys[5];
     Bmemcpy(savedKeys, pPlayer->keys, sizeof(savedKeys));
     spritetype *const   pSprite = &sprite[pPlayer->i];
+    bool const afterDeath = respawning && pSprite->extra <= 0;
     vec3_t              tmpvect = pPlayer->pos;
 
     tmpvect.z += PHEIGHT;
@@ -890,7 +891,7 @@ void P_ResetPlayer(int playerNum)
         pPlayer->got_access = savedAccess;
         Bmemcpy(pPlayer->keys, savedKeys, sizeof(savedKeys));
     }
-    if (rnet::active()) rnet::rules::respawned(playerNum);
+    if (rnet::active()) rnet::rules::respawned(playerNum, afterDeath);
 
     //pPlayer->reloading     = 0;
     pPlayer->movement_lock = 0;

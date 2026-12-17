@@ -1245,7 +1245,7 @@ int32_t polymost_voxdraw(voxmodel_t *m, tspriteptr_t const tspr)
     if (!shadowHack && !(voxflags[voxid] & VF_NOTRANS))
     {
         pc[3] = (tspr->cstat & CSTAT_SPRITE_TRANSLUCENT) ? glblend[tspr->blend].def[!!(tspr->cstat & CSTAT_SPRITE_TRANSLUCENT_INVERT)].alpha : 1.0f;
-        pc[3] *= 1.0f - spriteext[tspr->owner].alpha;
+        pc[3] *= 1.0f - tspriteTransparency(tspr, spriteext[tspr->owner].alpha);
 
         handle_blend(!!(tspr->cstat & CSTAT_SPRITE_TRANSLUCENT), tspr->blend, !!(tspr->cstat & CSTAT_SPRITE_TRANSLUCENT_INVERT));
     }

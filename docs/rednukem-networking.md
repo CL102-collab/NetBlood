@@ -58,8 +58,10 @@ From the main menu, choose **Multiplayer → Host a Game** to start a graphical
 host. Set the player limit, UDP port, game mode, episode and map, friendly fire,
 and weapon behavior. Editions with custom map support offer **User Map** under
 Episode. **More Rules** includes monster behavior, difficulty, item and inventory
-respawns, keys, **Auto Aim**, and **Time Limit Minutes**
-(0, 5, 10, 15, 20, 30, or 60).
+respawns, keys, **Auto Aim**, **Spawn protection**, and **Time Limit Minutes**
+(0, 5, 10, 15, 20, 30, or 60). **Spawn protection** grants 0–30 seconds of
+invulnerability after respawning in any game type. The default is 0.
+A protected player's sprite is drawn at half opacity while protection lasts.
 Co-op offers **Number of Lives** (0–99, default 3). Competitive modes offer
 **Score Limit** (0, 10, 25, 50, or 100). A limit of 0 is unlimited. Set a password
 if needed, then select **Start Game**. Use **End Game** to stop hosting and
@@ -126,6 +128,7 @@ of case for words.
 | `-difficulty N`, `-s N`, `-sN` | Difficulty 0–4. Default `2`. |
 | `-autoaim MODE` | `unset` (dedicated default) lets each player choose their own mode. `off` (graphical host default), `on`, and `hitscan` (Hitscan Only) set one mode for all players. |
 | `-instanthitscan` | Enable **Instant Hitscan Weapons** on a dedicated Duke Nukem 3D server. Off by default. |
+| `-spawnprotection SECONDS` | 0–30 seconds of invulnerability after respawning in any game type. Default `0` disables protection. |
 | `-weaponsstay MODE` | `norespawn`, `permanent` (default), `respawn`, or `markers`. |
 | `-weaponstay on\|off` | Older form for `-weaponsstay permanent` (`on`) or `norespawn` (`off`). |
 | `-itemsstay MODE` | `norespawn` (default), `respawn`, or `markers`. Both respawn modes also restore inventory pickups. |

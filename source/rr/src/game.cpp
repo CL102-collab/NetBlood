@@ -5571,6 +5571,7 @@ default_case1:
         bool const firstPersonBody = g_renderDemoFirstPerson && viewedBody;
         bool const thirdPersonBody = g_renderDemoThirdPerson && viewedBody;
         bool const downedBody = ps && ps->i == i && rnet::rules::downed(bodyPlayer);
+        bool const protectedBody = ps && ps->i == i && (spriteext[i].flags & SPREXT_SPAWN_PROTECTED);
         bool const snapshotBody = ps && ps->i == i && !downedBody && ps->newowner == -1
             && (snapshotPlayback || (snapshotClient && bodyPlayer != myconnectindex));
 
@@ -5914,7 +5915,10 @@ default_case1:
                 }
                 else
 #endif
-                    t->cstat |= 2;
+                {
+                    if (!protectedBody)
+                        t->cstat |= CSTAT_SPRITE_TRANSLUCENT;
+                }
                 if (screenpeek == myconnectindex && ((snapshotClient && playerNum == myconnectindex)
                     || (!rnet::active() && numplayers >= 2)))
                 {
@@ -6401,6 +6405,9 @@ default_case2:
          * Even Polymost's and Polymer's mirror seems to function correctly this way. */
 
 skip:
+        if (protectedBody && t->statnum != TSPR_TEMP)
+            t->clipdist |= TSPR_FLAGS_HALF_ALPHA;
+
         // Night vision goggles tsprite tinting.
         // XXX: Currently, for the splitscreen mod, sprites will be pal6-colored iff the first
         // player has nightvision on.  We should pass stuff like "from which player is this view
@@ -6458,6 +6465,7 @@ skip:
 
                         *tsprShadow         = *t;
                         tsprShadow->statnum = TSPR_TEMP;
+                        tsprShadow->clipdist &= ~TSPR_FLAGS_HALF_ALPHA;
                         tsprShadow->yrepeat = (t->yrepeat >> 3);
 
                         if (t->yrepeat < 4)

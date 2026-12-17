@@ -998,7 +998,7 @@ void playerStart(int nPlayer, int bNewLevel)
         pPlayer->posture = kPostureSwim;
         pPlayer->pXSprite->medium = kMediumWater;
     }
-    netOnPlayerSpawned(nPlayer);
+    netOnPlayerSpawned(nPlayer, !bNewLevel);
 }
 
 void playerReset(PLAYER *pPlayer)
@@ -2398,7 +2398,8 @@ static int playerDamageSpriteInternal(int nSource, PLAYER *pPlayer, DAMAGE_TYPE 
 {
     dassert(nSource < kMaxSprites);
     dassert(pPlayer != NULL);
-    if (!coopGiveUp && (pPlayer->damageControl[nDamageType] || netCoopPlayerIsDowned(pPlayer->nPlayer)))
+    if (!coopGiveUp && (pPlayer->damageControl[nDamageType] || netPlayerHasSpawnProtection(pPlayer->nPlayer)
+        || netCoopPlayerIsDowned(pPlayer->nPlayer)))
         return 0;
     if (!coopGiveUp)
         nDamage = playerDamageArmor(pPlayer, nDamageType, nDamage);

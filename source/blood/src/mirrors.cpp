@@ -805,8 +805,10 @@ static int DoRoomOverRoom(int x, int y, int z, fix16_t a, fix16_t horiz, int smo
                 pSpr = gPlayer[viewPlayer].pSprite;
                 oSprStat = pSpr->cstat;
 
-                pSpr->cstat |= (gViewPos == VIEWPOS_0)
-                    ? (CSTAT_SPRITE_INVISIBLE) : (CSTAT_SPRITE_TRANSLUCENT_INVERT | CSTAT_SPRITE_TRANSLUCENT);
+                if (gViewPos == VIEWPOS_0)
+                    pSpr->cstat |= CSTAT_SPRITE_INVISIBLE;
+                else if (!(spriteext[pSpr->index].flags & SPREXT_SPAWN_PROTECTED))
+                    pSpr->cstat |= CSTAT_SPRITE_TRANSLUCENT_INVERT | CSTAT_SPRITE_TRANSLUCENT;
             }
 
 #ifdef POLYMER

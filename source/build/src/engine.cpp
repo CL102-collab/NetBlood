@@ -3492,7 +3492,7 @@ static void nonpow2_thline(intptr_t bufplc, uint32_t bx, int32_t cntup16, uint32
 
     const char *const A_C_RESTRICT buf = (char *)bufplc;
     const char *const A_C_RESTRICT pal = (char *)asm3;
-    const char *const A_C_RESTRICT trans = paletteGetBlendTable(globalblend);
+    const char *const A_C_RESTRICT trans = globalblendtable;
 
     const uint32_t xmul = globalxspan;
     const uint32_t ymul = globalyspan;
@@ -5561,7 +5561,12 @@ static void classicDrawSprite(int32_t snum)
     if (!(tsprflags & TSPR_FLAGS_SLAB))
         tileUpdatePicnum(&tspr->picnum, spritenum+32768);
 
-    if (!(cstat&2) && alpha > 0.0f)
+    bool const halfBlend = (tsprflags & TSPR_FLAGS_HALF_ALPHA) && !(cstat & CSTAT_SPRITE_TRANSLUCENT) && alpha <= 0.5f;
+    if (halfBlend)
+    {
+        cstat |= CSTAT_SPRITE_TRANSLUCENT;
+    }
+    else if (!(cstat&2) && alpha > 0.0f)
     {
         if (alpha >= 1.0f)
             return;
@@ -5597,7 +5602,8 @@ static void classicDrawSprite(int32_t snum)
         else
             tsprflags &= ~TSPR_FLAGS_SLAB; // avoid crashing if the voxel ID is OOB
     }
-    else if (!(cstat & CSTAT_SPRITE_ALIGNMENT_FLOOR) && usevoxels && tiletovox[tilenum] != -1 && spritenum != -1 && !(spriteext[spritenum].flags&SPREXT_NOTMD))
+    else if (!(tsprflags & TSPR_FLAGS_HALF_ALPHA) && !(cstat & CSTAT_SPRITE_ALIGNMENT_FLOOR)
+             && usevoxels && tiletovox[tilenum] != -1 && spritenum != -1 && !(spriteext[spritenum].flags&SPREXT_NOTMD))
     {
         vtilenum = tiletovox[tilenum];
         tsprflags |= TSPR_FLAGS_SLAB;
@@ -5617,7 +5623,9 @@ static void classicDrawSprite(int32_t snum)
     if (palookup[globalpal] == NULL) globalpal = 0;    // JBF: fixes null-pointer crash
     globalshade = tspr->shade;
 
-    if (cstat&2)
+    if (halfBlend)
+        setup_half_blend();
+    else if (cstat&2)
         setup_blend(blendidx, cstat&512);
 
     vec2_t off = { picanm[tilenum].xofs, picanm[tilenum].yofs };
@@ -6954,7 +6962,7 @@ draw_as_face_sprite:
                         }
                         else
                         {
-                            const char* const trans = paletteGetBlendTable(globalblend);
+                            const char* const trans = globalblendtable;
                             if (cstat & 512)
                             {
                                 while (cnt > 0)
@@ -7072,7 +7080,7 @@ draw_as_face_sprite:
                         }
                         else
                         {
-                            const char* const trans = paletteGetBlendTable(globalblend);
+                            const char* const trans = globalblendtable;
                             if (cstat & 512)
                             {
                                 while (cnt > 0)

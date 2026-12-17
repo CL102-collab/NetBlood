@@ -4929,7 +4929,7 @@ static int32_t P_DoCounters(int playerNum)
         {
             if (pPlayer->airleft > 0)
                 --pPlayer->airleft;
-            else
+            else if (!rnet::rules::spawnProtected(playerNum))
             {
                 pPlayer->extra_extra8 += 32;
                 if (pPlayer->last_extra < (pPlayer->max_player_health >> 1) && (pPlayer->last_extra & 3) == 0)
@@ -5370,6 +5370,8 @@ static void P_CheckTouchDamage(DukePlayer_t *pPlayer, int touchObject)
     if (touchObject == -1)
         return;
 
+    bool const spawnProtected = rnet::rules::spawnProtected(P_Get(pPlayer->i));
+
     if ((touchObject & 49152) == 49152)
     {
         int const touchSprite = touchObject & (MAXSPRITES - 1);
@@ -5385,7 +5387,7 @@ static void P_CheckTouchDamage(DukePlayer_t *pPlayer, int touchObject)
                 case RRTILE2446__STATICRR:
                 case RRTILE2451__STATICRR:
                 case RRTILE2455__STATICRR:
-                    if (pPlayer->hurt_delay2 < 8)
+                    if (pPlayer->hurt_delay2 < 8 && !spawnProtected)
                     {
                         sprite[pPlayer->i].extra -= 5;
 
@@ -5399,7 +5401,7 @@ static void P_CheckTouchDamage(DukePlayer_t *pPlayer, int touchObject)
         }
         if (sprite[touchSprite].picnum == CACTUS)
         {
-            if (pPlayer->hurt_delay < 8)
+            if (pPlayer->hurt_delay < 8 && !spawnProtected)
             {
                 sprite[pPlayer->i].extra -= 5;
 
@@ -5425,7 +5427,7 @@ static void P_CheckTouchDamage(DukePlayer_t *pPlayer, int touchObject)
         switch (DYNAMICTILEMAP(forcePic))
         {
         case W_FORCEFIELD__STATIC:
-            if (RR) break;
+            if (RR || spawnProtected) break;
             sprite[pPlayer->i].extra -= 5;
 
             pPlayer->hurt_delay = 16;
@@ -7634,6 +7636,7 @@ void P_ProcessInput(int playerNum)
 
     DukePlayer_t *const pPlayer = g_player[playerNum].ps;
     spritetype *const   pSprite = &sprite[pPlayer->i];
+    bool const spawnProtected = rnet::rules::spawnProtected(playerNum);
 
     ++pPlayer->player_par;
 
@@ -8778,7 +8781,7 @@ check_enemy_sprite:
                             pPlayer->moto_on_ground = 1;
                         if (pPlayer->falling_counter > 62 || (RRRA && pPlayer->falling_counter > 2 && sector[pPlayer->cursectnum].lotag == 802))
                             P_QuickKill(pPlayer);
-                        else if (pPlayer->falling_counter > 9)
+                        else if (pPlayer->falling_counter > 9 && !spawnProtected)
                         {
                             // Falling damage.
                             pSprite->extra -= pPlayer->falling_counter - (krand2() & 3);
@@ -8950,7 +8953,7 @@ check_enemy_sprite:
         pPlayer->crack_time = 777 + (REALITY ? (krand2()&255) : 0);
     }
 
-    if (pPlayer->spritebridge == 0)
+    if (pPlayer->spritebridge == 0 && !spawnProtected)
     {
         int const floorPicnum = sector[pSprite->sectnum].floorpicnum;
 
@@ -9232,6 +9235,7 @@ HORIZONLY:;
                         if (A_CheckSoundPlaying(pPlayer->i, 240) == 0)
                             A_PlaySound(240,pPlayer->i);
                     }
+                    if (spawnProtected) var104 = 0;
                     pSprite->extra -= var104;
                     if (pSprite->extra <= 0)
                     {
@@ -9424,7 +9428,7 @@ HORIZONLY:;
 
     if (RR)
     {
-        if (sectorLotag == 800 && (!RRRA || !pPlayer->lotag800kill))
+        if (sectorLotag == 800 && !spawnProtected && (!RRRA || !pPlayer->lotag800kill))
         {
             if (RRRA)
                 pPlayer->lotag800kill = 1;

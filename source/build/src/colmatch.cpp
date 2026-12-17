@@ -15,6 +15,7 @@ static uint8_t coldist[FASTPALCOLDIST];
 static int32_t colscan[27];
 
 static uint8_t colmatch_palette[768];
+static bool halfBlendTableValid;
 
 //
 // paletteInitClosestColor
@@ -37,6 +38,7 @@ void paletteInitClosestColorMap(uint8_t const * const pal)
     Bmemset(colhead,0,sizeof(colhead));
 
     Bmemcpy(colmatch_palette, pal, sizeof(colmatch_palette));
+    halfBlendTableValid = false;
 
     char const *pal1 = (char const *)&pal[768-3];
     for (bssize_t i=255; i>=0; i--,pal1-=3)
@@ -51,6 +53,29 @@ void paletteInitClosestColorMap(uint8_t const * const pal)
 
     paletteFlushClosestColor();
 }
+
+const char *paletteGetHalfBlendTable(void)
+{
+    static char table[256 * 256];
+    if (halfBlendTableValid)
+        return table;
+
+    // Both the average and the closest-color lookup use the same base palette.
+    for (int first = 0; first < 256; ++first)
+    {
+        const uint8_t *const a = &colmatch_palette[first * 3];
+        for (int second = 0; second <= first; ++second)
+        {
+            const uint8_t *const b = &colmatch_palette[second * 3];
+            int const index = paletteGetClosestColorUpToIndexNoCache((a[0] + b[0] + 1) / 2,
+                (a[1] + b[1] + 1) / 2, (a[2] + b[2] + 1) / 2, 254);
+            table[first * 256 + second] = table[second * 256 + first] = char(index);
+        }
+    }
+    halfBlendTableValid = true;
+    return table;
+}
+
 void paletteInitClosestColorGrid(void)
 {
     int i = 0;

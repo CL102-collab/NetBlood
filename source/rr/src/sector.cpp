@@ -5270,6 +5270,7 @@ void P_CheckSectors(int playerNum)
                 return;
 
             case PLUG__STATIC:
+                if (rnet::rules::spawnProtected(playerNum)) break;
                 if (RR && !RRRA)
                     g_canSeePlayer = -1;
                 A_PlaySound(REALITY ? 19 : SHORT_CIRCUIT, pPlayer->i);

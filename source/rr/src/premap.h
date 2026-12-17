@@ -45,7 +45,7 @@ void G_UpdateScreenArea(void);
 void G_SetViewportShrink(int32_t dir);
 void P_RandomSpawnPoint(int playerNum);
 void P_ResetInventory(int playerNum);
-void P_ResetPlayer(int playerNum);
+void P_ResetPlayer(int playerNum, bool respawning = true);
 void P_ResetStatus(int playerNum);
 void P_ResetWeapons(int playerNum);
 void G_ClearFIFO(void);

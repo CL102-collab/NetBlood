@@ -248,7 +248,7 @@ void spawn(int p) {
     changespritestat(player.i, STAT_PLAYER);
     player.gm = MODE_GAME;
     player.team = g_player[p].pteam;
-    P_ResetPlayer(p);
+    P_ResetPlayer(p, false);
     sprite[player.i].yvel = p;
     sprite[player.i].extra = player.max_player_health;
     player.last_extra = player.max_player_health;

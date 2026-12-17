@@ -4052,7 +4052,7 @@ void                polymer_updatesprite(int32_t snum)
             s->plane.material.diffusemodulation[3] = transluctable[1];
     }
 
-    float f = s->plane.material.diffusemodulation[3] * (1.0f - spriteext[tspr->owner].alpha);
+    float f = s->plane.material.diffusemodulation[3] * (1.0f - tspriteTransparency(tspr, spriteext[tspr->owner].alpha));
     s->plane.material.diffusemodulation[3] = (GLubyte)f;
 
     if (searchit == 2)
@@ -4705,7 +4705,7 @@ void polymer_drawmdsprite(tspriteptr_t tspr)
         color[3] = 0xFF;
 
     {
-        double f = color[3] * (1.0f - spriteext[tspr->owner].alpha);
+        double f = color[3] * (1.0f - tspriteTransparency(tspr, spriteext[tspr->owner].alpha));
         color[3] = (GLubyte)f;
     }
 

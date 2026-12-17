@@ -1404,6 +1404,7 @@ SWITCH switches[] = {
     { "servername", 66, 1 },
     { "recordserverdemos", 67, 0 },
     { "rconpassword", 68, 1 },
+    { "spawnprotection", 69, 1 },
     { NULL, 0, 0 }
 };
 
@@ -1450,6 +1451,7 @@ void PrintHelp(void)
         "-maxplayers [n]\tPlayer limit; Range:1..16; Default:8\n"
         "-timelimit [min]\tMinutes per map; 0 means unlimited (default)\n"
         "-scorelimit [n]\tFrag/team score limit; 0 means unlimited (default)\n"
+        "-spawnprotection [sec]\tInvulnerability after respawn; Range:0..30; Default:0\n"
         "-weaponsstay [mode]\tnorespawn|permanent|respawn|markers; Default:permanent\n"
         "-itemsstay [mode]\tnorespawn|respawn|markers; Default:norespawn\n"
         "-monsters [mode]\tnone|spawn|respawn; Default:spawn in coop, none otherwise\n"
@@ -1847,6 +1849,10 @@ void ParseOptions(void)
             if (!gDedicated) ThrowError("-rconpassword requires -dedicated");
             if (OptArgc < 1) ThrowError("Missing argument for -rconpassword");
             netParseRconPasswordOption(OptArgv[0]);
+            break;
+        case 69:
+            if (OptArgc < 1) ThrowError("Missing argument for -spawnprotection");
+            netServerParseOption("spawnprotection", OptArgv[0]);
             break;
         }
     }

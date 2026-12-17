@@ -237,6 +237,7 @@ def main():
                              ("maxplayers", ("0", "17", "2x")),
                              ("timelimit", ("-1", "10081", "1.5")),
                              ("scorelimit", ("-1", "2147483648", "ten")),
+                             ("spawnprotection", ("-1", "31", "1.5")),
                              ("difficulty", ("-1", "5", "2x")),
                              ("episode", ("0", "8", "1x")),
                              ("autoaim", ("maybe",)), ("weaponsstay", ("2", "spawn", "respawn-extra", "on", "off", "ON", "OFF")),
@@ -248,7 +249,7 @@ def main():
                              ("gametype", ("invalid",))):
             for index, value in enumerate(values):
                 invalid(f"{flag}-{index}", ["-dedicated", "-" + flag, value], "game type" if flag == "gametype" else flag)
-        for flag in ("server", "port", "gametype", "maxplayers", "timelimit", "scorelimit", "autoaim", "weaponsstay", "itemsstay", "monsters", "maplist", "episode", "difficulty", "losekeys", "mapvote", "friendlyfire", "holsterweapon", "chaseview", "lives"):
+        for flag in ("server", "port", "gametype", "maxplayers", "timelimit", "scorelimit", "spawnprotection", "autoaim", "weaponsstay", "itemsstay", "monsters", "maplist", "episode", "difficulty", "losekeys", "mapvote", "friendlyfire", "holsterweapon", "chaseview", "lives"):
             invalid("missing-" + flag, ["-dedicated", "-" + flag], "game type" if flag == "gametype" else flag)
         for flag, value in (("episode", "1"), ("difficulty", "2"), ("losekeys", "off"), ("lives", "4")):
             invalid("coop-only-" + flag, ["-dedicated", "-gametype", "bloodbath", "-" + flag, value], flag)
@@ -288,12 +289,12 @@ def main():
         server = start("rotation-server", port, True,
                        ["-dedicated", "-port", str(port), "-gametype", "bloodbath", "-maxplayers", "2",
                         "-timelimit", "1", "-scorelimit", "25", "-autoaim", "off", "-weaponsstay", "permanent",
-                        "-itemsstay", "markers",
+                        "-itemsstay", "markers", "-spawnprotection", "30",
                         "-maplist", "rotation.txt"],
                        {"rotation.txt": b"\xef\xbb\xbf; Real server rotation\r\n\r\n E1M1 \r\n; Comment between maps\r\nE1M2 ; inline comment\r\n"})
         server.wait(lambda text: "Dedicated server running:" in text and "NET server_tick=" in text,
                     "configured empty server", args.timeout)
-        result["phases"]["empty-server"] = status(server, expected)
+        result["phases"]["empty-server"] = status(server, {**expected, "spawn_protection": 30})
         require(f"UDP port={port} dedicated=1 maxplayers=2" in server.text(), "server did not bind configured port/cap")
         profile_probe(server, port, 0, 2, "spoof-autoaim-off")
 
@@ -404,7 +405,7 @@ def main():
                       "-holsterweapon", "off", "-chaseview", "off"])
         coop.wait(lambda text: "Dedicated server running:" in text and "NET server_tick=" in text,
                   "configured co-op episode", args.timeout)
-        result["phases"]["coop-server"] = status(coop, coop_expected)
+        result["phases"]["coop-server"] = status(coop, {**coop_expected, "spawn_protection": 0})
         profile_probe(coop, port, 1, 4, "spoof-autoaim-on")
         coop_client = start("coop-client", port, files=preference_files)
         joined(coop_client, timeout=args.timeout)

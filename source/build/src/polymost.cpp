@@ -3610,7 +3610,7 @@ int32_t polymost_spriteHasTranslucency(tspritetype const * const tspr)
         return false;
 
     if ((tspr->cstat & CSTAT_SPRITE_TRANSLUCENT) || (tspr->clipdist & TSPR_FLAGS_DRAW_LAST) ||
-        ((unsigned)tspr->owner < MAXSPRITES && spriteext[tspr->owner].alpha))
+        ((unsigned)tspr->owner < MAXSPRITES && tspriteTransparency(tspr, spriteext[tspr->owner].alpha)))
         return true;
 
     //POGO: only hightiles may have translucency in their texture
@@ -8734,7 +8734,7 @@ static void polymost2_drawsprite(tspriteptr_t tspr)
 
     handle_blend(!!(tspr->cstat & CSTAT_SPRITE_TRANSLUCENT), tspr->blend, !!(tspr->cstat & CSTAT_SPRITE_TRANSLUCENT_INVERT));
 
-    drawpoly_alpha = spriteext[spritenum].alpha;
+    drawpoly_alpha = tspriteTransparency(tspr, spriteext[spritenum].alpha);
     drawpoly_blend = tspr->blend;
 
     sec = (usectorptr_t)&sector[tspr->sectnum];
@@ -9399,7 +9399,7 @@ void polymost_drawsprite(int32_t snum)
 
     handle_blend(!!(tspr->cstat & CSTAT_SPRITE_TRANSLUCENT), tspr->blend, !!(tspr->cstat & CSTAT_SPRITE_TRANSLUCENT_INVERT));
 
-    drawpoly_alpha = spriteext[spritenum].alpha;
+    drawpoly_alpha = tspriteTransparency(tspr, spriteext[spritenum].alpha);
     drawpoly_blend = tspr->blend;
 
     int32_t method = DAMETH_MASK | DAMETH_CLAMPED;

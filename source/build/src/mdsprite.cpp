@@ -2131,7 +2131,7 @@ static int32_t polymost_md3draw(md3model_t *m, tspriteptr_t tspr)
         hictinting_apply(pc, MAXPALOOKUPS-1);
 
     pc[3] = (tspr->cstat&2) ? glblend[tspr->blend].def[!!(tspr->cstat&512)].alpha : 1.0f;
-    pc[3] *= 1.0f - sext->alpha;
+    pc[3] *= 1.0f - tspriteTransparency(tspr, sext->alpha);
 
     handle_blend(!!(tspr->cstat & 2), tspr->blend, !!(tspr->cstat & 512));
 

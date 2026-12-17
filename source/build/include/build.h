@@ -571,6 +571,7 @@ typedef struct {
 #define SPREXT_AWAY2 8
 #define SPREXT_TSPRACCESS 16
 #define SPREXT_TEMPINVISIBLE 32
+#define SPREXT_SPAWN_PROTECTED 64
 
 #define NEG_ALPHA_TO_BLEND(alpha, blend, orientation) do { \
     if ((alpha) < 0) { (blend) = -(alpha); (alpha) = 0; (orientation) |= RS_TRANS1; } \
@@ -585,7 +586,15 @@ enum
     TSPR_FLAGS_INVISIBLE_WITH_SHADOW = 1u<<3u,
     TSPR_FLAGS_SLAB = 1u<<4u,
     TSPR_FLAGS_NO_GLOW = 1u<<5u,
+    TSPR_FLAGS_HALF_ALPHA = 1u<<6u,
 };
+
+static inline float tspriteTransparency(const tspritetype *tspr, float transparency)
+{
+    if ((tspr->clipdist & TSPR_FLAGS_HALF_ALPHA) && !(tspr->cstat & CSTAT_SPRITE_TRANSLUCENT))
+        return max(0.5f, transparency);
+    return transparency;
+}
 
 EXTERN int32_t guniqhudid;
 EXTERN int32_t spritesortcnt;

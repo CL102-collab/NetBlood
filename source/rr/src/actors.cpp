@@ -554,7 +554,8 @@ void A_DeleteSprite(int spriteNum)
     //}
 
     rnet::audio::deleted(spriteNum);
-    deletesprite(spriteNum);
+    if (deletesprite(spriteNum) == 0)
+        spriteext[spriteNum].flags &= ~SPREXT_SPAWN_PROTECTED;
 }
 
 void A_AddToDeleteQueue(int spriteNum)
@@ -3489,7 +3490,8 @@ ACTOR_STATIC void G_MoveTransports(void)
                                 }
                                 for (int TRAVERSE_CONNECT(otherPlayer))
                                 {
-                                    if (g_player[otherPlayer].ps->cursectnum == sprite[OW(spriteNum)].sectnum)
+                                    if (g_player[otherPlayer].ps->cursectnum == sprite[OW(spriteNum)].sectnum
+                                        && !rnet::rules::spawnProtected(otherPlayer))
                                     {
                                         g_player[otherPlayer].ps->frag_ps         = playerNum;
                                         sprite[g_player[otherPlayer].ps->i].extra = 0;
@@ -5599,7 +5601,7 @@ ACTOR_STATIC void G_MoveActors(void)
 
                     pSprite->picnum = GREENSLIME + slimeFrames[pData[3]];
 
-                    if (pData[3] == 5)
+                    if (pData[3] == 5 && !rnet::rules::spawnProtected(playerNum))
                     {
                         sprite[pPlayer->i].extra += -(5 + (krand2() & 3));
                         A_PlaySound(REALITY ? 27 : SLIM_ATTACK, spriteNum);
@@ -6394,7 +6396,7 @@ DETONATEB:
 
             if (playerDist < 4096)
             {
-                if ((krand2() & 255) < 16)
+                if ((krand2() & 255) < 16 && !rnet::rules::spawnProtected(playerNum))
                 {
                     if (!A_CheckSoundPlaying(pPlayer->i, REALITY ? 168 : DUKE_LONGTERM_PAIN))
                         A_PlaySound(REALITY ? 168 : DUKE_LONGTERM_PAIN, pPlayer->i);
@@ -6725,7 +6727,7 @@ ACTOR_STATIC void G_MoveMisc(void)  // STATNUM 5
                 //        case INNERJAW+1:
                 int32_t playerDist, playerNum = A_FindPlayer(pSprite,&playerDist);
 
-                if (playerDist < 512)
+                if (playerDist < 512 && !rnet::rules::spawnProtected(playerNum))
                 {
                     P_PalFrom(g_player[playerNum].ps, 32, 32,0,0);
                     sprite[g_player[playerNum].ps->i].extra -= 4;
@@ -6999,7 +7001,8 @@ jib_code:
 
                 if (playerDist < 844 && pSprite->xrepeat > 6 && pSprite->yrepeat > 6)
                 {
-                    if (pSprite->pal == 0 && (krand2()&255) < 16 && (RR || pSprite->picnum != PUKE))
+                    if (pSprite->pal == 0 && (krand2()&255) < 16 && (RR || pSprite->picnum != PUKE)
+                        && !rnet::rules::spawnProtected(playerNum))
                     {
                         if (pPlayer->inv_amount[GET_BOOTS] > 0)
                             pPlayer->inv_amount[GET_BOOTS]--;
@@ -9395,7 +9398,7 @@ ACTOR_STATIC void G_MoveEffectors(void)   //STATNUM 3
                                 ps = g_player[p].ps;
 
                                 x = ldist(&sprite[ps->i], &sprite[j]);
-                                if (x < 768)
+                                if (x < 768 && !rnet::rules::spawnProtected(p))
                                 {
                                     if (!A_CheckSoundPlaying(ps->i,REALITY ? 168 : DUKE_LONGTERM_PAIN))
                                         A_PlaySound(REALITY ? 168 : DUKE_LONGTERM_PAIN,ps->i);

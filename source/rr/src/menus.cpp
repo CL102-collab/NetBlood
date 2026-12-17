@@ -348,6 +348,7 @@ static MenuMenuFormat_t MMF_Top_Skill =            { {  MENU_MARGIN_CENTER<<16, 
 static MenuMenuFormat_t MMF_Top_Options =          { {  MENU_MARGIN_CENTER<<16, 38<<16, }, -(190<<16) };
 static MenuMenuFormat_t MMF_Top_Joystick_Network = { {  MENU_MARGIN_CENTER<<16, 70<<16, }, -(190<<16) };
 static MenuMenuFormat_t MMF_BigOptions =           { {    MENU_MARGIN_WIDE<<16, 38<<16, }, -(190<<16) };
+static MenuMenuFormat_t MMF_NetListenRules =       { {    MENU_MARGIN_WIDE<<16, 36<<16, }, -(192<<16) };
 static MenuMenuFormat_t MMF_SmallOptions =         { {    MENU_MARGIN_WIDE<<16, 37<<16, },    170<<16 };
 static MenuMenuFormat_t MMF_Macros =               { {                  26<<16, 40<<16, },    160<<16 };
 static MenuMenuFormat_t MMF_SmallOptionsNarrow  =  { { MENU_MARGIN_REGULAR<<16, 38<<16, }, -(190<<16) };
@@ -369,6 +370,7 @@ static MenuEntryFormat_t MEF_OptionsMenu =      { 7<<16,      0,          0 };
 static MenuEntryFormat_t MEF_CenterMenu =       { 7<<16,      0,          0 };
 static MenuEntryFormat_t MEF_BigOptions_Apply = { 4<<16, 16<<16, -(260<<16) };
 static MenuEntryFormat_t MEF_BigOptionsRt =     { 4<<16,      0, -(260<<16) };
+static MenuEntryFormat_t MEF_NetListenRules =   { 3<<16,      0, -(260<<16) };
 static MenuEntryFormat_t MEF_BigOptionsRtSections = { 3<<16,      0, -(260<<16) };
 #if defined USE_OPENGL || !defined EDUKE32_ANDROID_MENU
 static MenuEntryFormat_t MEF_SmallOptions =     { 1<<16,      0, -(260<<16) };
@@ -1765,20 +1767,20 @@ static MenuOptionSet_t MEOS_NetListenItems = MAKE_MENUOPTIONSET( MEOSN_NetListen
 static MenuOptionSet_t MEOS_NetListenMonsters = MAKE_MENUOPTIONSET( MEOSN_NetListenMonsters, MEOSV_NetListenMonsters, 0 );
 static MenuOptionSet_t MEOS_NetListenAutoAim = MAKE_MENUOPTIONSET( MEOSN_NetListenAutoAim, MEOSV_NetListenAutoAim, 0 );
 
-#define MAKE_NETLISTEN_OPTION( Name, Label, Options, Value ) \
+#define MAKE_NETLISTEN_OPTION( Name, Label, Format, Options, Value ) \
 static MenuOption_t MEO_NETLISTEN_ ## Name = MAKE_MENUOPTION( &MF_Bluefont, Options, &Value ); \
-static MenuEntry_t ME_NETLISTEN_ ## Name = MAKE_MENUENTRY( Label, &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_ ## Name, Option )
+static MenuEntry_t ME_NETLISTEN_ ## Name = MAKE_MENUENTRY( Label, &MF_Redfont, &Format, &MEO_NETLISTEN_ ## Name, Option )
 
-MAKE_NETLISTEN_OPTION( MODE, "Game Mode", &MEOS_NetListenModes, MenuHostRules.mode );
-MAKE_NETLISTEN_OPTION( EPISODE, "Episode", &MEOS_NetListenEpisodes, MenuHostEpisode );
-MAKE_NETLISTEN_OPTION( LEVEL, "Map", NULL, MenuHostLevel );
-MAKE_NETLISTEN_OPTION( FRIENDLYFIRE, "Friendly Fire", &MEOS_OffOn, MenuHostRules.friendlyFire );
-MAKE_NETLISTEN_OPTION( WEAPONS, "Weapons Stay", &MEOS_NetListenWeapons, MenuHostRules.weaponStay );
-MAKE_NETLISTEN_OPTION( ITEMS, "Item Respawn", &MEOS_NetListenItems, MenuHostRules.items );
-MAKE_NETLISTEN_OPTION( MONSTERS, "Monsters", &MEOS_NetListenMonsters, MenuHostRules.monsters );
-MAKE_NETLISTEN_OPTION( INVENTORY, "Inventory Respawn", &MEOS_OffOn, MenuHostRules.inventory );
-MAKE_NETLISTEN_OPTION( KEYS, "Keep Keys", &MEOS_OffOn, MenuHostRules.keys );
-MAKE_NETLISTEN_OPTION( AUTOAIM, "Auto Aim", &MEOS_NetListenAutoAim, MenuHostRules.autoAim );
+MAKE_NETLISTEN_OPTION( MODE, "Game Mode", MEF_BigOptionsRt, &MEOS_NetListenModes, MenuHostRules.mode );
+MAKE_NETLISTEN_OPTION( EPISODE, "Episode", MEF_BigOptionsRt, &MEOS_NetListenEpisodes, MenuHostEpisode );
+MAKE_NETLISTEN_OPTION( LEVEL, "Map", MEF_BigOptionsRt, NULL, MenuHostLevel );
+MAKE_NETLISTEN_OPTION( FRIENDLYFIRE, "Friendly Fire", MEF_BigOptionsRt, &MEOS_OffOn, MenuHostRules.friendlyFire );
+MAKE_NETLISTEN_OPTION( WEAPONS, "Weapons Stay", MEF_BigOptionsRt, &MEOS_NetListenWeapons, MenuHostRules.weaponStay );
+MAKE_NETLISTEN_OPTION( ITEMS, "Item Respawn", MEF_NetListenRules, &MEOS_NetListenItems, MenuHostRules.items );
+MAKE_NETLISTEN_OPTION( MONSTERS, "Monsters", MEF_NetListenRules, &MEOS_NetListenMonsters, MenuHostRules.monsters );
+MAKE_NETLISTEN_OPTION( INVENTORY, "Inventory Respawn", MEF_NetListenRules, &MEOS_OffOn, MenuHostRules.inventory );
+MAKE_NETLISTEN_OPTION( KEYS, "Keep Keys", MEF_NetListenRules, &MEOS_OffOn, MenuHostRules.keys );
+MAKE_NETLISTEN_OPTION( AUTOAIM, "Auto Aim", MEF_NetListenRules, &MEOS_NetListenAutoAim, MenuHostRules.autoAim );
 
 #undef MAKE_NETLISTEN_OPTION
 
@@ -1787,18 +1789,22 @@ static MenuEntry_t ME_NETLISTEN_PLAYERS = MAKE_MENUENTRY( "Max Players", &MF_Red
 static MenuString_t MEO_NETLISTEN_PORT = MAKE_MENUSTRING( MenuHostPort, &MF_Bluefont, sizeof(MenuHostPort), INPUT_NUMERIC );
 static MenuEntry_t ME_NETLISTEN_PORT = MAKE_MENUENTRY( "Port", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_PORT, String );
 static MenuRangeInt32_t MEO_NETLISTEN_DIFFICULTY = MAKE_MENURANGE( &MenuHostRules.difficulty, &MF_Bluefont, 0, 4, 0, 5, DisplayTypeInteger );
-static MenuEntry_t ME_NETLISTEN_DIFFICULTY = MAKE_MENUENTRY( "Difficulty", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_DIFFICULTY, RangeInt32 );
+static MenuEntry_t ME_NETLISTEN_DIFFICULTY = MAKE_MENUENTRY( "Difficulty", &MF_Redfont, &MEF_NetListenRules, &MEO_NETLISTEN_DIFFICULTY, RangeInt32 );
 static MenuRangeInt32_t MEO_NETLISTEN_LIVES = MAKE_MENURANGE( &MenuHostRules.lifeLimit, &MF_Bluefont, 0, 99, 0, 100, DisplayTypeInteger );
 static MenuRangeInt32_t MEO_NETLISTEN_SCORE = MAKE_MENURANGE( &MenuHostScoreLimitIndex, &MF_Bluefont,
     0, ARRAY_SIZE(MenuHostScoreLimits) - 1, 0, ARRAY_SIZE(MenuHostScoreLimits), DisplayTypeInteger, MenuHostScoreLimits );
 static MenuFont_t MF_NetListenLongLabel;
 static MenuOption_t MEO_NETLISTEN_INSTANT_HITSCAN = MAKE_MENUOPTION( &MF_Bluefont, &MEOS_OffOn, &MenuHostRules.instantHitscan );
 static MenuEntry_t ME_NETLISTEN_INSTANT_HITSCAN = MAKE_MENUENTRY( "Instant Hitscan Weapons", &MF_NetListenLongLabel,
-    &MEF_BigOptionsRt, &MEO_NETLISTEN_INSTANT_HITSCAN, Option );
-static MenuEntry_t ME_NETLISTEN_LIMIT = MAKE_MENUENTRY( "Number of Lives", &MF_NetListenLongLabel, &MEF_BigOptionsRt, &MEO_NETLISTEN_LIVES, RangeInt32 );
+    &MEF_NetListenRules, &MEO_NETLISTEN_INSTANT_HITSCAN, Option );
+static MenuRangeInt32_t MEO_NETLISTEN_SPAWN_PROTECTION = MAKE_MENURANGE( &MenuHostRules.spawnProtection, &MF_Bluefont,
+    0, rnet::rules::MaxSpawnProtection, 0, rnet::rules::MaxSpawnProtection + 1, DisplayTypeInteger );
+static MenuEntry_t ME_NETLISTEN_SPAWN_PROTECTION = MAKE_MENUENTRY( "Spawn protection", &MF_NetListenLongLabel, &MEF_NetListenRules,
+    &MEO_NETLISTEN_SPAWN_PROTECTION, RangeInt32 );
+static MenuEntry_t ME_NETLISTEN_LIMIT = MAKE_MENUENTRY( "Number of Lives", &MF_NetListenLongLabel, &MEF_NetListenRules, &MEO_NETLISTEN_LIVES, RangeInt32 );
 static MenuRangeInt32_t MEO_NETLISTEN_TIME = MAKE_MENURANGE( &MenuHostTimeLimitIndex, &MF_Bluefont,
     0, ARRAY_SIZE(MenuHostTimeLimits) - 1, 0, ARRAY_SIZE(MenuHostTimeLimits), DisplayTypeInteger, MenuHostTimeLimits );
-static MenuEntry_t ME_NETLISTEN_TIME = MAKE_MENUENTRY( "Time Limit Minutes", &MF_NetListenLongLabel, &MEF_BigOptionsRt, &MEO_NETLISTEN_TIME, RangeInt32 );
+static MenuEntry_t ME_NETLISTEN_TIME = MAKE_MENUENTRY( "Time Limit Minutes", &MF_NetListenLongLabel, &MEF_NetListenRules, &MEO_NETLISTEN_TIME, RangeInt32 );
 MAKE_MENU_TOP_ENTRYLINK( MenuHostMapLabel, MEF_BigOptionsRt, NETLISTEN_USERMAP, MENU_NETLISTENMAP );
 static MenuLink_t MEO_NETLISTEN_PASSWORD = { MENU_NETLISTENPASSWORD, MA_None, };
 static MenuEntry_t ME_NETLISTEN_PASSWORD = MAKE_MENUENTRY( "Password (optional)", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_PASSWORD, Link );
@@ -1825,6 +1831,7 @@ static MenuEntry_t *MEL_NETLISTENRULES[] = {
     &ME_NETLISTEN_ITEMS,
     &ME_NETLISTEN_INVENTORY,
     &ME_NETLISTEN_KEYS,
+    &ME_NETLISTEN_SPAWN_PROTECTION,
     &ME_NETLISTEN_INSTANT_HITSCAN,
     &ME_NETLISTEN_AUTOAIM,
     &ME_NETLISTEN_LIMIT,
@@ -1923,7 +1930,7 @@ static MenuMenu_t M_MULTIPLAYER = MAKE_MENUMENU( "Multiplayer", &MMF_Top_Joystic
 static MenuMenu_t M_NETSERVERBROWSER = MAKE_MENUMENU( "Server browser", &MMF_ServerBrowser, MEL_SERVERBROWSER );
 #endif
 static MenuMenu_t M_NETLISTEN = MAKE_MENUMENU( "Host a Game", &MMF_BigOptions, MEL_NETLISTEN );
-static MenuMenu_t M_NETLISTENRULES = MAKE_MENUMENU( "Match Rules", &MMF_BigOptions, MEL_NETLISTENRULES );
+static MenuMenu_t M_NETLISTENRULES = MAKE_MENUMENU( "Match Rules", &MMF_NetListenRules, MEL_NETLISTENRULES );
 static MenuMenu_t M_DHHUNTING = MAKE_MENUMENU( NoTitle, &MMF_Top_Episode, MEL_DHHUNTING );
 static MenuMenu_t M_DHTARGET = MAKE_MENUMENU( NoTitle, &MMF_Top_Episode, MEL_DHTARGET );
 static MenuMenu_t M_DHWEAPON = MAKE_MENUMENU( NoTitle, &MMF_Top_Skill, MEL_DHWEAPON );
