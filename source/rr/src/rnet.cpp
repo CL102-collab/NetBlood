@@ -783,11 +783,20 @@ int ENET_CALLBACK masterIntercept(ENetHost* host, void*)
     if (rconResult) return rconResult;
     return masterReporter.intercept(host, masterServerInfo);
 }
-bool bindServer(int players, uint16_t port) {
+enum class ServerBinding { Bound, HostCreationFailed, BindFailed };
+
+ServerBinding bindServer(int players, uint16_t port) {
     ENetAddress address{}; address.host = ENET_HOST_ANY; address.port = port;
     // Keep one transport slot available to explain a full gameplay roster.
-    g_netServer = enet_host_create(&address, players + 1, 3, 0, 0);
-    if (!g_netServer) return false;
+    g_netServer = enet_host_create(nullptr, players + 1, 3, 0, 0);
+    if (!g_netServer) return ServerBinding::HostCreationFailed;
+    if (enet_socket_bind(g_netServer->socket, &address) < 0) {
+        enet_host_destroy(g_netServer);
+        g_netServer = nullptr;
+        return ServerBinding::BindFailed;
+    }
+    if (enet_socket_get_address(g_netServer->socket, &g_netServer->address) < 0)
+        g_netServer->address = address;
     g_netServer->packetCopies = packetCopies;
     g_netServer->maximumPacketSize = MaxPacketBytes;
     g_netServer->maximumWaitingData = 2 * MaxPacketBytes;
@@ -798,7 +807,7 @@ bool bindServer(int players, uint16_t port) {
     running = true; local = 0;
     lastError.clear(); remote.clear();
     received = sent = 0;
-    return true;
+    return ServerBinding::Bound;
 }
 bool enterServerMap(const std::string& map) {
     if (!dedicated()) {
@@ -1035,7 +1044,7 @@ bool startListen(const std::string& map, int players, int port, const char* pass
     kclose(mapFile);
 
     int const previousCapacity = capacity;
-    if (!bindServer(players, uint16_t(port))) { error = ListenPortBindError; return false; }
+    if (bindServer(players, uint16_t(port)) != ServerBinding::Bound) { error = ListenPortBindError; return false; }
     cancelPasswordPrompt();
     setPassword(sessionPassword.c_str());
     rules::setHostSettings(settings);
@@ -1079,7 +1088,16 @@ void startup() {
     initialized = true; social::init(); rules::startup(); content::startup(); presence::startup();
     if (g_networkMode == NET_SERVER && pendingConnect.empty()) {
         if (!supportedGame()) { G_GameExit("Authoritative multiplayer requires Duke Nukem 3D or Redneck Rampage game data."); return; }
-        if (!bindServer(capacity, g_netPort)) { G_GameExit("Could not create server UDP socket"); return; }
+        auto const binding = bindServer(capacity, g_netPort);
+        if (binding != ServerBinding::Bound) {
+            std::string const message = dedicated() && binding == ServerBinding::BindFailed
+                ? "Could not bind UDP port " + std::to_string(g_netPort) +
+                    ". The selected port might be already occupied by another program."
+                : "Could not create server UDP socket";
+            if (dedicated()) LOG_F(ERROR, "%s", message.c_str());
+            G_GameExit(message.c_str());
+            return;
+        }
         rules::setInstantHitscan(instantHitscanRequested);
         setPassword(g_netPassword);
         Bmemset(g_netPassword, 0, sizeof(g_netPassword));

@@ -3775,15 +3775,16 @@ NetInitResult netInitialize(bool bConsole)
     {
         address.host = ENET_HOST_ANY;
         address.port = gNetPort;
-        // The menu needs to distinguish bind errors from ENet/socket setup failures.
-        host = enet_host_create(menuHost ? nullptr : &address, kMaxPlayers + 1, 3, 0, 0);
-        if (menuHost && host)
+        // Distinguish bind errors from ENet/socket setup failures.
+        bool const reportBindError = menuHost || gDedicated;
+        host = enet_host_create(reportBindError ? nullptr : &address, kMaxPlayers + 1, 3, 0, 0);
+        if (reportBindError && host)
         {
             if (enet_socket_bind(host->socket, &address) < 0)
             {
-                LOG_F(ERROR, "Could not bind the UDP port. The selected port might be already occupied by another program (port %d)", gNetPort);
+                LOG_F(ERROR, "Could not bind UDP port %d. The selected port might be already occupied by another program.", gNetPort);
                 netDeinitialize();
-                netResetToSinglePlayer(false);
+                netResetToSinglePlayer(!menuHost);
                 return NetInitResult::ListenBindFailed;
             }
             if (enet_socket_get_address(host->socket, &host->address) < 0)
