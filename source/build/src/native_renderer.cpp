@@ -11,6 +11,7 @@
 #endif
 #ifdef USE_WEBGL
 #include "webgl_renderer.h"
+#include "webgpu_renderer.h"
 #endif
 
 int nativeRendererMode()
@@ -22,7 +23,7 @@ int nativeRendererMode()
     if (vulkanActive()) return REND_VULKAN;
 #endif
 #ifdef USE_WEBGL
-    if (webglActive()) return REND_POLYMOST;
+    if (webgpuActive() || webglActive()) return REND_POLYMOST;
 #endif
     return REND_CLASSIC;
 }
@@ -55,6 +56,7 @@ void nativeDestroy()
     vulkanDestroy();
 #endif
 #ifdef USE_WEBGL
+    webgpuDestroy();
     webglDestroy();
 #endif
 }
@@ -76,7 +78,13 @@ bool nativeCreate(int renderer, SDL_Window *window, int width, int height, int v
                                              presentationWidth, presentationHeight);
 #endif
 #ifdef USE_WEBGL
-        case REND_POLYMOST: return webglCreate(window, renderWidth ? renderWidth : width, renderHeight ? renderHeight : height);
+        case REND_POLYMOST:
+        {
+            int const targetWidth = renderWidth ? renderWidth : width;
+            int const targetHeight = renderHeight ? renderHeight : height;
+            if (webgpuRequested()) return webgpuCreate(targetWidth, targetHeight);
+            return webglCreate(window, targetWidth, targetHeight);
+        }
 #endif
         default: SDL_SetError("The requested native renderer is unavailable in this build."); return false;
     }
@@ -94,6 +102,7 @@ bool nativeResize(int width, int height, int renderWidth, int renderHeight, int 
     if (vulkanActive()) return vulkanResize(width, height, renderWidth, renderHeight, presentationWidth, presentationHeight);
 #endif
 #ifdef USE_WEBGL
+    if (webgpuActive()) return webgpuResize(renderWidth ? renderWidth : width, renderHeight ? renderHeight : height);
     if (webglActive()) return webglResize(renderWidth ? renderWidth : width, renderHeight ? renderHeight : height);
 #endif
     return false;
@@ -118,6 +127,7 @@ bool nativePresent()
     if (vulkanActive()) return vulkanPresent();
 #endif
 #ifdef USE_WEBGL
+    if (webgpuActive()) return webgpuPresent();
     if (webglActive()) return webglPresent();
 #endif
     return false;
@@ -132,6 +142,7 @@ void nativeFinish()
     if (vulkanActive()) return vulkanFinish();
 #endif
 #ifdef USE_WEBGL
+    if (webgpuActive()) return webgpuFinish();
     if (webglActive()) return webglFinish();
 #endif
 }
@@ -145,6 +156,7 @@ void nativeFlush()
     if (vulkanActive()) return vulkanFlush();
 #endif
 #ifdef USE_WEBGL
+    if (webgpuActive()) return webgpuFlush();
     if (webglActive()) return webglFlush();
 #endif
 }
@@ -184,6 +196,7 @@ void nativeDraw(const NativeVertex *vertices, unsigned count, const NativeDrawSt
     if (vulkanActive()) return vulkanDraw(vertices, count, state);
 #endif
 #ifdef USE_WEBGL
+    if (webgpuActive()) return webgpuDraw(vertices, count, state);
     if (webglActive()) return webglDraw(vertices, count, state);
 #endif
 }
@@ -197,6 +210,7 @@ void nativeClear(uint32_t mask, const float color[4], float depth, uint32_t sten
     if (vulkanActive()) return vulkanClear(mask, color, depth, stencil, state);
 #endif
 #ifdef USE_WEBGL
+    if (webgpuActive()) return webgpuClear(mask, color, depth, stencil, state);
     if (webglActive()) return webglClear(mask, color, depth, stencil, state);
 #endif
 }
@@ -210,6 +224,7 @@ void nativeUploadTexture(uint32_t texture, int level, int width, int height, con
     if (vulkanActive()) return vulkanUploadTexture(texture, level, width, height, rgba);
 #endif
 #ifdef USE_WEBGL
+    if (webgpuActive()) return webgpuUploadTexture(texture, level, width, height, rgba);
     if (webglActive()) return webglUploadTexture(texture, level, width, height, rgba);
 #endif
 }
@@ -223,6 +238,7 @@ void nativeUploadTextureRegion(uint32_t texture, int level, int x, int y, int wi
     if (vulkanActive()) return vulkanUploadTextureRegion(texture, level, x, y, width, height, rgba);
 #endif
 #ifdef USE_WEBGL
+    if (webgpuActive()) return webgpuUploadTextureRegion(texture, level, x, y, width, height, rgba);
     if (webglActive()) return webglUploadTextureRegion(texture, level, x, y, width, height, rgba);
 #endif
 }
@@ -236,6 +252,7 @@ void nativeDeleteTexture(uint32_t texture)
     if (vulkanActive()) return vulkanDeleteTexture(texture);
 #endif
 #ifdef USE_WEBGL
+    if (webgpuActive()) return webgpuDeleteTexture(texture);
     if (webglActive()) return webglDeleteTexture(texture);
 #endif
 }
@@ -249,6 +266,7 @@ bool nativeReadPixels(int x, int y, int width, int height, uint8_t *rgba)
     if (vulkanActive()) return vulkanReadPixels(x, y, width, height, rgba);
 #endif
 #ifdef USE_WEBGL
+    if (webgpuActive()) return webgpuReadPixels(x, y, width, height, rgba);
     if (webglActive()) return webglReadPixels(x, y, width, height, rgba);
 #endif
     return false;
@@ -263,6 +281,7 @@ const char * nativeDeviceName()
     if (vulkanActive()) return vulkanDeviceName();
 #endif
 #ifdef USE_WEBGL
+    if (webgpuActive()) return "WebGPU";
     if (webglActive()) return webglDeviceName();
 #endif
     return "No native renderer";
@@ -277,6 +296,7 @@ int nativeMaxTextureSize()
     if (vulkanActive()) return vulkanMaxTextureSize();
 #endif
 #ifdef USE_WEBGL
+    if (webgpuActive()) return webgpuMaxTextureSize();
     if (webglActive()) return webglMaxTextureSize();
 #endif
     return 0;
