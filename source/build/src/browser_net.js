@@ -1,4 +1,4 @@
-// WebSocket I/O lives on the browser thread so network events can arrive while
+// Browser network I/O lives on the page thread so events can arrive while
 // the game worker is running a synchronous engine loop.
 addToLibrary({
     $NBNet__deps: ['$UTF8ToString'],
@@ -53,13 +53,69 @@ addToLibrary({
             clearTimeout(state.timer);
             if (state.failed) return;
             state.failed = true;
+            state.abort?.abort();
+            state.direct?.close();
             state.pending.length = 0;
             state.pendingBytes = 0;
             state.ws?.close();
             if (state.published) NBNet.config().onHosted?.(null);
         },
 
-        open(state, value) {
+        enqueue(state, frame) {
+            if (state.failed || !state.bound || state.incomingBytes + frame.length > NBNet.maxQueue) return;
+            state.incoming.push(frame);
+            state.incomingBytes += frame.length;
+        },
+
+        send(state, frame) {
+            if (state.direct) return state.direct.send(frame.subarray(NBNet.header));
+            if (state.ws.bufferedAmount + frame.length > NBNet.maxQueue) return false;
+            // WebSocket.send cannot use a SharedArrayBuffer view.
+            state.ws.send(frame.slice());
+            return true;
+        },
+
+        bound(state, endpoint) {
+            state.bound = endpoint;
+            clearTimeout(state.timer);
+            NBNet.publishHost(state);
+            for (const packet of state.pending) NBNet.send(state, packet);
+            state.pending.length = 0;
+            state.pendingBytes = 0;
+        },
+
+        openDirect(state, target, fallback) {
+            const config = NBNet.config();
+            if (typeof config.connectNative !== 'function') return NBNet.openSocket(state, fallback);
+            const abort = new AbortController();
+            state.abort = abort;
+            config.connectNative(target, abort.signal).then(connection => {
+                if (state.failed) {
+                    connection.close();
+                    return;
+                }
+                state.direct = connection;
+                connection.onclose = () => NBNet.close(state);
+                connection.onmessage = bytes => {
+                    if (!bytes.length || bytes.length + NBNet.header > NBNet.maxFrame) return;
+                    const frame = new Uint8Array(NBNet.header + bytes.length);
+                    frame[0] = 1;
+                    frame.set(state.peer, 1);
+                    frame.set(bytes, NBNet.header);
+                    NBNet.enqueue(state, frame);
+                };
+                // ENet uses this marker to find out when the virtual UDP socket
+                // can send packets. The actual connection uses a browser port.
+                NBNet.bound(state, state.peer);
+            }).catch(error => {
+                if (state.failed || NBNet.openSocket(state, fallback)) return;
+                console.warn('Could not connect to the native NetBlood server.', error);
+                NBNet.close(state);
+            });
+            return true;
+        },
+
+        openSocket(state, value) {
             const url = NBNet.websocketURL(value);
             if (!url) return false;
             try {
@@ -91,22 +147,15 @@ addToLibrary({
                 if (frame.length < NBNet.header || frame.length > NBNet.maxFrame) return;
                 if (frame[0] === 2 && frame.length === NBNet.header && !state.bound) {
                     if (frame[5] === 0 && frame[6] === 0) return;
-                    state.bound = frame.subarray(1);
-                    clearTimeout(state.timer);
-                    NBNet.publishHost(state);
-                    for (const packet of state.pending) state.ws.send(packet);
-                    state.pending.length = 0;
-                    state.pendingBytes = 0;
+                    NBNet.bound(state, frame.subarray(1));
                     return;
                 }
-                if (frame[0] !== 1 || frame.length === NBNet.header || !state.bound ||
-                    state.incomingBytes + frame.length > NBNet.maxQueue) return;
+                if (frame[0] !== 1 || frame.length === NBNet.header) return;
 
                 // A fixed WebSocket only represents one game peer. Its actual
                 // UDP endpoint on the server is private to the gateway.
                 if (state.peer) frame.set(state.peer, 1);
-                state.incoming.push(frame);
-                state.incomingBytes += frame.length;
+                NBNet.enqueue(state, frame);
             };
             return true;
         },
@@ -119,13 +168,13 @@ addToLibrary({
             const clean = value => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 128);
             const count = value => Number.isInteger(value) && value >= 0 && value <= 255 ? value : 0;
             for (const entry of entries.slice(0, 1024)) {
-                if (!entry || typeof entry.address !== 'string' || typeof entry.joinURL !== 'string') continue;
+                if (!entry || typeof entry.address !== 'string') continue;
                 const ip = entry.address.split('.');
                 if (ip.length !== 4 || ip.some(octet => !/^(?:0|[1-9]\d{0,2})$/.test(octet) || Number(octet) > 255))
                     continue;
                 if (!Number.isInteger(entry.port) || entry.port < 1 || entry.port > 65535) continue;
                 const endpoint = entry.address + ':' + entry.port;
-                const joinURL = NBNet.websocketURL(entry.joinURL);
+                const joinURL = entry.transport === 'direct' ? 'direct' : NBNet.websocketURL(entry.joinURL);
                 if (!joinURL || joinURL.length > 2048) continue;
                 const row = [
                     endpoint, clean(entry.name) || endpoint, clean(entry.map), clean(entry.mode),
@@ -157,12 +206,13 @@ addToLibrary({
     nb_web_udp_bind(id, port) {
         const state = NBNet.sockets.get(id);
         if (!state || state.failed || state.ws) return -1;
+        if (NBNet.config().baseURL === null) return -1;
         const url = NBNet.apiURL('/net/udp');
         url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
         url.searchParams.set('mode', 'host');
         if (port) url.searchParams.set('port', port);
         state.host = true;
-        return NBNet.open(state, url.href) ? 0 : -1;
+        return NBNet.openSocket(state, url.href) ? 0 : -1;
     },
 
     nb_web_udp_bound__deps: ['$NBNet'],
@@ -183,7 +233,7 @@ addToLibrary({
         const state = NBNet.sockets.get(id);
         if (!state || state.failed) return -1;
         let ready = state.incoming.length ? 2 : 0;
-        if (state.bound && state.ws.bufferedAmount < NBNet.maxQueue) ready |= 1;
+        if (state.bound && (state.direct || state.ws.bufferedAmount < NBNet.maxQueue)) ready |= 1;
         return conditions & ready;
     },
 
@@ -195,14 +245,20 @@ addToLibrary({
         if (!state || state.failed || length < NBNet.header || length > NBNet.maxFrame) return -1;
         const bytes = HEAPU8.subarray(address, address + length);
         const destination = NBNet.endpoint(bytes, 1);
-        if (!state.ws) {
+        if (!state.host && !state.destination) {
             const selected = NBNet.selected;
-            const url = selected && selected.endpoint === destination ? selected.url :
-                destination === '192.0.2.1:23513' ? NBNet.config().joinURL : null;
-            if (!url) return 0;
-            if (!NBNet.open(state, url)) return -1;
+            const options = selected?.endpoint === destination ? selected :
+                destination === '192.0.2.1:23513' ? NBNet.config() : null;
+            if (!options?.nativeTarget && !options?.joinURL) return 0;
             state.peer = bytes.slice(1, NBNet.header);
             state.destination = destination;
+            const opened = options.nativeTarget
+                ? NBNet.openDirect(state, options.nativeTarget, options.joinURL)
+                : NBNet.openSocket(state, options.joinURL);
+            if (!opened) {
+                NBNet.close(state);
+                return -1;
+            }
         }
         // A joined socket cannot be used to send STUN, LAN or GameSpy traffic
         // to the connected player's game port.
@@ -211,11 +267,7 @@ addToLibrary({
             if (state.pendingBytes + length > NBNet.maxQueue) return 0;
             state.pending.push(bytes.slice());
             state.pendingBytes += length;
-        } else {
-            if (state.ws.bufferedAmount + length > NBNet.maxQueue) return 0;
-            // WebSocket.send cannot use a SharedArrayBuffer view.
-            state.ws.send(bytes.slice());
-        }
+        } else if (!NBNet.send(state, bytes)) return 0;
         return length - NBNet.header;
     },
 
@@ -251,10 +303,16 @@ addToLibrary({
     nb_web_set_join_target__sig: 'iiii',
     nb_web_set_join_target__proxy: 'sync',
     nb_web_set_join_target(address, port, value) {
-        const url = NBNet.websocketURL(UTF8ToString(value));
-        if (!url) return -1;
         const ip = Array.from(HEAPU8.subarray(address, address + 4)).join('.');
-        NBNet.selected = { endpoint: ip + ':' + port, url };
+        const endpoint = ip + ':' + port;
+        const target = UTF8ToString(value);
+        if (target === 'direct') {
+            NBNet.selected = { endpoint, nativeTarget: { address: ip, port } };
+        } else {
+            const joinURL = NBNet.websocketURL(target);
+            if (!joinURL) return -1;
+            NBNet.selected = { endpoint, joinURL };
+        }
         return 0;
     },
 
@@ -266,11 +324,9 @@ addToLibrary({
         const request = { controller: new AbortController() };
         NBNet.requests.set(id, request);
         const timer = setTimeout(() => request.controller.abort(), 10000);
-        fetch(NBNet.apiURL('/net/servers'), { signal: request.controller.signal, cache: 'no-store' })
-            .then(response => {
-                if (!response.ok) throw new Error('Server browser request failed');
-                return response.json();
-            })
+        const loadDirectory = NBNet.config().loadDirectory;
+        Promise.resolve().then(() => typeof loadDirectory === 'function'
+            ? loadDirectory(request.controller.signal) : {servers: []})
             .then(result => { request.bytes = NBNet.directoryResponse(result.servers); })
             .catch(() => { request.failed = true; })
             .finally(() => clearTimeout(timer));

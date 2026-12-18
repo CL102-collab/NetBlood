@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Serve the threaded NetBlood browser build and its multiplayer bridge."""
+"""Serve the NetBlood browser launcher or multiplayer directory."""
 
 import argparse
 import base64
@@ -599,6 +599,9 @@ def default_room_address():
 
 def load_config(path, port_override):
     config = json.loads(path.read_text(encoding="utf-8-sig")) if path else {}
+    directory_only = config.get("directoryOnly", False)
+    if type(directory_only) is not bool:
+        raise ValueError("directoryOnly must be true or false")
     listen = ipv4(config.get("listenAddress", HOST))
     configured_port = udp_port(config.get("listenPort", DEFAULT_PORT))
     port = configured_port if port_override is None else udp_port(port_override)
@@ -614,7 +617,7 @@ def load_config(path, port_override):
 
     native = {}
     external = []
-    for game, entry in config.get("native", {}).items():
+    for game, entry in ({} if directory_only else config.get("native", {})).items():
         if game not in _RELAY_GAME_NAMES:
             raise ValueError(f"Unknown game {game}")
         target = endpoint(entry)
@@ -629,13 +632,22 @@ def load_config(path, port_override):
         if game not in _RELAY_GAME_NAMES:
             raise ValueError(f"Unknown game {game}")
         address, game_port = endpoint(entry)
-        external.append({
+        listing = {
             "game": game, "address": address, "port": game_port, "hosting": "native",
             "name": display_name(entry.get("name"), f"Native {_RELAY_GAME_NAMES[game]}"),
-            "joinURL": websocket_url(entry["joinURL"]), **server_status(entry),
-        })
+            **server_status(entry),
+        }
+        if "transport" in entry:
+            if entry["transport"] != "direct":
+                raise ValueError("Native server transport must be 'direct'")
+            listing["transport"] = "direct"
+        if "joinURL" in entry:
+            listing["joinURL"] = websocket_url(entry["joinURL"])
+        if "transport" not in listing and "joinURL" not in listing:
+            raise ValueError("A native server listing needs transport 'direct' or a WebSocket joinURL")
+        external.append(listing)
 
-    hosting = config.get("hosting", {})
+    hosting = False if directory_only else config.get("hosting", {})
     if hosting is not None and hosting is not False:
         bind = ipv4(hosting.get("bindAddress", "0.0.0.0"))
         advertise = hosting.get("advertiseAddress")
@@ -657,7 +669,7 @@ def load_config(path, port_override):
 
     return (listen, port), {
         "origin": origin, "allowed_origins": {http_origin(value) for value in config.get("allowedOrigins", [])},
-        "native": native, "external": external, "hosting": hosting,
+        "native": native, "external": external, "hosting": hosting, "directory_only": directory_only,
     }
 
 
@@ -674,7 +686,7 @@ def resolve_native_target(address, port):
 
 
 class GameRequestHandler(SimpleHTTPRequestHandler):
-    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, **ASSET_TYPES}
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, **ASSET_TYPES, ".json": "application/json"}
     protocol_version = "HTTP/1.1"
     serving_static_asset = False
     # After an upgrade the WebSocket reader works directly on the same socket.
@@ -691,6 +703,9 @@ class GameRequestHandler(SimpleHTTPRequestHandler):
     def send_head(self):
         if self.path.partition("?")[0] == "/net/servers":
             return self.send_directory()
+        if self.server.directory_only:
+            self.send_error(404)
+            return None
 
         try:
             target = Path(self.translate_path(self.path)).resolve()
@@ -703,7 +718,7 @@ class GameRequestHandler(SimpleHTTPRequestHandler):
         # The web files live beside the multiplayer service's configuration.
         if (target.parent not in (WEB_ROOT, WEB_ROOT / "build")
                 or target.name.startswith(".")
-                or target.suffix not in ASSET_TYPES
+                or (target.suffix not in ASSET_TYPES and target != WEB_ROOT / "server-list.json")
                 or not target.is_file()):
             self.send_error(404)
             return None
@@ -742,7 +757,7 @@ class GameRequestHandler(SimpleHTTPRequestHandler):
 
     def can_join_native(self):
         local = self.local_origin()
-        return (not self.server.public_origin and local is not None
+        return (not self.server.directory_only and not self.server.public_origin and local is not None
                 and self.headers.get("Origin", local) == local
                 and IPv4Address(self.client_address[0]).is_loopback)
 
@@ -770,7 +785,7 @@ class GameRequestHandler(SimpleHTTPRequestHandler):
         servers = self.server.multiplayer.list_servers(origin, game)
         if query.get("format") == "tsv":
             fields = ("game", "name", "address", "port", "joinURL", "hosting")
-            body = "".join("\t".join(str(entry[key]) for key in fields) + "\n" for entry in servers)
+            body = "".join("\t".join(str(entry.get(key, "")) for key in fields) + "\n" for entry in servers)
             content_type = "text/tab-separated-values"
         else:
             body = json.dumps({"servers": servers, "directNative": self.can_join_native()},
@@ -790,6 +805,9 @@ class GameRequestHandler(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path.partition("?")[0] != "/net/udp":
             super().do_GET()
+            return
+        if self.server.directory_only:
+            self.send_error(404)
             return
 
         origin = self.route_origin(require_origin=True)
@@ -847,6 +865,7 @@ class LocalGameServer(ThreadingHTTPServer):
         self.allowed_origins = config["allowed_origins"]
         self.native = config["native"]
         self.hosting = config["hosting"]
+        self.directory_only = config["directory_only"]
         self.multiplayer = Multiplayer(config)
         super().__init__(address, partial(GameRequestHandler, directory=str(WEB_ROOT)))
 
@@ -918,13 +937,6 @@ def main():
     parser.add_argument("--no-browser", action="store_true", help="serve the game without opening a browser")
     args = parser.parse_args()
 
-    build = WEB_ROOT / "build"
-    if not (WEB_ROOT / "index.html").is_file() or not any(
-        (build / f"{game}.mjs").is_file() and (build / f"{game}.wasm").is_file()
-        for game in ("nblood", "rednukem")
-    ):
-        parser.error(f"Browser build files are missing in {WEB_ROOT}. Run make PLATFORM=WEB web first.")
-
     config_path = args.config
     if config_path is None:
         default_config = WEB_ROOT / "server" / "server.json"
@@ -934,19 +946,28 @@ def main():
         address, config = load_config(config_path, args.port)
     except (OSError, AttributeError, KeyError, TypeError, ValueError) as error:
         parser.error(f"Could not load server settings: {error}")
+    build = WEB_ROOT / "build"
+    if not config["directory_only"] and (not (WEB_ROOT / "index.html").is_file() or not any(
+        (build / f"{game}.mjs").is_file() and (build / f"{game}.wasm").is_file()
+        for game in ("nblood", "rednukem")
+    )):
+        parser.error(f"Browser build files are missing in {WEB_ROOT}. Run make PLATFORM=WEB web first.")
     try:
         server = LocalGameServer(address, config)
     except OSError as error:
         parser.exit(1, f"Could not start the server on {address[0]}:{address[1]}: {error}\n")
 
     with server:
-        url = config["origin"] or f"http://{address[0]}:{address[1]}/"
-        # Bypass launcher pages cached by bundles that predate no-store.
-        url = url.rstrip("/") + "/?v=2"
-        print(f"NetBlood is ready at {url}", flush=True)
+        origin = config["origin"] or f"http://{address[0]}:{address[1]}"
+        if config["directory_only"]:
+            print(f"NetBlood directory is ready at {origin}/net/servers?game=blood", flush=True)
+        else:
+            # Bypass launcher pages cached by bundles that predate no-store.
+            url = origin + "/?v=2"
+            print(f"NetBlood is ready at {url}", flush=True)
         print("Press Ctrl+C to stop the server.", flush=True)
         try:
-            if not args.no_browser:
+            if not args.no_browser and not config["directory_only"]:
                 threading.Thread(target=launch_browser, args=(url,), daemon=True).start()
             server.serve_forever()
         except KeyboardInterrupt:

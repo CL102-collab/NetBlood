@@ -800,6 +800,10 @@ ServerBinding bindServer(int players, uint16_t port) {
     g_netServer->packetCopies = packetCopies;
     g_netServer->maximumPacketSize = MaxPacketBytes;
     g_netServer->maximumWaitingData = 2 * MaxPacketBytes;
+#ifdef USE_WEBNET
+    if (!enet_webnet_attach(g_netServer))
+        OSD_Printf("Browser networking is unavailable on UDP port %u.\n", g_netServer->address.port);
+#endif
     // Presence can wrap this callback once it attaches STUN to the same socket.
     enet_host_set_intercept(g_netServer, masterIntercept);
     capacity = players;
@@ -818,6 +822,9 @@ bool enterServerMap(const std::string& map) {
     }
     queueMap(map, true);
     if (!changeMap() || !server()) return false;
+#ifdef USE_WEBNET
+    enet_webnet_set_running(g_netServer, true);
+#endif
     std::string const masterError = masterReporter.start(g_netServer, CONFIG_MasterRegistration(), CONFIG_MasterServers());
     if (!masterError.empty())
         OSD_Printf("NET master registration disabled (%s)\n", masterError.c_str());

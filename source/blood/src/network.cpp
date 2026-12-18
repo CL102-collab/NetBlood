@@ -3856,6 +3856,10 @@ NetInitResult netInitialize(bool bConsole)
     clientConnectStarted = timerGetTicks();
     if (mode == NETWORK_SERVER)
     {
+#ifdef USE_WEBNET
+        if (!enet_webnet_attach(host))
+            LOG_F(WARNING, "Browser networking is unavailable on UDP port %u", host->address.port);
+#endif
         const auto registration = netmaster::registrationWithDefaults(gNetMasterRegistration, netmaster::Game::NBlood);
         const auto masterError = masterServer.start(host, registration, gNetMasterServers);
         if (!masterError.empty()) LOG_F(WARNING, "NET master server: %s", masterError.c_str());
@@ -4610,6 +4614,9 @@ void netOnLevelStarted()
     netEventsReset();
     if (netIsServer())
     {
+#ifdef USE_WEBNET
+        enet_webnet_set_running(host, true);
+#endif
         enforceServerProfiles();
         Bytes().swap(serverMapBytes);
         commandSequence = 0;

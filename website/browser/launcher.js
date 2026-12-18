@@ -1,5 +1,11 @@
 import {createBrowserAudio} from "./audio.js";
 import {loadGameFiles, remember, remembered} from "./game-files.js";
+import {connectNative} from "./native-transport.js";
+
+const launcherURL = new URL(import.meta.url);
+const configURL = new URL("./site-config.js", launcherURL);
+configURL.search = launcherURL.search;
+const {siteConfig} = await import(configURL.href);
 
 const byId = id => document.getElementById(id);
 const launcher = byId("launcher");
@@ -25,9 +31,34 @@ const gameModules = {
 };
 const folders = new Map();
 const defaultGamePort = 23513;
+const loopback = isLoopbackHost(location.hostname);
+const bridgeURL = configuredHTTPS(siteConfig.bridgeURL)?.origin ?? (loopback ? location.origin : null);
+const bridgeDirectoryURL = bridgeURL ? new URL("/net/servers", bridgeURL).href : null;
+const directoryURL = configuredHTTPS(siteConfig.directoryURL)?.href ?? bridgeDirectoryURL;
+const staticDirectoryURL = new URL("./server-list.json", import.meta.url).href;
+const listedEndpoints = new Map();
 let directoryRequest;
 let directNative = false;
-let hostedGame;
+let bridgeInvite = false;
+
+function isLoopbackHost(hostname) {
+  return hostname === "127.0.0.1" || hostname === "localhost";
+}
+
+function configuredHTTPS(value) {
+  if (typeof value !== "string" || !value) {
+    return null;
+  }
+  try {
+    const url = new URL(value);
+    if (url.protocol === "https:" && !url.username && !url.password && !url.hash) {
+      return url;
+    }
+  } catch {
+    // Ignore invalid deployment endpoints and use the local defaults.
+  }
+  return null;
+}
 
 function showStatus(element, message, error = false) {
   element.textContent = message;
@@ -83,34 +114,91 @@ function parseNativeAddress(input) {
 function joinEndpoint(value, selectedGame) {
   const input = value.trim();
   if (input.includes("://")) {
-    return parseJoinURL(input);
+    return {joinURL: parseJoinURL(input)};
   }
-  if (!directNative) {
-    throw new Error(directoryRequest
-      ? "Wait for the server list to load, then try the native address again."
-      : "Open the local NetBlood browser launcher to join a native address, or enter a WebSocket URL.");
-  }
-
   const target = parseNativeAddress(input);
-  const endpoint = new URL("/net/udp", location.origin);
-  endpoint.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  const localRelay = directNative ? nativeBridgeEndpoint(target, selectedGame) : undefined;
+  if (bridgeInvite) {
+    if (!localRelay) {
+      throw new Error(directoryRequest
+        ? "Wait for the local server list to load, then try this LAN invite again."
+        : "Open this LAN invite in the local NetBlood browser launcher.");
+    }
+    return {joinURL: localRelay};
+  }
+  const relayURL = listedEndpoints.get(target.address + ":" + target.port) ?? localRelay;
+  return {nativeTarget: target, joinURL: relayURL};
+}
+
+function nativeBridgeEndpoint(target, selectedGame) {
+  const endpoint = new URL("/net/udp", bridgeURL);
+  endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
   endpoint.search = new URLSearchParams({
     mode: "join", game: selectedGame, address: target.address, port: target.port,
   });
   return endpoint.href;
 }
 
-function updateJoinLabel() {
-  byId("join-label").textContent = directNative ? "Server address" : "Server WebSocket URL";
-  joinURL.placeholder = directNative ? "192.168.1.20:23513" : "wss://server.example/net/play";
-  byId("join-hint").hidden = !directNative;
-}
-
 function selectEndpoint(endpoint) {
+  bridgeInvite = false;
   joinURL.value = endpoint;
   for (const button of servers.querySelectorAll("button")) {
     button.setAttribute("aria-pressed", String(button.dataset.endpoint === endpoint));
   }
+}
+
+async function fetchDirectory(url, selectedGame, signal) {
+  const response = await fetch(url, {signal, cache: "no-store"});
+  if (!response.ok) {
+    throw new Error("Server list request failed.");
+  }
+
+  const listing = await response.json();
+  if (!Array.isArray(listing.servers)) {
+    throw new Error("Invalid server list.");
+  }
+  return {
+    servers: listing.servers.filter(server => server && (!server.game || server.game === selectedGame)),
+    directNative: listing.directNative === true,
+  };
+}
+
+async function loadDirectory(selectedGame, signal) {
+  if (directoryURL) {
+    const url = new URL(directoryURL);
+    url.searchParams.set("game", selectedGame);
+    try {
+      const listing = await fetchDirectory(url, selectedGame, signal);
+      listing.directNative &&= directoryURL === bridgeDirectoryURL;
+      return listing;
+    } catch (error) {
+      if (signal?.aborted) {
+        throw error;
+      }
+    }
+  }
+
+  const listing = await fetchDirectory(staticDirectoryURL, selectedGame, signal);
+  listing.directNative = false;
+  return listing;
+}
+
+function listedEndpoint(server) {
+  let relayURL;
+  if (typeof server.joinURL === "string" && server.joinURL) {
+    try {
+      relayURL = parseJoinURL(server.joinURL);
+    } catch {
+      // A server can advertise a usable direct address without a valid relay URL.
+    }
+  }
+
+  if ((server.transport === "direct" || (!relayURL && directNative && server.hosting === "native")) &&
+      typeof server.address === "string") {
+    const target = parseNativeAddress(server.address + (server.port ? ":" + server.port : ""));
+    return {endpoint: target.address + ":" + target.port, relayURL};
+  }
+  return relayURL ? {endpoint: relayURL} : null;
 }
 
 async function refreshServers() {
@@ -119,40 +207,28 @@ async function refreshServers() {
   directoryRequest = request;
   const selectedGame = game.value;
   servers.replaceChildren();
+  listedEndpoints.clear();
   showStatus(serverStatus, "Loading servers…");
 
   try {
-    const url = new URL("/net/servers", location.origin);
-    url.searchParams.set("game", selectedGame);
-    const response = await fetch(url, {signal: request.signal, cache: "no-store"});
-    if (!response.ok) {
-      throw new Error("Server list request failed.");
-    }
-
-    const listing = await response.json();
+    const listing = await loadDirectory(selectedGame, request.signal);
     if (request.signal.aborted) {
       return;
     }
     directNative = listing.directNative === true;
-    updateJoinLabel();
-    if (hostedGame) {
-      showInvite(hostedGame.game, hostedGame.room);
-    }
 
     for (const server of listing.servers) {
-      let endpoint;
+      let route;
       try {
-        if (typeof server.joinURL === "string" && server.joinURL) {
-          endpoint = parseJoinURL(server.joinURL);
-        } else if (directNative && server.hosting === "native" && typeof server.address === "string") {
-          const target = parseNativeAddress(server.address + (server.port ? ":" + server.port : ""));
-          endpoint = target.address + ":" + target.port;
-        } else {
-          continue;
-        }
+        route = listedEndpoint(server);
       } catch {
         continue;
       }
+      if (!route || listedEndpoints.has(route.endpoint)) {
+        continue;
+      }
+      const {endpoint, relayURL} = route;
+      listedEndpoints.set(endpoint, relayURL);
 
       const row = document.createElement("li");
       const button = document.createElement("button");
@@ -192,14 +268,18 @@ function updateMode() {
 
 function showInvite(selectedGame, room) {
   const url = new URL(location.href);
+  const relayURL = new URL(parseJoinURL(room.joinURL));
   const nativeTarget = room.address && room.port ? room.address + ":" + room.port : "";
+  const inviteThroughLocalBridge = nativeTarget && isLoopbackHost(relayURL.hostname);
   url.search = "";
   url.hash = "";
   url.searchParams.set("game", selectedGame);
-  url.searchParams.set("join", (directNative || room.directNative === true) && nativeTarget
-    ? nativeTarget : parseJoinURL(room.joinURL));
+  url.searchParams.set("join", inviteThroughLocalBridge ? nativeTarget : relayURL.href);
+  if (inviteThroughLocalBridge) {
+    url.searchParams.set("via", "udp-bridge");
+  }
   let inviteURL = url.href;
-  if (typeof room.inviteURL === "string") {
+  if (!inviteThroughLocalBridge && typeof room.inviteURL === "string") {
     try {
       const provided = new URL(room.inviteURL);
       if (["https:", "http:"].includes(provided.protocol) && !provided.username && !provided.password) {
@@ -249,7 +329,7 @@ async function launch(event) {
   const settings = {game: selectedGame, renderer: renderer.value, width, height};
   const bpp = settings.renderer === "webgl" ? 32 : 8;
   const args = ["-usecwd", "-web-video", [settings.width, settings.height, bpp].join("x")];
-  let endpoint;
+  let connection;
   let browserAudio;
   let saves;
   let saveTimer;
@@ -283,7 +363,6 @@ async function launch(event) {
     clearInterval(saveTimer);
     document.removeEventListener("visibilitychange", saveWhilePlaying);
     browserAudio?.close();
-    hostedGame = undefined;
     byId("invite").hidden = true;
     showStatus(gameStatus, message, failed);
     try {
@@ -296,7 +375,7 @@ async function launch(event) {
 
   try {
     if (selectedMode === "join") {
-      endpoint = joinEndpoint(joinURL.value, selectedGame);
+      connection = joinEndpoint(joinURL.value, selectedGame);
       if (selectedGame === "blood") {
         args.push("-client", "192.0.2.1", "-port", "23513");
       } else {
@@ -315,7 +394,7 @@ async function launch(event) {
     showStatus(startStatus, "Reading game data…");
     const moduleURL = new URL(gameModules[selectedGame], import.meta.url);
     // Bypass engine files cached by bundles that predate no-store.
-    moduleURL.searchParams.set("v", "3");
+    moduleURL.searchParams.set("v", siteConfig.buildRevision || "4");
     const [files, module] = await Promise.all([loadGameFiles(selectedGame, handle), import(moduleURL.href)]);
 
     showStatus(startStatus, "Starting the game…");
@@ -331,14 +410,16 @@ async function launch(event) {
       browserAudio,
       netbloodNetwork: {
         game: selectedGame,
-        baseURL: location.origin,
-        joinURL: endpoint,
+        baseURL: bridgeURL,
+        directoryURL,
+        staticDirectoryURL,
+        loadDirectory: signal => loadDirectory(selectedGame, signal),
+        connectNative,
+        ...connection,
         onHosted: room => {
           if (ended || !room) {
-            hostedGame = undefined;
             byId("invite").hidden = true;
           } else {
-            hostedGame = {game: selectedGame, room};
             showInvite(selectedGame, room);
           }
         },
@@ -368,14 +449,74 @@ async function launch(event) {
   }
 }
 
+async function ensureIsolation() {
+  const workerURL = new URL("./isolation-worker.js", import.meta.url);
+  const reloadKey = "netblood-isolation-reload:" + workerURL.pathname;
+  if (crossOriginIsolated) {
+    try {
+      sessionStorage.removeItem(reloadKey);
+    } catch {
+      // The server already provided isolation, so no reload is needed.
+    }
+    return true;
+  }
+  if (!isSecureContext || !("serviceWorker" in navigator)) {
+    showStatus(startStatus, "Open the game over HTTPS or use the local launcher.", true);
+    return false;
+  }
+
+  const workers = navigator.serviceWorker;
+  let timeout;
+  function stopWaiting() {
+    clearTimeout(timeout);
+    workers.removeEventListener("controllerchange", reloadWhenControlled);
+  }
+  function failed() {
+    stopWaiting();
+    showStatus(startStatus, "The browser worker could not enable isolation. Reload this page or use the local launcher.", true);
+  }
+  function reloadWhenControlled() {
+    if (workers.controller?.scriptURL !== workerURL.href) {
+      return;
+    }
+    try {
+      if (sessionStorage.getItem(reloadKey)) {
+        failed();
+        return;
+      }
+      sessionStorage.setItem(reloadKey, "1");
+    } catch {
+      failed();
+      return;
+    }
+    stopWaiting();
+    location.reload();
+  }
+
+  showStatus(startStatus, "Starting the browser worker…");
+  workers.addEventListener("controllerchange", reloadWhenControlled);
+  timeout = setTimeout(failed, 10000);
+  try {
+    await workers.register(workerURL);
+    reloadWhenControlled();
+  } catch {
+    failed();
+  }
+  return false;
+}
+
 async function initialize() {
   if (!window.showDirectoryPicker) {
     showStatus(startStatus, "Open in desktop Chrome or Edge to select a writable game folder.", true);
     return;
   }
-  if (!crossOriginIsolated) {
-    showStatus(startStatus, "The threaded build requires HTTPS or localhost with cross-origin isolation enabled.", true);
+  if (!await ensureIsolation()) {
     return;
+  }
+  if (!bridgeURL) {
+    const hostMode = byId("host-mode");
+    hostMode.disabled = true;
+    hostMode.textContent = "Host a multiplayer match (requires a bridge)";
   }
 
   const invite = new URLSearchParams(location.search);
@@ -415,6 +556,7 @@ async function initialize() {
       } else {
         const target = parseNativeAddress(address);
         joinURL.value = target.address + ":" + target.port;
+        bridgeInvite = invite.get("via") === "udp-bridge";
       }
       mode.value = "join";
     } catch (error) {
@@ -442,6 +584,7 @@ mode.addEventListener("change", () => {
   }
 });
 joinURL.addEventListener("input", () => {
+  bridgeInvite = false;
   for (const button of servers.querySelectorAll("button")) {
     button.setAttribute("aria-pressed", String(button.dataset.endpoint === joinURL.value));
   }

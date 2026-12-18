@@ -15,6 +15,29 @@ Install and activate [Emscripten SDK](https://emscripten.org/docs/getting_starte
 make -j3 PLATFORM=WEB web
 ```
 
+Native and browser builds can play together when their game network protocol
+versions match. If the launcher or game reports a protocol mismatch, update
+the client or server to a build with the same protocol version.
+
+## GitHub Pages
+
+Set the repository's Pages source to **GitHub Actions** and run the manual
+**Publish website** workflow from the branch you want to publish. It builds
+both games and publishes the launcher at `browser/` under the site's Pages URL.
+The launcher uses a scoped service worker to enable cross-origin isolation for
+WebAssembly threads. Players choose their own writable game-data folder.
+
+Pages clients read compatible native server addresses from
+[`server-list.json`](server-list.json). To maintain the list independently of
+Pages deployments, set `directoryURL` in [`site-config.js`](site-config.js) to
+an HTTPS directory endpoint. The launcher and in-game browser both use the
+configured directory and fall back to the static file if it is unavailable.
+The Python service can run as a directory alone. See the [directory setup](server/README.md#publish-a-browser-server-directory).
+
+Pages clients can also join by entering a server address and port directly.
+The server list and invitation links provide discovery. Gameplay goes directly
+to the native host's UDP game port.
+
 ## Play locally
 
 Use desktop Chrome or Edge. The downloadable ZIP includes the official x64
@@ -51,24 +74,20 @@ before closing the tab.
 
 ## Multiplayer
 
-The same launcher handles multiplayer without a configuration file. Each
-browser player can run it on their own computer.
-
-- **Join a server** from the list or enter a native host's hostname or IPv4
-  address. Add `:port` if it uses a UDP port other than `23513`. The local
-  launcher connects to any native game reachable from your computer. You can
-  also enter a server's WebSocket URL.
-- **Host a multiplayer match** in the launcher or choose **Host a Game** in
-  the game. Keep the game tab and launcher running. The launcher shows the
-  host's LAN IPv4 address and UDP port. On the same network, guests can enter
-  that address and port in their own browser launcher or join from a native
-  copy of the game. The invitation link opens the guest's local launcher and
-  fills in the game and server address.
-
-The launcher and in-game server browsers list rooms on the service they use
-and any native servers the operator has configured there. To reach a listen
-host over the internet, guests need a reachable host IPv4 address and UDP port.
-Forward that port on your router if the host is behind NAT.
+- **Join a native host** from the list or enter its hostname or IPv4 address.
+  Add `:port` if it uses a port other than `23513`. A native listen or dedicated
+  server with browser transports enabled serves both native and browser clients
+  on its game UDP port. The browser tries WebTransport over QUIC first and
+  falls back to WebRTC for a numeric address. Open or forward the game UDP port
+  so it is reachable by browser guests. The [native transport notes](../../source/build/doc/webnet-transport.md)
+  describe the built-in certificates.
+- **Join through a bridge** by entering a server's WebSocket URL. HTTPS pages
+  use `wss://` endpoints. The local launcher can also bridge UDP servers.
+- **Host a multiplayer match from the browser** through the Python service.
+  Keep the game tab and service running. Use the launcher’s invitation link
+  for browser guests and the advertised IPv4 address and UDP port for native
+  guests. For hosting from a Pages client, configure an HTTPS `bridgeURL` in
+  [`site-config.js`](site-config.js).
 
 See the [service setup](server/README.md) for configuring a server directory,
 choosing a range of host UDP ports, and serving the game over HTTPS.

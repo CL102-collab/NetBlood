@@ -1,0 +1,8 @@
+{
+  "directoryOnly": true,
+  "listenAddress": "127.0.0.1",
+  "listenPort": 8765,
+  "publicUrl": "https://directory.example",
+  "allowedOrigins": ["https://pages.example"],
+  "servers": []
+}

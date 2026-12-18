@@ -955,6 +955,9 @@ extern "C" {
 
     ENET_API ENetHost * enet_host_create(ENetAddress *, size_t, size_t, enet_uint32, enet_uint32);
     ENET_API void       enet_host_destroy(ENetHost *);
+    /** Enables direct browser transports on a bound native game host. */
+    ENET_API bool       enet_webnet_attach(ENetHost *);
+    ENET_API void       enet_webnet_set_running(ENetHost *, bool);
     ENET_API ENetPeer * enet_host_connect(ENetHost *, ENetAddress *, size_t, enet_uint32);
     ENET_API int        enet_host_check_events(ENetHost *, ENetEvent *);
     ENET_API int        enet_host_service(ENetHost *, ENetEvent *, enet_uint32);
@@ -1460,10 +1463,28 @@ extern "C" {
         return enet_delayed_queue_wait(&host->delayedOutgoing, host->serviceTime, wait);
     }
 
+#ifdef ENET_NATIVE_WEBNET
+    // The native WebTransport and WebRTC implementation lives in enet.cpp.
+    static int enet_host_send_datagram(ENetHost *, ENetAddress *, ENetBuffer *, size_t);
+    static int enet_host_receive_datagram(ENetHost *, ENetAddress *, ENetBuffer *);
+    static void enet_webnet_pump(ENetHost *);
+    static enet_uint32 enet_webnet_wait(ENetHost *, enet_uint32);
+    static void enet_webnet_reset_peer(ENetPeer *);
+    static void enet_webnet_detach(ENetHost *);
+#else
+    static int enet_host_send_datagram(ENetHost *host, ENetAddress *address, ENetBuffer *buffers, size_t bufferCount) {
+        return enet_socket_send(host->socket, address, buffers, bufferCount);
+    }
+
+    static int enet_host_receive_datagram(ENetHost *host, ENetAddress *address, ENetBuffer *buffer) {
+        return enet_socket_receive(host->socket, address, buffer, 1);
+    }
+#endif
+
     static int enet_emulation_send(ENetHost *host, ENetAddress *address, ENetBuffer *buffers, size_t bufferCount) {
         int delay = enet_emulation_delay(host);
         if (delay == 0) {
-            return enet_socket_send(host->socket, address, buffers, bufferCount);
+            return enet_host_send_datagram(host, address, buffers, bufferCount);
         }
 
         size_t dataLength = 0;
@@ -1489,7 +1510,7 @@ extern "C" {
             ENetBuffer buffer;
             buffer.data = datagram + 1;
             buffer.dataLength = datagram->dataLength;
-            int sent = enet_socket_send(host->socket, datagram->hasAddress ? &datagram->address : NULL, &buffer, 1);
+            int sent = enet_host_send_datagram(host, datagram->hasAddress ? &datagram->address : NULL, &buffer, 1);
             enet_free(datagram);
             if (sent < 0) {
                 return -1;
@@ -2848,7 +2869,7 @@ extern "C" {
                 ENetBuffer buffer;
                 buffer.data = host->packetData[0];
                 buffer.dataLength = host->mtu;
-                receivedLength = enet_socket_receive(host->socket, &address, &buffer, 1);
+                receivedLength = enet_host_receive_datagram(host, &address, &buffer);
 
                 if (receivedLength > 0) {
                     int delay = enet_emulation_delay(host);
@@ -3462,6 +3483,9 @@ extern "C" {
         timeout += host->serviceTime;
 
         do {
+#ifdef ENET_NATIVE_WEBNET
+            enet_webnet_pump(host);
+#endif
             if (ENET_TIME_DIFFERENCE(host->serviceTime, host->bandwidthThrottleEpoch) >= ENET_HOST_BANDWIDTH_THROTTLE_INTERVAL) {
                 enet_host_bandwidth_throttle(host);
             }
@@ -3543,6 +3567,9 @@ extern "C" {
 
                 remaining = ENET_TIME_DIFFERENCE(timeout, host->serviceTime);
                 waitTime = enet_emulation_wait(host, remaining);
+#ifdef ENET_NATIVE_WEBNET
+                waitTime = enet_webnet_wait(host, waitTime);
+#endif
                 waitingForDatagram = waitTime < remaining;
                 waitCondition = ENET_SOCKET_WAIT_NONE;
                 if (waitTime == 0) {
@@ -3985,6 +4012,9 @@ extern "C" {
      *  on its connection to the local host.
      */
     void enet_peer_reset(ENetPeer *peer) {
+#ifdef ENET_NATIVE_WEBNET
+        enet_webnet_reset_peer(peer);
+#endif
         enet_peer_on_disconnect(peer);
 
         // We don't want to reset connectID here, otherwise, we can't get it in the Disconnect event
@@ -4727,6 +4757,9 @@ extern "C" {
             return;
         }
 
+#ifdef ENET_NATIVE_WEBNET
+        enet_webnet_detach(host);
+#endif
         enet_socket_destroy(host->socket);
         enet_delayed_queue_clear(&host->delayedIncoming);
         enet_delayed_queue_clear(&host->delayedOutgoing);
