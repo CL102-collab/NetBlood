@@ -93,7 +93,10 @@ def stage(destination, game="netblood"):
                                "source/mimalloc/LICENSE", "source/voidwrap/license.txt",
                                "source/libxmp-lite/README", "source/blood/data/netcountry/IPVERSE-CC0.txt",
                                "source/blood/data/netcountry/FLAG-ICONS-MIT.txt",
-                               "source/blood/data/netcountry/README.md")]
+                               "source/blood/data/netcountry/README.md",
+                               "source/mbedtls/LICENSE", "source/picotls/LICENSE",
+                               "source/picotls/deps/cifra/COPYING", "source/picotls/deps/micro-ecc/LICENSE.txt",
+                               "source/quicly/LICENSE", "source/quicly/deps/klib/LICENSE")]
     for source, name in resources:
         target = destination / name
         target.parent.mkdir(parents=True, exist_ok=True)

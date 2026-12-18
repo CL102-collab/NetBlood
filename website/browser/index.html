@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Play NetBlood in your browser</title>
   <link rel="stylesheet" href="./launcher.css?v=2">
-  <script type="module" src="./launcher.js?v=2"></script>
+  <script type="module" src="./launcher.js?v=3"></script>
 </head>
 <body>
   <main>
@@ -75,7 +75,7 @@
           <select id="mode">
             <option value="solo">Single player</option>
             <option value="join">Join a server</option>
-            <option value="host">Host a multiplayer match</option>
+            <option id="host-mode" value="host">Host a multiplayer match</option>
           </select>
 
           <section id="join-controls" class="join-controls" aria-labelledby="servers-title" hidden>
@@ -86,10 +86,10 @@
             <p id="server-status" class="hint" role="status"></p>
             <ul id="servers" class="servers"></ul>
             <div class="field">
-              <label id="join-label" for="join-url">Server WebSocket URL</label>
+              <label for="join-url">Server address</label>
               <input id="join-url" name="join-url" type="text" inputmode="url" autocomplete="off" spellcheck="false"
-                     placeholder="wss://server.example/net/play" aria-describedby="join-hint">
-              <p id="join-hint" class="hint" hidden>Use a WebSocket URL, hostname, or IPv4 address. A native address uses UDP port 23513 unless you specify a port.</p>
+                     placeholder="server.example:23513" aria-describedby="join-hint">
+              <p id="join-hint" class="hint">Enter a hostname, IPv4 address, or WebSocket URL. The default game port is 23513.</p>
             </div>
           </section>
 

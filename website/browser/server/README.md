@@ -19,9 +19,10 @@ Linux or macOS run:
 | Setting | Purpose |
 | --- | --- |
 | `listenAddress`, `listenPort` | Address and TCP port for the website, directory, and WebSocket bridge. Defaults to `127.0.0.1:8765`. |
-| `publicUrl` | Origin for generated WebSocket and invitation URLs when serving behind an HTTPS reverse proxy. |
+| `publicUrl` | Public origin when serving behind an HTTPS reverse proxy. |
 | `allowedOrigins` | Additional page origins permitted to open a WebSocket or fetch the directory. |
-| `native`, `servers` | Native game listings. `native` defines UDP endpoints bridged by this service and `servers` defines listings with their own WebSocket endpoint. |
+| `native`, `servers` | Native game listings. `native` defines UDP endpoints bridged by this service. `servers` advertises browser-direct native hosts or hosts with an existing WebSocket endpoint. |
+| `directoryOnly` | Run just the server directory. It can run without the WebAssembly build. |
 | `hosting.bindAddress` | Local IPv4 address where the service binds UDP sockets for browser hosts. |
 | `hosting.advertiseAddress` | IPv4 address that guests use to reach the UDP socket. Set it explicitly for public hosting or to select a specific LAN interface. |
 | `hosting.portRange` | Inclusive UDP port range to use for browser-hosted games. The operating system chooses a port when the range is omitted. |
@@ -55,10 +56,50 @@ same address. The bridge connects to `address` and `port`. Set
 `advertiseAddress` to the reachable IPv4 address shown to players. Start the
 native game separately with its usual listen or dedicated server options.
 
-The `servers` array adds native listings that have their own WebSocket bridge.
-Each entry supplies `game`, `name`, `address`, `port`, and `joinURL`. Use a
-publicly reachable `wss://` join URL for a public website. Optional fields
-include `map`, `mode`, `players`, `maxPlayers`, and `passworded`.
+The `servers` array advertises native hosts. Each entry supplies `game`
+(`blood` or `duke`), `name`, IPv4 `address` and UDP `port`. Set `transport` to
+`direct` for a native host with
+browser-direct transport enabled. Set `joinURL` to advertise a WebSocket
+endpoint as a fallback or for a WebSocket-only listing. Use `wss://` for a
+public website. Optional display fields include `map`, `mode`, `players`,
+`maxPlayers`, and `passworded`.
+
+## Publish a browser server directory
+
+Copy [directory.example.json](directory.example.json) to your directory
+configuration. Set `publicUrl` to the directory's HTTPS origin and
+`allowedOrigins` to the origins that serve the launcher. Add compatible
+native hosts to `servers`. For example:
+
+```json
+{
+  "servers": [
+    {
+      "game": "blood",
+      "name": "Blood co-op",
+      "address": "192.0.2.10",
+      "port": 23513,
+      "transport": "direct"
+    }
+  ]
+}
+```
+
+Run the launcher with `--config /path/to/directory.json` and forward HTTPS
+requests to `/net/servers` through your reverse proxy. Set `directoryURL` in
+[`site-config.js`](../site-config.js) to the full HTTPS endpoint, such as
+`https://directory.example/net/servers`. The browser adds `game=blood` or
+`game=duke` to fetch the matching entries. Gameplay connects to the advertised
+host when a direct entry is selected. The directory can run on a separate
+machine.
+
+For a static deployment, populate [`server-list.json`](../server-list.json)
+with the same `servers` array. The launcher can use this file when the HTTPS
+directory is unavailable. The default file has no preconfigured hosts. GameSpy
+listings are independent and use the native master registration. This browser
+directory lists configured entries, since the current GameSpy announcements
+do not include browser-direct support. Restart the directory after editing its
+configuration.
 
 ## HTTPS and internet hosting
 

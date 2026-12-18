@@ -54,6 +54,77 @@ endef
 
 ##### External Library Definitions
 
+#### Browser multiplayer transport dependencies
+
+USE_WEBNET ?= 1
+ifneq (,$(filter-out WINDOWS DARWIN LINUX BSD,$(PLATFORM)))
+    override USE_WEBNET := 0
+endif
+ifeq (0,$(NETCODE))
+    override USE_WEBNET := 0
+endif
+
+ifneq (0,$(USE_WEBNET))
+    mbedtls_root := $(source)/mbedtls
+    mbedtls_src := $(mbedtls_root)/library
+    mbedtls_inc := $(mbedtls_root)/include
+    mbedtls_obj := $(obj)/mbedtls
+    mbedtls_objs := $(call getfiltered,mbedtls,*.c)
+    mbedtls_force_c := 1
+    mbedtls_cflags := -w -I$(mbedtls_inc)
+
+    picotls_src := $(source)/picotls
+    picotls_inc := $(picotls_src)/include
+    picotls_obj := $(obj)/picotls
+    picotls_objs := \
+        lib/picotls.c \
+        lib/hpke.c \
+        lib/cifra.c \
+        lib/uecc.c \
+        lib/cifra/aes128.c \
+        lib/cifra/aes256.c \
+        lib/cifra/chacha20.c \
+        lib/cifra/x25519.c \
+        deps/micro-ecc/uECC.c \
+        deps/cifra/src/aes.c \
+        deps/cifra/src/blockwise.c \
+        deps/cifra/src/chacha20.c \
+        deps/cifra/src/chash.c \
+        deps/cifra/src/curve25519.c \
+        deps/cifra/src/gcm.c \
+        deps/cifra/src/gf128.c \
+        deps/cifra/src/hmac.c \
+        deps/cifra/src/modes.c \
+        deps/cifra/src/poly1305.c \
+        deps/cifra/src/sha256.c \
+        deps/cifra/src/sha512.c
+    picotls_force_c := 1
+    picotls_cflags := -w -DPTLS_HAVE_LOG=0 -I$(picotls_inc) \
+        -I$(picotls_src)/deps/cifra/src -I$(picotls_src)/deps/cifra/src/ext -I$(picotls_src)/deps/micro-ecc
+    ifneq (,$(filter-out arm64%,$(filter arm%,$(IMPLICIT_ARCH))))
+        picotls_cflags += -DuECC_PLATFORM=0
+    endif
+
+    quicly_root := $(source)/quicly
+    quicly_src := $(quicly_root)/lib
+    quicly_inc := $(quicly_root)/include
+    quicly_obj := $(obj)/quicly
+    quicly_objs := $(call getfiltered,quicly,*.c)
+    quicly_force_c := 1
+    # quicly relies on assertions to catch invalid internal state.
+    quicly_cflags := -w -UNDEBUG -DPTLS_HAVE_LOG=0 \
+        -I$(quicly_inc) -I$(quicly_root)/deps/klib -I$(picotls_inc)
+
+    ifeq ($(PLATFORM),WINDOWS)
+        webnet_compat_inc := -I$(quicly_root)/win32-compat
+        picotls_cflags := $(webnet_compat_inc) $(picotls_cflags) -include $(quicly_root)/win32-compat/posix_memalign.h
+        quicly_cflags := $(webnet_compat_inc) $(quicly_cflags)
+        LIBS += -ladvapi32
+    endif
+
+    COMPILERFLAGS += -DUSE_WEBNET
+endif
+
 #### libxmp-lite
 
 libxmplite := libxmp-lite
@@ -324,6 +395,14 @@ engine_excl := \
     startgtk.editor.cpp \
     startwin.editor.cpp \
     $(engine_editor_objs) \
+
+ifeq (0,$(USE_WEBNET))
+    engine_excl += $(notdir $(wildcard $(engine_src)/webnet*.cpp))
+else
+    engine_deps += mbedtls picotls quicly
+    webnet_objects := $(patsubst $(engine_src)/%.cpp,$(engine_obj)/%.$o,$(wildcard $(engine_src)/webnet*.cpp))
+    $(webnet_objects): private CUSTOMOPT += -DPTLS_HAVE_LOG=0 $(webnet_compat_inc) -I$(mbedtls_inc) -I$(quicly_inc) -I$(picotls_inc)
+endif
 
 ifeq (0,$(USE_VULKAN))
     engine_excl += vulkan_renderer.cpp
@@ -1370,6 +1449,10 @@ libraries := \
     netmaster \
     n64 \
 
+ifneq (0,$(USE_WEBNET))
+    libraries += mbedtls picotls quicly
+endif
+
 ifneq (0,$(USE_MIMALLOC))
     libraries += mimalloc
 endif
@@ -1574,6 +1657,10 @@ $$($1_obj)/%_banner.c: $$($1_rsrc)/%.bmp | $$($1_obj)
 endef
 
 $(foreach i,$(components),$(eval $(call OBJECTRULES,$i)))
+
+ifneq (0,$(USE_WEBNET))
+    include $(wildcard $(addprefix $(picotls_obj)/,$(picotls_objs:.c=.d)))
+endif
 
 
 ### Other special cases

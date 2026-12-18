@@ -17,6 +17,8 @@ int main(int argc, char** argv)
     bool const legacyValidation = mode == "legacy-validation";
     bool const legacyAuth = mode == "legacy-auth";
     bool const retryMalformed = mode == "retry-after-malformed";
+    bool const olderProtocol = mode == "older-version";
+    bool const newerProtocol = mode == "newer-version";
     uint32_t const protocolVersion = legacyValidation ? 2 : rnet::Protocol;
     ENetHost* host = enet_host_create(nullptr, 1, 3, 0, 0);
     if (!host) return 2;
@@ -50,7 +52,8 @@ int main(int argc, char** argv)
                 enet_packet_destroy(event.packet);
                 break;
             }
-            uint32_t const version = mode == "version" ? protocolVersion - 1 : protocolVersion;
+            uint32_t const version = olderProtocol ? protocolVersion - 1
+                : newerProtocol ? protocolVersion + 1 : protocolVersion;
             bool const plaintext = mode == "plaintext" || mode == "missing-password";
             netwire::Writer reply;
             reply.u32(magic); reply.u32(version); reply.u32(map); reply.u32(tick);
@@ -88,7 +91,8 @@ int main(int argc, char** argv)
     enet_peer_disconnect_now(peer, 0);
     enet_host_destroy(host);
     enet_deinitialize();
-    std::string const expected = mode == "malformed" || retryMalformed ? "Invalid authentication" : mode == "version" ? "protocol mismatch"
+    std::string const expected = mode == "malformed" || retryMalformed ? "Invalid authentication"
+        : olderProtocol || newerProtocol ? "protocol mismatch"
         : mode == "missing-password" || mode == "plaintext" ? "password proof is required"
         : legacyValidation || legacyAuth ? "Update Rednukem" : "Incorrect server password";
     if (unexpectedHandshake || rejection.find(expected) == std::string::npos

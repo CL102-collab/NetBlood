@@ -1,7 +1,230 @@
 #include "compat.h" // for UNREFERENCED_PARAMETER
 
+#if defined(USE_WEBNET) && !defined(__EMSCRIPTEN__)
+#define ENET_NATIVE_WEBNET
+#endif
+
 #define ENET_IMPLEMENTATION
 #include "enet.h"
+
+#ifdef ENET_NATIVE_WEBNET
+#include "log.h"
+#include "webnet.h"
+
+#include <chrono>
+
+namespace
+{
+// The transport owns one game socket, and all its callbacks run on the
+// thread servicing that host. Standalone ENet sockets still use plain UDP.
+ENetHost *browserHost;
+
+uint64_t webnetNow()
+{
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+sockaddr_in6 webnetAddress(const ENetAddress& address)
+{
+    sockaddr_in6 endpoint = {};
+    endpoint.sin6_family = AF_INET6;
+    endpoint.sin6_addr = address.host;
+    endpoint.sin6_port = ENET_HOST_TO_NET_16(address.port);
+    endpoint.sin6_scope_id = address.sin6_scope_id;
+    return endpoint;
+}
+
+ENetAddress gameAddress(const sockaddr_in6& endpoint)
+{
+    ENetAddress address = {};
+    address.host = endpoint.sin6_addr;
+    address.port = ENET_NET_TO_HOST_16(endpoint.sin6_port);
+    address.sin6_scope_id = endpoint.sin6_scope_id;
+    return address;
+}
+
+ENetPeer *peerAt(ENetHost *host, const ENetAddress& address)
+{
+    for (size_t i = 0; i < host->peerCount; ++i)
+    {
+        ENetPeer &peer = host->peers[i];
+        if (peer.state != ENET_PEER_STATE_DISCONNECTED && peer.address.port == address.port &&
+            memcmp(&peer.address.host, &address.host, sizeof(address.host)) == 0)
+            return &peer;
+    }
+    return nullptr;
+}
+
+void webnetSendUDP(const sockaddr_in6 *to, const void *data, size_t size)
+{
+    ENetAddress address = gameAddress(*to);
+    ENetBuffer buffer;
+    buffer.data = const_cast<void *>(data);
+    buffer.dataLength = size;
+    enet_socket_send(browserHost->socket, &address, &buffer, 1);
+}
+
+void webnetLog(int level, const char *text)
+{
+    if (level == WEBNET_LOG_ERROR)
+        LOG_F(ERROR, "%s", text);
+    else if (level == WEBNET_LOG_WARNING)
+        LOG_F(WARNING, "%s", text);
+    else
+        LOG_F(INFO, "%s", text);
+}
+
+void dispatchBrowserCloses(ENetHost *host)
+{
+    sockaddr_in6 endpoint;
+    while (webnet_next_closed(&endpoint))
+    {
+        ENetPeer *const peer = peerAt(host, gameAddress(endpoint));
+        if (!peer || peer->state == ENET_PEER_STATE_ZOMBIE)
+            continue;
+        if (peer->state <= ENET_PEER_STATE_CONNECTION_SUCCEEDED)
+        {
+            // The game has not received a connect event for this slot yet.
+            enet_peer_reset(peer);
+            continue;
+        }
+        peer->eventData = 0;
+        enet_protocol_dispatch_state(host, peer, ENET_PEER_STATE_ZOMBIE);
+    }
+}
+
+int receiveBrowserDatagram(ENetAddress *address, ENetBuffer *buffer)
+{
+    sockaddr_in6 from;
+    while (int const length = webnet_receive(&from, buffer->data, buffer->dataLength))
+    {
+        if (webnet_is_peer(&from))
+        {
+            *address = gameAddress(from);
+            return length;
+        }
+    }
+    return 0;
+}
+}
+
+bool enet_webnet_attach(ENetHost *host)
+{
+    if (!host || (browserHost && browserHost != host))
+        return false;
+    if (browserHost == host)
+        return true;
+
+    ENetAddress bound;
+    if (enet_socket_get_address(host->socket, &bound) < 0 || !bound.port)
+        return false;
+
+    browserHost = host;
+    webnet_init(webnetSendUDP, webnetLog);
+    webnet_set_running(false);
+    return true;
+}
+
+void enet_webnet_set_running(ENetHost *host, bool running)
+{
+    if (host && host == browserHost)
+        webnet_set_running(running);
+}
+
+static void enet_webnet_detach(ENetHost *host)
+{
+    if (host == browserHost)
+    {
+        webnet_shutdown();
+        browserHost = nullptr;
+    }
+}
+
+static void enet_webnet_reset_peer(ENetPeer *peer)
+{
+    if (peer->host == browserHost && peer->state != ENET_PEER_STATE_DISCONNECTED)
+    {
+        sockaddr_in6 const address = webnetAddress(peer->address);
+        webnet_drop(&address);
+    }
+}
+
+static void enet_webnet_pump(ENetHost *host)
+{
+    if (host == browserHost)
+    {
+        webnet_tick(webnetNow());
+        dispatchBrowserCloses(host);
+    }
+}
+
+static enet_uint32 enet_webnet_wait(ENetHost *host, enet_uint32 wait)
+{
+    constexpr enet_uint32 browserTickInterval = 10;
+    return host == browserHost && wait > browserTickInterval ? browserTickInterval : wait;
+}
+
+static int enet_host_send_datagram(ENetHost *host, ENetAddress *address, ENetBuffer *buffers, size_t count)
+{
+    if (host != browserHost || !address)
+        return enet_socket_send(host->socket, address, buffers, count);
+
+    sockaddr_in6 const to = webnetAddress(*address);
+    if (!webnet_is_peer(&to))
+        return enet_socket_send(host->socket, address, buffers, count);
+
+    uint8_t datagram[ENET_PROTOCOL_MAXIMUM_MTU];
+    size_t size = 0;
+    for (size_t i = 0; i < count; ++i)
+    {
+        if (buffers[i].dataLength > sizeof(datagram) - size)
+            return -1;
+        if (buffers[i].dataLength)
+            memcpy(datagram + size, buffers[i].data, buffers[i].dataLength);
+        size += buffers[i].dataLength;
+    }
+    if (size)
+        webnet_send(&to, datagram, size, webnetNow());
+    return (int) size;
+}
+
+static int enet_host_receive_datagram(ENetHost *host, ENetAddress *address, ENetBuffer *buffer)
+{
+    if (host != browserHost)
+        return enet_socket_receive(host->socket, address, buffer, 1);
+
+    // ENet provides its full-sized packet buffer here, with a logical limit
+    // of host->mtu. Browser handshake packets can exceed that logical limit.
+    ENetBuffer wire = *buffer;
+    wire.dataLength = sizeof(host->packetData[0]);
+    uint64_t const now = webnetNow();
+    for (int attempt = 0; attempt < 8; ++attempt)
+    {
+        int const gameLength = receiveBrowserDatagram(address, buffer);
+        if (gameLength)
+            return gameLength;
+
+        int const wireLength = enet_socket_receive(host->socket, address, &wire, 1);
+        if (wireLength <= 0)
+            return wireLength;
+
+        sockaddr_in6 const from = webnetAddress(*address);
+        // A connected native peer's payload always follows the native path.
+        if ((webnet_is_peer(&from) || !peerAt(host, *address)) &&
+            webnet_input(&from, wire.data, wireLength, now))
+        {
+            dispatchBrowserCloses(host);
+            continue;
+        }
+        return size_t(wireLength) <= buffer->dataLength ? wireLength : -1;
+    }
+    return receiveBrowserDatagram(address, buffer);
+}
+#else
+bool enet_webnet_attach(ENetHost *) { return false; }
+void enet_webnet_set_running(ENetHost *, bool) {}
+#endif
 
 #ifdef __EMSCRIPTEN__
 #include "browser_net.h"

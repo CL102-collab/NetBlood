@@ -15,8 +15,9 @@ outside this multiplayer port's scope.
 Their existing offline modes remain available.
 
 Servers require validation revision `1` or newer for the map and snapshot
-validators, along with the current join handshake. Servers reject outdated
-clients before offering map content and tell them to update Rednukem.
+validators, along with the current join handshake. Servers reject mismatched
+network protocols before offering map content. Raise the protocol version
+when a handshake or packet-format change is incompatible.
 
 The automated live-game checks use Duke shareware assets with generated test
 maps and CON scripts. RR/RRRA state paths have been reviewed

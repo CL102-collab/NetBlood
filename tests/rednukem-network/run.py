@@ -374,7 +374,8 @@ def check_handshakes(server, port, root):
                 '-pthread', '-o', str(probe)] + shlex.split(os.environ.get('LDFLAGS', ''))
     subprocess.run(command, check=True)
     result = []
-    for mode in ('malformed', 'retry-after-malformed', 'version', 'missing-password', 'plaintext', 'wrong-password',
+    for mode in ('malformed', 'retry-after-malformed', 'older-version', 'newer-version',
+                 'missing-password', 'plaintext', 'wrong-password',
                  'legacy-validation', 'legacy-auth'):
         completed = subprocess.run([str(probe), str(port), mode, FIXTURE_PASSWORD], stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, timeout=15)

@@ -76,14 +76,16 @@ class LauncherTests(unittest.TestCase):
         web = Path(temporary.name)
         launcher = web / "serve-browser-game.py"
         shutil.copyfile(WEB_ROOT / launcher.name, launcher)
-        for asset in ("index.html", "launcher.js", "launcher.css"):
-            shutil.copyfile(WEB_ROOT / asset, web / asset)
+        directory_only = config.get("directoryOnly", False)
+        if not directory_only:
+            for asset in ("index.html", "launcher.js", "launcher.css", "server-list.json"):
+                shutil.copyfile(WEB_ROOT / asset, web / asset)
 
-        # Keep the server tests independent of Emscripten and compiled assets.
-        build = web / "build"
-        build.mkdir()
-        (build / "nblood.mjs").write_text("export default {};\n", encoding="utf-8")
-        (build / "nblood.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
+            # Keep the server tests independent of Emscripten and compiled assets.
+            build = web / "build"
+            build.mkdir()
+            (build / "nblood.mjs").write_text("export default {};\n", encoding="utf-8")
+            (build / "nblood.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
         config_file = web / "test-server.json"
         config_file.write_text(json.dumps(config), encoding="utf-8")
         with socket.socket() as reservation:
@@ -103,7 +105,8 @@ class LauncherTests(unittest.TestCase):
         deadline = time.monotonic() + 5
         while process.poll() is None and time.monotonic() < deadline:
             try:
-                status, _, _ = self.get("/")
+                start_path = "/net/servers?game=blood" if directory_only else "/"
+                status, _, _ = self.get(start_path)
                 self.assertEqual(status, 200)
                 return
             except ConnectionRefusedError:
@@ -164,7 +167,7 @@ class LauncherTests(unittest.TestCase):
         self.start_launcher({})
         self.assertEqual(self.directory("blood"), {"servers": [], "directNative": True})
         for path, mime in (("/", "text/html"), ("/build/nblood.mjs", "text/javascript"),
-                           ("/build/nblood.wasm", "application/wasm")):
+                           ("/build/nblood.wasm", "application/wasm"), ("/server-list.json", "application/json")):
             with self.subTest(path=path):
                 status, headers, _ = self.get(path)
                 self.assertEqual(status, 200)
@@ -202,6 +205,30 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(entry, {"game": "blood", "name": "Native test", "address": LOCALHOST,
                                  "port": port, "joinURL": url, "hosting": "native"})
         self.check_native_roundtrip(self.client(entry["joinURL"]), native)
+
+    def test_https_directory_only_lists_native_direct_servers_without_a_bridge(self):
+        page_origin = "https://pages.example"
+        direct = {"game": "blood", "name": "Direct Blood", "address": "192.0.2.10",
+                  "port": 23513, "transport": "direct"}
+        fallback = {"game": "duke", "name": "Direct Duke", "address": "192.0.2.11",
+                    "port": 23514, "transport": "direct", "joinURL": "wss://games.example/net/udp"}
+        self.start_launcher({
+            "directoryOnly": True,
+            "publicUrl": "https://directory.example",
+            "allowedOrigins": [page_origin],
+            "servers": [direct, fallback],
+        })
+
+        status, headers, body = self.get("/net/servers?game=blood", {"Origin": page_origin})
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Access-Control-Allow-Origin"], page_origin)
+        self.assertEqual(json.loads(body), {"servers": [{**direct, "hosting": "native"}], "directNative": False})
+        self.assertEqual(self.directory("duke")["servers"], [{**fallback, "hosting": "native"}])
+        status, _, body = self.get("/net/servers?game=blood&format=tsv")
+        self.assertEqual((status, body), (200, b"blood\tDirect Blood\t192.0.2.10\t23513\t\tnative\n"))
+        self.assertEqual(self.get("/")[0], 404)
+        self.client("mode=host&game=blood", origin=page_origin, status=404)
+        self.client("mode=join&game=blood&address=192.0.2.10", origin=page_origin, status=404)
 
     def test_browser_room_native_and_web_guests(self):
         self.start_launcher({"hosting": {"bindAddress": LOCALHOST}})

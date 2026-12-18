@@ -264,8 +264,9 @@ reachability through restrictive NAT/CGNAT.
 
 On connection, the server advertises its required network protocol version and
 build label before admitting a player or transferring game content. The current
-required protocol is **11**. The build label identifies the executable for
-diagnostics, and the protocol version determines compatibility.
+required protocol is **11** for both native and browser builds. The build label
+identifies the executable for diagnostics. Raise the protocol version when the
+join handshake or gameplay packet format changes incompatibly.
 
 An older client receives an error showing its version and the server requirement,
 with instructions to update the game and reconnect. A newer client connecting to
