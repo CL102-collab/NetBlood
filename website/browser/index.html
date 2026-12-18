@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Play NetBlood in your browser</title>
+  <link rel="stylesheet" href="./launcher.css?v=2">
+  <script type="module" src="./launcher.js?v=2"></script>
+</head>
+<body>
+  <main>
+    <section id="launcher" aria-labelledby="launcher-title">
+      <header>
+        <h1 id="launcher-title">NetBlood</h1>
+        <p>Play Blood and Duke Nukem 3D in your browser.</p>
+      </header>
+
+      <form id="launch-form">
+        <fieldset id="launch-controls" class="launch-controls" disabled>
+          <label for="game">Game</label>
+          <select id="game">
+            <option value="blood">Blood</option>
+            <option value="duke">Duke Nukem 3D</option>
+          </select>
+
+          <div class="field" role="group" aria-labelledby="folder-label">
+            <span id="folder-label" class="field-label">Game folder</span>
+            <div class="folder-row">
+              <button id="pick-folder" type="button" aria-describedby="folder-info">Choose folder</button>
+              <output id="folder-name" aria-live="polite">No folder selected</output>
+            </div>
+            <p id="folder-info" class="hint">Game data stays on this device. Saves, configuration, demos, and screenshots go in the folder’s <code>.config</code> subfolder.</p>
+          </div>
+
+          <div class="display-fields">
+            <div class="field">
+              <label for="renderer">Renderer</label>
+              <select id="renderer">
+                <option value="webgl">WebGL (hardware)</option>
+                <option value="software">Software</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="resolution">Resolution</label>
+              <select id="resolution" required>
+                <optgroup label="4:3">
+                  <option value="640x480">640 × 480</option>
+                  <option value="800x600">800 × 600</option>
+                  <option value="1024x768">1024 × 768</option>
+                  <option value="1152x864">1152 × 864</option>
+                  <option value="1280x960">1280 × 960</option>
+                  <option value="1600x1200">1600 × 1200</option>
+                </optgroup>
+                <optgroup label="16:10">
+                  <option value="1280x800">1280 × 800</option>
+                  <option value="1440x900">1440 × 900</option>
+                  <option value="1680x1050">1680 × 1050</option>
+                  <option value="1920x1200">1920 × 1200</option>
+                  <option value="2560x1600">2560 × 1600</option>
+                </optgroup>
+                <optgroup label="16:9">
+                  <option value="960x540">960 × 540</option>
+                  <option value="1280x720" selected>1280 × 720</option>
+                  <option value="1366x768">1366 × 768</option>
+                  <option value="1600x900">1600 × 900</option>
+                  <option value="1920x1080">1920 × 1080</option>
+                  <option value="2560x1440">2560 × 1440</option>
+                  <option value="3840x2160">3840 × 2160</option>
+                </optgroup>
+              </select>
+            </div>
+          </div>
+
+          <label for="mode">Play mode</label>
+          <select id="mode">
+            <option value="solo">Single player</option>
+            <option value="join">Join a server</option>
+            <option value="host">Host a multiplayer match</option>
+          </select>
+
+          <section id="join-controls" class="join-controls" aria-labelledby="servers-title" hidden>
+            <div class="section-heading">
+              <h2 id="servers-title">Servers</h2>
+              <button id="refresh-servers" type="button">Refresh</button>
+            </div>
+            <p id="server-status" class="hint" role="status"></p>
+            <ul id="servers" class="servers"></ul>
+            <div class="field">
+              <label id="join-label" for="join-url">Server WebSocket URL</label>
+              <input id="join-url" name="join-url" type="text" inputmode="url" autocomplete="off" spellcheck="false"
+                     placeholder="wss://server.example/net/play" aria-describedby="join-hint">
+              <p id="join-hint" class="hint" hidden>Use a WebSocket URL, hostname, or IPv4 address. A native address uses UDP port 23513 unless you specify a port.</p>
+            </div>
+          </section>
+
+          <button id="play" class="primary" type="submit">Play</button>
+        </fieldset>
+        <p id="start-status" role="status" aria-live="polite"></p>
+      </form>
+    </section>
+
+    <section id="game-stage" aria-label="Game" hidden>
+      <div class="game-toolbar">
+        <p id="game-status" role="status">Click the game to capture keyboard and mouse.</p>
+        <button id="return-to-launcher" type="button" hidden>Back to launcher</button>
+      </div>
+      <div id="invite" class="invite field" hidden>
+        <label for="invite-url">Invite link</label>
+        <div class="folder-row">
+          <input id="invite-url" type="url" readonly>
+          <button id="copy-invite" type="button">Copy</button>
+        </div>
+        <p id="native-address" class="hint" hidden></p>
+      </div>
+      <canvas id="canvas" tabindex="0" aria-label="Game screen"></canvas>
+    </section>
+  </main>
+</body>
+</html>

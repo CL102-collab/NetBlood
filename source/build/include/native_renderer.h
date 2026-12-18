@@ -67,7 +67,7 @@ struct NativeDrawState
 static_assert(sizeof(NativeVertex) == 80, "Native vertex shader ABI");
 static_assert(sizeof(NativeUniforms) == 576, "Native uniform shader ABI");
 
-#if defined(USE_VULKAN) || defined(USE_METAL)
+#if defined(USE_VULKAN) || defined(USE_METAL) || defined(USE_WEBGL)
 // A zero render size uses the backend's default target size for the video mode.
 // A nonzero presentation size gives the aspect ratio to fit into the output.
 bool nativeCreate(int renderer, SDL_Window *window, int width, int height, int vsync, int renderWidth, int renderHeight,

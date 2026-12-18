@@ -31,6 +31,12 @@
 #include "sdl_inc.h"
 #include "vfs.h"
 
+#ifdef __EMSCRIPTEN__
+#include <atomic>
+#include <mutex>
+#include <emscripten/threading.h>
+#endif
+
 #ifdef __ANDROID__
 #include "duke3d.h"
 #include "android.h"
@@ -48,7 +54,9 @@ enum
 static int ErrorCode = SDLErr_Ok;
 static int Initialised;
 static int Playing;
+#ifndef __EMSCRIPTEN__
 static uint32_t StartedSDL;
+#endif
 
 static char *MixBuffer;
 static int MixBufferSize;
@@ -57,7 +65,7 @@ static int MixBufferCurrent;
 static int MixBufferUsed;
 static void (*MixCallBack)(void);
 
-#if (SDL_MAJOR_VERSION >= 2)
+#if SDL_MAJOR_VERSION >= 2 && !defined(__EMSCRIPTEN__)
 static SDL_AudioDeviceID audio_dev;
 #endif
 
@@ -101,6 +109,51 @@ static void fillData(void * userdata, Uint8 * ptr, int remaining)
     }
 }
 
+#ifdef __EMSCRIPTEN__
+// AudioWorklet reads these preallocated locations through shared Wasm memory.
+// The upper bits of each cursor identify playback across audio restarts.
+static constexpr int kAudioFrames = 2048;
+static constexpr int kAudioFrameMask = kAudioFrames - 1;
+static constexpr int kAudioMixFrames = 256;
+static_assert(sizeof(std::atomic<int32_t>) == sizeof(int32_t) && ATOMIC_INT_LOCK_FREE == 2,
+              "AudioWorklet cursors require lock-free 32-bit atomics");
+static std::atomic<int32_t> webAudioCursors[2];
+static int16_t webAudioSamples[kAudioFrames * 2];
+static int32_t webAudioGeneration;
+static int webAudioChannels;
+static pthread_t webAudioThread;
+static std::atomic<bool> webAudioPlaying;
+static std::recursive_mutex webAudioMixerLock;
+
+static void *mixBrowserAudio(void *)
+{
+    auto &readCursor = webAudioCursors[0];
+    auto &writeCursor = webAudioCursors[1];
+    int write = 0;
+
+    while (webAudioPlaying.load(std::memory_order_acquire))
+    {
+        int32_t const read = readCursor.load(std::memory_order_acquire);
+        int const freeFrames = (read - write - 1) & kAudioFrameMask;
+        if (freeFrames < kAudioMixFrames)
+        {
+            emscripten_futex_wait(&readCursor, read, 20);
+            continue;
+        }
+
+        {
+            std::lock_guard<std::recursive_mutex> lock(webAudioMixerLock);
+            fillData(nullptr, reinterpret_cast<Uint8 *>(&webAudioSamples[write * webAudioChannels]),
+                     kAudioMixFrames * webAudioChannels * sizeof(int16_t));
+        }
+
+        write = (write + kAudioMixFrames) & kAudioFrameMask;
+        writeCursor.store(webAudioGeneration | write, std::memory_order_release);
+    }
+    return nullptr;
+}
+#endif
+
 int SDLDrv_GetError(void) { return ErrorCode; }
 
 const char *SDLDrv_ErrorString(int ErrorNumber)
@@ -111,12 +164,21 @@ const char *SDLDrv_ErrorString(int ErrorNumber)
         case SDLErr_Ok:            return "SDL Audio ok.";
         case SDLErr_Uninitialised: return "SDL Audio uninitialized.";
         case SDLErr_InitSubSystem: return "SDL Audio: error in Init or InitSubSystem.";
-        case SDLErr_OpenAudio:     return "SDL Audio: error in OpenAudio.";
+        case SDLErr_OpenAudio:
+#ifdef __EMSCRIPTEN__
+            return "Web Audio: could not initialize audio output.";
+#else
+            return "SDL Audio: error in OpenAudio.";
+#endif
         default:                   return "Unknown SDL Audio error code.";
     }
 }
 
-#if SDL_MAJOR_VERSION >= 2
+#ifdef __EMSCRIPTEN__
+void SDLDrv_PCM_PrintDrivers(void) { LOG_F(INFO, "Available audio driver: webaudio"); }
+int SDLDrv_PCM_CheckDriverName(char const *dev) { return !Bstrcasecmp(dev, "webaudio"); }
+char const *SDLDrv_PCM_GetDriverName(void) { return "webaudio"; }
+#elif SDL_MAJOR_VERSION >= 2
 void SDLDrv_PCM_PrintDrivers(void)
 {
     LOG_F(INFO, "Available audio drivers:");
@@ -142,6 +204,23 @@ int SDLDrv_PCM_Init(int *mixrate, int *numchannels, void * initdata)
 {
     UNREFERENCED_PARAMETER(initdata);
 
+#ifdef __EMSCRIPTEN__
+    if (Initialised)
+        SDLDrv_PCM_Shutdown();
+
+    int const sampleRate = MAIN_THREAD_EM_ASM_INT({
+        return Module['browserAudio']?.sampleRate || 0;
+    });
+    if (!sampleRate || (*numchannels != 1 && *numchannels != 2))
+    {
+        ErrorCode = SDLErr_OpenAudio;
+        return SDLErr_Error;
+    }
+    *mixrate = sampleRate;
+    webAudioChannels = *numchannels;
+    Initialised = 1;
+    return SDLErr_Ok;
+#else
     Uint32 inited;
     int err = 0;
 
@@ -270,6 +349,7 @@ int SDLDrv_PCM_Init(int *mixrate, int *numchannels, void * initdata)
 
     Initialised = 1;
     return SDLErr_Ok;
+#endif
 }
 
 void SDLDrv_PCM_Shutdown(void)
@@ -277,6 +357,10 @@ void SDLDrv_PCM_Shutdown(void)
     if (!Initialised)
         return;
 
+#ifdef __EMSCRIPTEN__
+    SDLDrv_PCM_StopPlayback();
+    Initialised = 0;
+#else
     if (StartedSDL)
         SDL_QuitSubSystem(StartedSDL);
 
@@ -284,6 +368,7 @@ void SDLDrv_PCM_Shutdown(void)
     Initialised = 0;
 #if SDL_MAJOR_VERSION >= 2
     SDLDrv_Cleanup();
+#endif
 #endif
 }
 
@@ -309,7 +394,23 @@ int SDLDrv_PCM_BeginPlayback(char *BufferStart, int BufferSize,
     // prime the buffer
     MixCallBack();
 
-#if (SDL_MAJOR_VERSION >= 2)
+#ifdef __EMSCRIPTEN__
+    webAudioGeneration = webAudioGeneration == (INT32_MAX & ~kAudioFrameMask)
+                             ? kAudioFrames : webAudioGeneration + kAudioFrames;
+    for (auto &cursor : webAudioCursors)
+        cursor.store(webAudioGeneration, std::memory_order_release);
+
+    webAudioPlaying.store(true, std::memory_order_release);
+    if (pthread_create(&webAudioThread, nullptr, mixBrowserAudio, nullptr) != 0)
+    {
+        webAudioPlaying.store(false, std::memory_order_release);
+        ErrorCode = SDLErr_OpenAudio;
+        return SDLErr_Error;
+    }
+    MAIN_THREAD_EM_ASM({
+        Module['browserAudio'].start(HEAPU8.buffer, $0, $1, $2, $3, $4);
+    }, webAudioCursors, webAudioSamples, kAudioFrames, webAudioChannels, webAudioGeneration);
+#elif SDL_MAJOR_VERSION >= 2
     SDL_PauseAudioDevice(audio_dev, 0);
 #else
     SDL_PauseAudio(0);
@@ -324,7 +425,14 @@ void SDLDrv_PCM_StopPlayback(void)
     if (!Initialised || !Playing)
         return;
 
-#if (SDL_MAJOR_VERSION >= 2)
+#ifdef __EMSCRIPTEN__
+    webAudioPlaying.store(false, std::memory_order_release);
+    emscripten_futex_wake(&webAudioCursors[0], 1);
+    pthread_join(webAudioThread, nullptr);
+    for (auto &cursor : webAudioCursors)
+        cursor.store(0, std::memory_order_release);
+    MAIN_THREAD_EM_ASM({ Module['browserAudio'].stop(); });
+#elif SDL_MAJOR_VERSION >= 2
     SDL_PauseAudioDevice(audio_dev, 1);
 #else
     SDL_PauseAudio(1);
@@ -335,7 +443,9 @@ void SDLDrv_PCM_StopPlayback(void)
 
 void SDLDrv_PCM_Lock(void)
 {
-#if (SDL_MAJOR_VERSION >= 2)
+#ifdef __EMSCRIPTEN__
+    webAudioMixerLock.lock();
+#elif SDL_MAJOR_VERSION >= 2
     SDL_LockAudioDevice(audio_dev);
 #else
     SDL_LockAudio();
@@ -344,7 +454,9 @@ void SDLDrv_PCM_Lock(void)
 
 void SDLDrv_PCM_Unlock(void)
 {
-#if (SDL_MAJOR_VERSION >= 2)
+#ifdef __EMSCRIPTEN__
+    webAudioMixerLock.unlock();
+#elif SDL_MAJOR_VERSION >= 2
     SDL_UnlockAudioDevice(audio_dev);
 #else
     SDL_UnlockAudio();

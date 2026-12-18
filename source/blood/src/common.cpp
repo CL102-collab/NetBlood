@@ -27,6 +27,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 
 #include "compat.h"
 #include "build.h"
+#include "browser_startup.h"
 #include "baselayer.h"
 #include "palette.h"
 #include "texcache.h"
@@ -127,6 +128,11 @@ void G_ExtInit(void)
 
     if (getcwd(cwd,BMAX_PATH) && Bstrcmp(cwd,"/") != 0)
         addsearchpath(cwd);
+
+#ifdef __EMSCRIPTEN__
+    addsearchpath(browser::assetsDirectory);
+    addsearchpath(browser::gameDirectory);
+#endif
 
     if (CommandPaths)
     {

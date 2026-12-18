@@ -50,6 +50,9 @@ struct Entry
     std::string endpoint, country;
     int ping = -1;
     ServerInfo info;
+#ifdef __EMSCRIPTEN__
+    std::string webSocketUrl;
+#endif
 };
 
 class Server

@@ -24,6 +24,10 @@ o := o
 ### Directories
 source := source
 obj := obj
+ifeq ($(PLATFORM),WEB)
+    obj := $(obj)/wasm
+    web_build := website/browser/build
+endif
 
 ### Functions
 # Some of this still needs work--"getfiltered" takes a list of files and strips the paths off of them,
@@ -324,8 +328,11 @@ engine_excl := \
 ifeq (0,$(USE_VULKAN))
     engine_excl += vulkan_renderer.cpp
 endif
-ifeq (00,$(USE_VULKAN)$(USE_METAL))
+ifeq (000,$(USE_VULKAN)$(USE_METAL)$(USE_WEBGL))
     engine_excl += native_renderer.cpp native_frontend.cpp
+endif
+ifeq (0,$(USE_WEBGL))
+    engine_excl += webgl_renderer.cpp
 endif
 
 ifeq (1,$(USE_OPENGL))
@@ -1046,6 +1053,19 @@ ifeq ($(RENDERTYPE),SDL)
     rr_editor_rsrc_objs += build_icon.c
 endif
 
+ifeq ($(PLATFORM),WEB)
+    blood_game := $(web_build)/$(blood_game)
+    rr_game := $(web_build)/$(rr_game)
+    web_shaders := $(addprefix $(engine_src)/,vulkan_polymost.vert vulkan_polymost.frag)
+    web_net_library := $(engine_src)/browser_net.js
+    web_link_flags := --js-library $(web_net_library) \
+                      $(foreach shader,$(web_shaders),--embed-file $(shader)@/assets/$(notdir $(shader)))
+    blood_game_webdeps := nblood.pk3 $(web_shaders) $(web_net_library)
+    rr_game_webdeps := dn64widescreen.pk3 $(web_shaders) $(web_net_library)
+    blood_game_ldflags += --embed-file nblood.pk3@/assets/nblood.pk3 $(web_link_flags)
+    rr_game_ldflags += --embed-file dn64widescreen.pk3@/assets/dn64widescreen.pk3 $(web_link_flags)
+endif
+
 n64 := n64
 n64_src := $(rr_src)/$(n64)
 n64_obj := $(rr_obj)/$(n64)
@@ -1382,6 +1402,7 @@ endif
     rev \
     start \
     veryclean \
+    web \
 
 .SUFFIXES:
 .SECONDEXPANSION:
@@ -1389,10 +1410,19 @@ endif
 
 #### Targets
 
+ifeq ($(PLATFORM),WEB)
+all: web
+
+web: blood rr
+else
 all: \
     blood \
     rr \
-    exhumed \
+    exhumed
+
+web:
+	$(MAKE) PLATFORM=WEB web
+endif
 
 start:
 	$(BUILD_STARTED)
@@ -1418,10 +1448,13 @@ endif
 
 define BUILDRULE
 
-$$($1_$2)$$(EXESUFFIX): $$(foreach i,$(call getdeps,$1,$2),$$(call expandobjs,$$i)) $$($1_$2_miscdeps) | $$($1_$2_orderonlydeps)
+$$($1_$2)$$(EXESUFFIX): $$(foreach i,$(call getdeps,$1,$2),$$(call expandobjs,$$i)) $$($1_$2_miscdeps) $$($1_$2_webdeps) | $$($1_$2_orderonlydeps)
 	$$(LINK_STATUS)
 	$$(call MKDIR,"$$(obj)/$$($1_$2)_dump")
-	$$(RECIPE_IF) $$(LINKER) $$(call LF,$$(obj)/$$($1_$2)_dump) -o $$@ $$^ $$(GUI_LIBS) $$($1_$2_ldflags) $$(LIBDIRS) $$(LIBS) $$(RECIPE_RESULT_LINK)
+ifeq ($$(PLATFORM),WEB)
+	$$(call MKDIR,"$$(@D)")
+endif
+	$$(RECIPE_IF) $$(LINKER) $$(call LF,$$(obj)/$$($1_$2)_dump) -o $$@ $$(filter-out $$($1_$2_webdeps),$$^) $$(GUI_LIBS) $$($1_$2_ldflags) $$(LIBDIRS) $$(LIBS) $$(RECIPE_RESULT_LINK)
 ifeq ($$(PLATFORM),WII)
 ifneq ($$(ELF2DOL),)
 	$$(ELF2DOL) $$@ $$($1_$2)$$(DOLSUFFIX)
@@ -1548,6 +1581,11 @@ $(foreach i,$(components),$(eval $(call OBJECTRULES,$i)))
 # Pick up a newly generated registration header on incremental builds.
 $(netmaster_obj)/netmaster.$o: $(wildcard $(engine_inc)/netmaster_defaults.generated.h)
 
+ifeq ($(PLATFORM),WEB)
+    # xxHash includes the Emscripten SIMD compatibility headers inside extern C.
+    $(engine_obj)/xxhash.$o: private engine_force_c := 1
+endif
+
 # Comment out the following rule to debug a-c.o
 $(engine_obj)/a-c.$o: $(engine_src)/a-c.cpp | $(engine_obj)
 	$(COMPILE_STATUS)
@@ -1583,6 +1621,9 @@ clean: cleanduke3d cleansw cleanblood cleanrr cleanexhumed cleanwitchaven cleant
 	-$(call RMDIR,$(obj))
 	-$(call RM,$(ebacktrace_dll))
 	-$(call RM,$(voidwrap_lib))
+ifeq ($(PLATFORM),WEB)
+	-$(call RMDIR,$(web_build))
+endif
 
 printtools:
 	echo "$(addsuffix $(EXESUFFIX),$(tools_targets))"

@@ -26,6 +26,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "fx_man.h"
 #include "music.h"
 #include "blood.h"
+#include "browser_net.h"
 #include "demo.h"
 #include "demoplayer.h"
 #include "config.h"
@@ -995,6 +996,13 @@ class CGameMenuItemServerBrowser : public CGameMenuItem
             status = "Invalid server address.";
             return;
         }
+#ifdef __EMSCRIPTEN__
+        if (!browserNetSetJoinTarget(rows[selected].endpoint.c_str(), rows[selected].webSocketUrl.c_str()))
+        {
+            status = "Invalid browser connection address.";
+            return;
+        }
+#endif
         browser.cancel();
         // A saved password may belong to a different server. Let the usual
         // password prompt handle a challenge from this endpoint.
@@ -3150,7 +3158,9 @@ void SetupNetworkMenu(void)
 
     menuNetwork.Add(&itemNetworkTitle, false);
     menuNetwork.Add(&itemNetworkHost, true);
+#ifndef __EMSCRIPTEN__
     menuNetwork.Add(&itemNetworkJoin, false);
+#endif
 #ifndef NETCODE_DISABLE
     menuNetwork.Add(&itemNetworkBrowser, false);
     menuServerBrowser.Add(&itemServerBrowserTitle, false);
@@ -3162,7 +3172,9 @@ void SetupNetworkMenu(void)
 
     menuNetworkHost.Add(&itemNetworkHostTitle, false);
     menuNetworkHost.Add(&itemNetworkHostPlayerNum, true);
+#ifndef __EMSCRIPTEN__
     menuNetworkHost.Add(&itemNetworkHostPort, false);
+#endif
     menuNetworkHost.Add(&itemNetworkHostHost, false);
     menuNetworkHost.Add(&itemNetworkHostError, false);
     menuNetworkHost.Add(&itemNetworkHostErrorDetailFirst, false);

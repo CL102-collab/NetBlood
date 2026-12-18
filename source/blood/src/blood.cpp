@@ -25,6 +25,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include <thread>
 
 #include "build.h"
+#include "browser_startup.h"
 #include "mmulti.h"
 #include "compat.h"
 #include "renderlayer.h"
@@ -2137,6 +2138,14 @@ static int HandleUriCommandLine(int& argc, char const * const * argv, bool& exte
 
 int app_main(int argc, char const * const * argv)
 {
+#ifdef __EMSCRIPTEN__
+    browser::VideoOptions browserVideo;
+    if (!browserVideo.parse(argc, argv))
+    {
+        LOG_F(ERROR, "Invalid browser video mode. Expected WIDTHxHEIGHTxBPP.");
+        return 2;
+    }
+#endif
     char buffer[BMAX_PATH];
     std::string addonError;
     if (!netAddonRestartInitialize(argc, argv, addonError))
@@ -2243,12 +2252,14 @@ int app_main(int argc, char const * const * argv)
     if (Bstrcmp(SetupFilename, SETUPFILENAME))
         LOG_F(INFO, "Using config file \"%s\".", SetupFilename);
 
+#ifndef __EMSCRIPTEN__
     if (!gDedicated && !gDemoRunValidation && !externalLaunch && !netAddonRestartActive())
     {
         std::string error;
         if (!neturi::ensureHandlerRegistered(error))
             LOG_F(WARNING, "Connection link registration: %s", error.c_str());
     }
+#endif
 
     ScanINIFiles();
 
@@ -2401,6 +2412,9 @@ int app_main(int argc, char const * const * argv)
     netInitialize(true);
     if (gDedicated)
         return RunDedicatedServer();
+#ifdef __EMSCRIPTEN__
+    browserVideo.apply(gSetup);
+#endif
     scrSetGameMode(gSetup.fullscreen, gSetup.xdim, gSetup.ydim, gSetup.bpp);
     scrSetGamma(gGamma);
     gGameMessageMgr.SetState(gMessageState);
@@ -2477,6 +2491,22 @@ RESTART:
     }
     ready2send = 1;
     static bool frameJustDrawn;
+    auto const pollFrameEvents = [] {
+        if (gameHandleEvents() && quitevent)
+        {
+            KB_KeyDown[sc_Escape] = 1;
+            quitevent = 0;
+        }
+    };
+    auto const shouldDrawFrame = [&] {
+        bool const draw = engineFPSLimit() != 0;
+#ifdef USE_WEBGL
+        // Poll before drawing because handleevents can yield to the browser.
+        if (draw && videoGetRenderMode() >= REND_POLYMOST)
+            pollFrameEvents();
+#endif
+        return draw;
+    };
     while (!gQuitGame)
     {
         bool bDraw;
@@ -2585,7 +2615,7 @@ RESTART:
                     g_gameUpdateAvgTime = g_gameUpdateTime;
                 g_gameUpdateAvgTime = ((GAMEUPDATEAVGTIMENUMSAMPLES-1.f)*g_gameUpdateAvgTime+g_gameUpdateTime)/((float) GAMEUPDATEAVGTIMENUMSAMPLES);
             }
-            bDraw = engineFPSLimit() != 0;
+            bDraw = shouldDrawFrame();
             if (gQuitRequest && gQuitGame)
                 videoClearScreen(0);
             else
@@ -2600,7 +2630,7 @@ RESTART:
         }
         else
         {
-            bDraw = engineFPSLimit() != 0;
+            bDraw = shouldDrawFrame();
             if (bDraw)
             {
                 videoClearScreen(gMenuColor);
@@ -2613,11 +2643,10 @@ RESTART:
         }
         if (bDraw)
         {
-            if (gameHandleEvents() && quitevent)
-            {
-                KB_KeyDown[sc_Escape] = 1;
-                quitevent = 0;
-            }
+#ifdef USE_WEBGL
+            if (videoGetRenderMode() < REND_POLYMOST)
+#endif
+                pollFrameEvents();
             MUSIC_Update();
             CONTROL_BindsEnabled = gInputMode == INPUT_MODE_0;
             switch (gInputMode)

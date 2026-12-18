@@ -581,6 +581,11 @@ void polymost_cancelAmbientOcclusion()
 void polymost_beginAmbientOcclusion(uint8_t const *lightSources)
 {
     polymost_cancelAmbientOcclusion();
+#ifdef USE_WEBGL
+    // The WebGL backend uses Polymost's base lighting and material pass.
+    if (nativeActive())
+        return;
+#endif
 #ifndef EDUKE32_GLES
     ambientOcclusionVoxels.clear();
 #endif
@@ -1756,7 +1761,7 @@ void polymost_glinit()
     //POGOTODO: require a max texture size >= 2048
     tilesheetSize = glinfo.maxTextureSize;
 
-#if defined(USE_VULKAN) || defined(USE_METAL)
+#if defined(USE_VULKAN) || defined(USE_METAL) || defined(USE_WEBGL)
     // The native backend expands indexed texels to RGBA. Keep atlas memory
     // bounded without reducing the device limit for standalone/hires textures.
     if (videoIsNativeRenderer(videoGetRenderMode()))

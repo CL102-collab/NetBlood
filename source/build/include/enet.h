@@ -5167,7 +5167,7 @@ extern "C" {
         static uint64_t start_time_ns = 0;
 
         struct timespec ts;
-    #if defined(CLOCK_MONOTONIC_RAW)
+    #if defined(CLOCK_MONOTONIC_RAW) && !defined(__EMSCRIPTEN__)
         enet_gettime(CLOCK_MONOTONIC_RAW, &ts);
     #else
         enet_gettime(CLOCK_MONOTONIC, &ts);
@@ -5395,6 +5395,7 @@ extern "C" {
         return enet_address_get_host_ip(address, name, nameLength);
     } /* enet_address_get_host */
 
+#ifndef __EMSCRIPTEN__
     int enet_socket_bind(ENetSocket socket, ENetAddress *address) {
         ENetSockaddr sin;
         if (enet_sockaddr_from_address(&sin, address) < 0) return -1;
@@ -5658,6 +5659,7 @@ extern "C" {
         return 0;
     } /* enet_socket_wait */
 
+#endif // !__EMSCRIPTEN__
     #endif // !_WIN32
 
 

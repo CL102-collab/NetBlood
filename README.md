@@ -1,6 +1,9 @@
 # NBlood / Rednukem / PCExhumed
 Reverse-engineered ports of Build games using EDuke32 engine technology and development principles
 
+## Browser build
+Play Blood and Duke Nukem 3D with the [browser build](website/browser/README.md).
+
 ## NBlood
 Blood port based on EDuke32.
 

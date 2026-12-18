@@ -184,6 +184,9 @@ bool discordPresenceSetLaunchApplication(const char* applicationId, std::string&
 
 void discordPresenceInitialize()
 {
+#ifdef __EMSCRIPTEN__
+    return;
+#endif
     if (gDedicated || gDemoRunValidation || initialized) return;
     if (!launchApplication.empty())
     {
@@ -283,6 +286,10 @@ void discordPresenceApplyPendingJoin()
 
 void discordPresenceRegister()
 {
+#ifdef __EMSCRIPTEN__
+    OSD_Printf("Discord desktop integration is unavailable in the browser.\n");
+    return;
+#endif
     if (gDedicated || gDemoRunValidation)
     {
         OSD_Printf("Discord is unavailable in dedicated servers and validation runs.\n");
@@ -299,6 +306,10 @@ void discordPresenceRegister()
 
 void discordPresencePrintStatus()
 {
+#ifdef __EMSCRIPTEN__
+    OSD_Printf("Discord desktop integration is unavailable in the browser.\n");
+    return;
+#endif
     auto const state = gDedicated || gDemoRunValidation ? "unavailable" : !gDiscordEnabled ? "disabled" : ready ? "connected" : "waiting for Discord desktop";
     LOG_F(INFO, "DISCORD status=%s application=%s", state, discordApplicationId());
     if (!registrationError.empty()) LOG_F(WARNING, "DISCORD launch registration: %s", registrationError.c_str());

@@ -21,6 +21,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 //-------------------------------------------------------------------------
 
 #include "al_midi.h"
+#include "browser_net.h"
 #include "compat.h"
 #include "duke3d.h"
 #include "osdcmds.h"
@@ -1596,7 +1597,9 @@ static MenuEntry_t *MEL_NETWORK[] = {
 
 static MenuEntry_t *MEL_MULTIPLAYER[] = {
     &ME_MULTIPLAYER_HOST,
+#ifndef __EMSCRIPTEN__
     &ME_NETWORK_JOINGAME,
+#endif
 #ifndef NETCODE_DISABLE
     &ME_MULTIPLAYER_BROWSER,
 #endif
@@ -1813,7 +1816,9 @@ static MenuEntry_t ME_NETLISTEN_START = MAKE_MENUENTRY( "Start Game", &MF_Redfon
 
 static MenuEntry_t *MEL_NETLISTEN[] = {
     &ME_NETLISTEN_PLAYERS,
+#ifndef __EMSCRIPTEN__
     &ME_NETLISTEN_PORT,
+#endif
     &ME_NETLISTEN_MODE,
     &ME_NETLISTEN_EPISODE,
     &ME_NETLISTEN_LEVEL,
@@ -4654,7 +4659,17 @@ static void Menu_EntryLinkActivate(MenuEntry_t *entry)
         if (entry == &ME_SERVERBROWSER_REFRESH)
             Menu_RefreshServers();
         else
-            rnet::connect(MenuServerEntries[M_NETSERVERBROWSER.currentEntry].endpoint);
+        {
+            auto const& server = MenuServerEntries[M_NETSERVERBROWSER.currentEntry];
+#ifdef __EMSCRIPTEN__
+            if (!browserNetSetJoinTarget(server.endpoint.c_str(), server.webSocketUrl.c_str()))
+            {
+                MenuServerStatus = "Invalid browser connection address.";
+                return;
+            }
+#endif
+            rnet::connect(server.endpoint);
+        }
         return;
 #endif
     case MENU_EPISODE:
