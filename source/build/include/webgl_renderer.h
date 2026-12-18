@@ -18,3 +18,4 @@ void webglDeleteTexture(uint32_t texture);
 bool webglReadPixels(int x, int y, int width, int height, uint8_t *rgba);
 const char *webglDeviceName();
 int webglMaxTextureSize();
+void webglEnableProfiling(unsigned warmupFrames);

@@ -67,6 +67,12 @@ folder. Blood expects the files from Blood 1.21, and Duke Nukem 3D can use
 choose **Play**. The browser remembers the selected directory for each game and
 may ask you to renew access when you return.
 
+For a WebGL 2 performance capture, add `?webgl-profile` to the launcher URL and
+select the hardware renderer. The browser console prints one `WEBGL_PROFILE`
+JSON record with 300 frames after a 100-frame warm-up. To change the warm-up
+length, pass a frame count such as `?webgl-profile=180`. GPU timings are
+available when the browser provides the WebGL timer query extension.
+
 After the game starts, choose **Fullscreen** or press Alt+Enter to let the game
 capture Ctrl+W when you crouch and move forward. Press Alt+Enter again or hold
 Esc to exit fullscreen. Tap Esc to open the game menu. For windowed play, bind
