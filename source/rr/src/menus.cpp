@@ -370,7 +370,7 @@ static MenuEntryFormat_t MEF_OptionsMenu =      { 7<<16,      0,          0 };
 static MenuEntryFormat_t MEF_CenterMenu =       { 7<<16,      0,          0 };
 static MenuEntryFormat_t MEF_BigOptions_Apply = { 4<<16, 16<<16, -(260<<16) };
 static MenuEntryFormat_t MEF_BigOptionsRt =     { 4<<16,      0, -(260<<16) };
-static MenuEntryFormat_t MEF_NetListenRules =   { 3<<16,      0, -(260<<16) };
+static MenuEntryFormat_t MEF_NetListenRules =   { 4<<16,      0, -(260<<16) };
 static MenuEntryFormat_t MEF_BigOptionsRtSections = { 3<<16,      0, -(260<<16) };
 #if defined USE_OPENGL || !defined EDUKE32_ANDROID_MENU
 static MenuEntryFormat_t MEF_SmallOptions =     { 1<<16,      0, -(260<<16) };
@@ -1793,18 +1793,18 @@ static MenuEntry_t ME_NETLISTEN_DIFFICULTY = MAKE_MENUENTRY( "Difficulty", &MF_R
 static MenuRangeInt32_t MEO_NETLISTEN_LIVES = MAKE_MENURANGE( &MenuHostRules.lifeLimit, &MF_Bluefont, 0, 99, 0, 100, DisplayTypeInteger );
 static MenuRangeInt32_t MEO_NETLISTEN_SCORE = MAKE_MENURANGE( &MenuHostScoreLimitIndex, &MF_Bluefont,
     0, ARRAY_SIZE(MenuHostScoreLimits) - 1, 0, ARRAY_SIZE(MenuHostScoreLimits), DisplayTypeInteger, MenuHostScoreLimits );
-static MenuFont_t MF_NetListenLongLabel;
+static MenuFont_t MF_NetListenRuleLabel;
 static MenuOption_t MEO_NETLISTEN_INSTANT_HITSCAN = MAKE_MENUOPTION( &MF_Bluefont, &MEOS_OffOn, &MenuHostRules.instantHitscan );
-static MenuEntry_t ME_NETLISTEN_INSTANT_HITSCAN = MAKE_MENUENTRY( "Instant Hitscan Weapons", &MF_NetListenLongLabel,
+static MenuEntry_t ME_NETLISTEN_INSTANT_HITSCAN = MAKE_MENUENTRY( "Instant Hitscan Weapons", &MF_NetListenRuleLabel,
     &MEF_NetListenRules, &MEO_NETLISTEN_INSTANT_HITSCAN, Option );
 static MenuRangeInt32_t MEO_NETLISTEN_SPAWN_PROTECTION = MAKE_MENURANGE( &MenuHostRules.spawnProtection, &MF_Bluefont,
     0, rnet::rules::MaxSpawnProtection, 0, rnet::rules::MaxSpawnProtection + 1, DisplayTypeInteger );
-static MenuEntry_t ME_NETLISTEN_SPAWN_PROTECTION = MAKE_MENUENTRY( "Spawn protection", &MF_NetListenLongLabel, &MEF_NetListenRules,
+static MenuEntry_t ME_NETLISTEN_SPAWN_PROTECTION = MAKE_MENUENTRY( "Spawn protection", &MF_NetListenRuleLabel, &MEF_NetListenRules,
     &MEO_NETLISTEN_SPAWN_PROTECTION, RangeInt32 );
-static MenuEntry_t ME_NETLISTEN_LIMIT = MAKE_MENUENTRY( "Number of Lives", &MF_NetListenLongLabel, &MEF_NetListenRules, &MEO_NETLISTEN_LIVES, RangeInt32 );
+static MenuEntry_t ME_NETLISTEN_LIMIT = MAKE_MENUENTRY( "Number of Lives", &MF_NetListenRuleLabel, &MEF_NetListenRules, &MEO_NETLISTEN_LIVES, RangeInt32 );
 static MenuRangeInt32_t MEO_NETLISTEN_TIME = MAKE_MENURANGE( &MenuHostTimeLimitIndex, &MF_Bluefont,
     0, ARRAY_SIZE(MenuHostTimeLimits) - 1, 0, ARRAY_SIZE(MenuHostTimeLimits), DisplayTypeInteger, MenuHostTimeLimits );
-static MenuEntry_t ME_NETLISTEN_TIME = MAKE_MENUENTRY( "Time Limit Minutes", &MF_NetListenLongLabel, &MEF_NetListenRules, &MEO_NETLISTEN_TIME, RangeInt32 );
+static MenuEntry_t ME_NETLISTEN_TIME = MAKE_MENUENTRY( "Time Limit Minutes", &MF_NetListenRuleLabel, &MEF_NetListenRules, &MEO_NETLISTEN_TIME, RangeInt32 );
 MAKE_MENU_TOP_ENTRYLINK( MenuHostMapLabel, MEF_BigOptionsRt, NETLISTEN_USERMAP, MENU_NETLISTENMAP );
 static MenuLink_t MEO_NETLISTEN_PASSWORD = { MENU_NETLISTENPASSWORD, MA_None, };
 static MenuEntry_t ME_NETLISTEN_PASSWORD = MAKE_MENUENTRY( "Password (optional)", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_PASSWORD, Link );
@@ -2683,9 +2683,11 @@ void Menu_Init(void)
         }
     }
 
-    // Fit the longer rule labels beside their controls and values.
-    MF_NetListenLongLabel = MF_Redfont;
-    MF_NetListenLongLabel.zoom = scale(MF_Redfont.zoom, 5, 6);
+    // Match the Instant Hitscan Weapons label and use the same height for every rule.
+    MF_NetListenRuleLabel = MF_Redfont;
+    MF_NetListenRuleLabel.zoom = scale(MF_Redfont.zoom, 5, 6);
+    for (auto *entry : MEL_NETLISTENRULES)
+        entry->font = &MF_NetListenRuleLabel;
 }
 
 static void Menu_Run(Menu_t *cm, vec2_t origin);
@@ -2953,7 +2955,6 @@ static void Menu_Pre(MenuID_t cm)
     {
         bool const coop = MenuHostRules.mode == 0;
         ME_NETLISTEN_LIMIT.name = coop ? "Number of Lives" : "Score Limit";
-        ME_NETLISTEN_LIMIT.font = coop ? &MF_NetListenLongLabel : &MF_Redfont;
         ME_NETLISTEN_LIMIT.entry = coop ? &MEO_NETLISTEN_LIVES : &MEO_NETLISTEN_SCORE;
         MenuEntry_DisableOnCondition(&ME_NETLISTEN_KEYS, !coop);
         MenuEntry_HideOnCondition(&ME_NETLISTEN_INSTANT_HITSCAN, !DUKE || !rnet::canHost());
