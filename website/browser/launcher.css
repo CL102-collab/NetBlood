@@ -204,9 +204,13 @@ button:disabled, select:disabled, input:disabled {
   flex: 1 1 16rem;
 }
 
+#game-screen {
+  display: grid;
+  place-items: center;
+}
+
 canvas {
   display: block;
-  justify-self: center;
   width: auto;
   height: auto;
   max-width: 100%;
@@ -214,4 +218,9 @@ canvas {
   background: #080706;
   image-rendering: pixelated;
   touch-action: none;
+}
+
+#game-screen:fullscreen canvas {
+  width: min(100%, calc(100dvh * var(--game-aspect-ratio)));
+  max-height: 100dvh;
 }

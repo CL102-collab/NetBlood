@@ -22,7 +22,9 @@ const serverStatus = byId("server-status");
 const startStatus = byId("start-status");
 const stage = byId("game-stage");
 const gameStatus = byId("game-status");
+const gameScreen = byId("game-screen");
 const canvas = byId("canvas");
+const fullscreenButton = byId("game-fullscreen");
 const returnButton = byId("return-to-launcher");
 
 const gameModules = {
@@ -335,7 +337,52 @@ async function launch(event) {
   let saveTimer;
   let ended = false;
   let saveFailed = false;
-  const gameHint = "Click the game to capture keyboard and mouse.";
+  const keyboard = navigator.keyboard;
+  const canLockKeys = document.fullscreenEnabled && typeof keyboard?.lock === "function";
+  const windowedHint = "Rebind Crouch in the game’s controls to avoid Ctrl+W in windowed play.";
+  const gameHint = "Click the game to capture keyboard and mouse. " +
+    (canLockKeys ? "Use Fullscreen to keep Ctrl+W in the game." : windowedHint);
+
+  function releaseKeyboardOnExit() {
+    if (document.fullscreenElement !== gameScreen) {
+      keyboard.unlock();
+    }
+  }
+
+  async function leaveFullscreen() {
+    if (canLockKeys) {
+      keyboard.unlock();
+    }
+    if (document.fullscreenElement === gameScreen) {
+      await document.exitFullscreen().catch(() => {});
+    }
+  }
+
+  async function enterFullscreen() {
+    fullscreenButton.disabled = true;
+    try {
+      await gameScreen.requestFullscreen();
+      if (!ended && document.fullscreenElement === gameScreen) {
+        // Keep Esc available to the game menu. Holding Esc still exits fullscreen.
+        await keyboard.lock(["KeyA", "KeyD", "KeyS", "KeyW", "Escape"]);
+      }
+      if (ended || document.fullscreenElement !== gameScreen) {
+        await leaveFullscreen();
+        return;
+      }
+      canvas.focus();
+      if (!saveFailed) {
+        showStatus(gameStatus, gameHint);
+      }
+    } catch {
+      await leaveFullscreen();
+      if (!ended && !saveFailed) {
+        showStatus(gameStatus, "Fullscreen keyboard capture failed. " + windowedHint, true);
+      }
+    } finally {
+      fullscreenButton.disabled = false;
+    }
+  }
 
   async function saveWhilePlaying() {
     if (!saves || saves.syncing || ended) {
@@ -362,6 +409,10 @@ async function launch(event) {
     ended = true;
     clearInterval(saveTimer);
     document.removeEventListener("visibilitychange", saveWhilePlaying);
+    gameScreen.removeEventListener("fullscreenchange", releaseKeyboardOnExit);
+    fullscreenButton.removeEventListener("click", enterFullscreen);
+    fullscreenButton.hidden = true;
+    void leaveFullscreen();
     browserAudio?.close();
     byId("invite").hidden = true;
     showStatus(gameStatus, message, failed);
@@ -400,6 +451,7 @@ async function launch(event) {
     showStatus(startStatus, "Starting the game…");
     canvas.width = settings.width;
     canvas.height = settings.height;
+    gameScreen.style.setProperty("--game-aspect-ratio", settings.width / settings.height);
     stage.hidden = false;
 
     await module.default({
@@ -435,6 +487,14 @@ async function launch(event) {
 
     launcher.hidden = true;
     if (!ended) {
+      if (canLockKeys) {
+        fullscreenButton.addEventListener("click", enterFullscreen);
+        gameScreen.addEventListener("fullscreenchange", releaseKeyboardOnExit);
+        fullscreenButton.hidden = false;
+      }
+      if (!saveFailed) {
+        showStatus(gameStatus, gameHint);
+      }
       canvas.focus();
     }
   } catch (error) {
