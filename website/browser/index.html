@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Play NetBlood in your browser</title>
-  <link rel="stylesheet" href="./launcher.css?v=2">
-  <script type="module" src="./launcher.js?v=3"></script>
+  <link rel="stylesheet" href="./launcher.css?v=3">
+  <script type="module" src="./launcher.js?v=4"></script>
 </head>
 <body>
   <main>
@@ -102,6 +102,7 @@
     <section id="game-stage" aria-label="Game" hidden>
       <div class="game-toolbar">
         <p id="game-status" role="status">Click the game to capture keyboard and mouse.</p>
+        <button id="game-fullscreen" type="button" hidden>Fullscreen</button>
         <button id="return-to-launcher" type="button" hidden>Back to launcher</button>
       </div>
       <div id="invite" class="invite field" hidden>
@@ -112,7 +113,9 @@
         </div>
         <p id="native-address" class="hint" hidden></p>
       </div>
-      <canvas id="canvas" tabindex="0" aria-label="Game screen"></canvas>
+      <div id="game-screen">
+        <canvas id="canvas" tabindex="0" aria-label="Game screen"></canvas>
+      </div>
     </section>
   </main>
 </body>
