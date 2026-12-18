@@ -3717,10 +3717,11 @@ void netResetToSinglePlayer(bool resetMenu)
     if (resetMenu)
         gGameMenuMgr.Deactivate();
 }
-void netInitialize(bool bConsole)
+NetInitResult netInitialize(bool bConsole)
 {
     netApplyStunOption();
     NETWORKMODE mode = gNetMode;
+    bool const menuHost = !bConsole && mode == NETWORK_SERVER;
     if (mode != NETWORK_NONE)
     {
         if (gDemo.at1)
@@ -3759,14 +3760,14 @@ void netInitialize(bool bConsole)
     if (mode == NETWORK_NONE)
     {
         netResetToSinglePlayer();
-        return;
+        return NetInitResult::Initialized;
     }
 #ifndef NETCODE_DISABLE
     if (enet_initialize() != 0)
     {
         LOG_F(ERROR, "NET ENet initialization failed");
-        netResetToSinglePlayer();
-        return;
+        netResetToSinglePlayer(!menuHost);
+        return NetInitResult::Failure;
     }
     initialized         = true;
     ENetAddress address = {};
@@ -3774,7 +3775,20 @@ void netInitialize(bool bConsole)
     {
         address.host = ENET_HOST_ANY;
         address.port = gNetPort;
-        host         = enet_host_create(&address, kMaxPlayers + 1, 3, 0, 0);
+        // The menu needs to distinguish bind errors from ENet/socket setup failures.
+        host = enet_host_create(menuHost ? nullptr : &address, kMaxPlayers + 1, 3, 0, 0);
+        if (menuHost && host)
+        {
+            if (enet_socket_bind(host->socket, &address) < 0)
+            {
+                LOG_F(ERROR, "Could not bind the UDP port. The selected port might be already occupied by another program (port %d)", gNetPort);
+                netDeinitialize();
+                netResetToSinglePlayer(false);
+                return NetInitResult::ListenBindFailed;
+            }
+            if (enet_socket_get_address(host->socket, &host->address) < 0)
+                host->address = address;
+        }
         session      = timerGetTicks() ^ uint32_t(timerGetFractionalTicks() * 1000.0) ^ 0x4e424c44u;
         if (!session)
             session = 1;
@@ -3788,7 +3802,8 @@ void netInitialize(bool bConsole)
             netBroadcastPlayerInfo(0);
         }
         rebuildRoster();
-        LOG_F(INFO, "NET server listening UDP port=%d dedicated=%d maxplayers=%d copies=%d", gNetPort, int(gDedicated), gInitialNetPlayers, gNetPacketCopies);
+        if (host)
+            LOG_F(INFO, "NET server listening UDP port=%d dedicated=%d maxplayers=%d copies=%d", gNetPort, int(gDedicated), gInitialNetPlayers, gNetPacketCopies);
     }
     else
     {
@@ -3809,7 +3824,7 @@ void netInitialize(bool bConsole)
     {
         LOG_F(ERROR, "NET socket/resolve failed");
         netDeinitialize();
-        netResetToSinglePlayer();
+        netResetToSinglePlayer(!menuHost);
 #ifdef ENET_IPV4_ONLY
         if (mode == NETWORK_CLIENT && Bstrchr(gNetAddress, ':'))
         {
@@ -3818,7 +3833,7 @@ void netInitialize(bool bConsole)
                       "This Windows XP build supports IPv4 only.\nUse the server's IPv4 address or a hostname with an IPv4 address.");
         }
 #endif
-        return;
+        return NetInitResult::Failure;
     }
     host->checksum           = enet_crc32;
     host->maximumPacketSize  = netwire::MaxPayload + netwire::HeaderSize;
@@ -3835,9 +3850,11 @@ void netInitialize(bool bConsole)
         enet_host_set_intercept(host, interceptServerDatagram);
     }
     startStun();
+    return NetInitResult::Initialized;
 #else
     LOG_F(ERROR, "Networking is disabled in this build");
-    netResetToSinglePlayer();
+    netResetToSinglePlayer(!menuHost);
+    return NetInitResult::Failure;
 #endif
 }
 void netDeinitialize(void)
@@ -3968,9 +3985,9 @@ static void disconnectSession(bool resetMenu)
     ready2send   = false;
     discordPresencePump();
 }
-void netDisconnect()
+void netDisconnect(bool resetMenu)
 {
-    disconnectSession(true);
+    disconnectSession(resetMenu);
 }
 
 static bool startPacketRecording(const char *path, bool automatic);

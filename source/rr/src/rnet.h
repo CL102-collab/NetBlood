@@ -61,6 +61,7 @@ void reject(int player, const std::string& reason);
 void connect(const std::string& address);
 void setPassword(const char* password);
 bool canHost();
+constexpr char ListenPortBindError[] = "Could not bind the UDP port.";
 bool startListen(const std::string& map, int players, int port, const char* password,
                  const rules::HostSettings& settings, std::string& error);
 bool passwordRetryPending();

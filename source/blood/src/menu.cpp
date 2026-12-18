@@ -893,6 +893,7 @@ void SetupNetworkHostMenu(CGameMenuItemChain *pItem);
 void SetupNetworkJoinMenu(CGameMenuItemChain *pItem);
 void NetworkHostGame(CGameMenuItemChain *pItem);
 void NetworkJoinGame(CGameMenuItemChain *pItem);
+static void NetworkHostPortEdited(CGameMenuItemZEdit *, CGameMenuEvent *);
 static void NetworkRetryPassword(CGameMenuItemChain *pItem);
 static void NetworkCancelPassword(CGameMenuItemChain *pItem);
 static void NetworkPasswordEntered(CGameMenuItemZEdit *pItem, CGameMenuEvent *pEvent);
@@ -946,8 +947,11 @@ CGameMenuItemChain itemNetworkJoin("JOIN A GAME", 1, 0, 100, 320, 1, &menuNetwor
 
 CGameMenuItemTitle itemNetworkHostTitle("HOST A GAME", 1, 160, 20, 2038);
 CGameMenuItemSlider itemNetworkHostPlayerNum("MAX PLAYERS:", 3, 66, 70, 180, 1, 2, kMaxPlayers, 1, NULL, -1, -1, kMenuSliderValue);
-CGameMenuItemZEdit itemNetworkHostPort("NETWORK PORT:", 3, 66, 80, 180, zNetPortBuffer, 6, 0, NULL, 0);
+CGameMenuItemZEdit itemNetworkHostPort("NETWORK PORT:", 3, 66, 80, 180, zNetPortBuffer, 6, 0, NetworkHostPortEdited, 0);
 CGameMenuItemChain itemNetworkHostHost("HOST A GAME", 3, 66, 100, 180, 1, NULL, -1, NetworkHostGame, 0);
+static CGameMenuItemText itemNetworkHostError(nullptr, 3, 160, 122, 1);
+static CGameMenuItemText itemNetworkHostErrorDetailFirst(nullptr, 3, 160, 136, 1);
+static CGameMenuItemText itemNetworkHostErrorDetailSecond(nullptr, 3, 160, 148, 1);
 
 CGameMenuItemTitle itemNetworkJoinTitle("JOIN A GAME", 1, 160, 20, 2038);
 CGameMenuItemNetworkEdit itemNetworkJoinAddress("NETWORK ADDRESS:", 70, zNetAddressBuffer, sizeof(zNetAddressBuffer));
@@ -3160,6 +3164,9 @@ void SetupNetworkMenu(void)
     menuNetworkHost.Add(&itemNetworkHostPlayerNum, true);
     menuNetworkHost.Add(&itemNetworkHostPort, false);
     menuNetworkHost.Add(&itemNetworkHostHost, false);
+    menuNetworkHost.Add(&itemNetworkHostError, false);
+    menuNetworkHost.Add(&itemNetworkHostErrorDetailFirst, false);
+    menuNetworkHost.Add(&itemNetworkHostErrorDetailSecond, false);
     menuNetworkHost.Add(&itemBloodQAV, false);
 
     menuNetworkJoin.Add(&itemNetworkJoinTitle, false);
@@ -3177,9 +3184,22 @@ void SetupNetworkMenu(void)
     menuNetworkPassword.Add(&itemBloodQAV, false);
 }
 
+static void SetNetworkHostError(const char* message, const char* detailFirst = nullptr, const char* detailSecond = nullptr)
+{
+    itemNetworkHostError.m_pzText = message;
+    itemNetworkHostErrorDetailFirst.m_pzText = detailFirst;
+    itemNetworkHostErrorDetailSecond.m_pzText = detailSecond;
+}
+
+static void NetworkHostPortEdited(CGameMenuItemZEdit *, CGameMenuEvent *)
+{
+    SetNetworkHostError(nullptr);
+}
+
 void SetupNetworkHostMenu(CGameMenuItemChain *pItem)
 {
     UNREFERENCED_PARAMETER(pItem);
+    SetNetworkHostError(nullptr);
 }
 
 void SetupNetworkJoinMenu(CGameMenuItemChain *pItem)
@@ -3195,34 +3215,40 @@ void NetworkHostGame(CGameMenuItemChain *pItem)
         viewSetMessage("Disconnect before hosting a game");
         return;
     }
-    sndStopSong();
-    FX_StopAllSounds();
-    UpdateDacs(0, true);
-    gNetPlayers = itemNetworkHostPlayerNum.nValue;
-    gNetPort = strtoul(zNetPortBuffer, NULL, 10);
-    if (!gNetPort)
-        gNetPort = kNetDefaultPort;
+    SetNetworkHostError(nullptr);
     if (gDemo.at0 || gDemo.at1)
         gDemo.Close();
-    netDisconnect();
+    netDisconnect(false);
     // netDisconnect resets the previous roster; retain the newly selected capacity.
     gNetPlayers = itemNetworkHostPlayerNum.nValue;
+    gNetPort = strtoul(zNetPortBuffer, nullptr, 10);
+    if (!gNetPort)
+        gNetPort = kNetDefaultPort;
     gNetMode = NETWORK_SERVER;
     gGameOptions.nGameType = kGameTypeCoop;
     gGameOptions.uGameFlags = kGameFlagNone;
-    netInitialize(false);
+    NetInitResult const result = netInitialize(false);
     gGameStarted = false;
     gStartNewGame = false;
+    if (result != NetInitResult::Initialized)
+    {
+        if (result == NetInitResult::ListenBindFailed)
+            SetNetworkHostError("Could not bind the UDP port.",
+                "The selected port might be", "already occupied by another program.");
+        else
+            SetNetworkHostError("Could not start the network server.");
+        return;
+    }
+    sndStopSong();
+    FX_StopAllSounds();
+    UpdateDacs(0, true);
     gMe = gView = &gPlayer[myconnectindex];
     gViewIndex = myconnectindex;
     netBroadcastPlayerInfo(myconnectindex);
     UpdateNetworkMenus();
     gGameMenuMgr.Deactivate();
-    if (netIsServer())
-    {
-        itemNetStartAutoAim.SetTextIndex(0);
-        gGameMenuMgr.Push(&menuNetStart, 1);
-    }
+    itemNetStartAutoAim.SetTextIndex(0);
+    gGameMenuMgr.Push(&menuNetStart, 1);
 }
 
 void NetworkJoinGame(CGameMenuItemChain *pItem)

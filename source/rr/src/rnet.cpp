@@ -1035,7 +1035,7 @@ bool startListen(const std::string& map, int players, int port, const char* pass
     kclose(mapFile);
 
     int const previousCapacity = capacity;
-    if (!bindServer(players, uint16_t(port))) { error = "Could not bind the UDP port."; return false; }
+    if (!bindServer(players, uint16_t(port))) { error = ListenPortBindError; return false; }
     cancelPasswordPrompt();
     setPassword(sessionPassword.c_str());
     rules::setHostSettings(settings);

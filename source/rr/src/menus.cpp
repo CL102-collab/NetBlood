@@ -3480,6 +3480,11 @@ static void Menu_PreDraw(MenuID_t cm, MenuEntry_t *entry, const vec2_t origin)
     case MENU_NETLISTENERROR:
         mgametextcenter(origin.x, origin.y + (82<<16), "Unable to host a game");
         mgametextcenter(origin.x, origin.y + (98<<16), MenuHostError.c_str());
+        if (MenuHostError == rnet::ListenPortBindError)
+        {
+            mgametextcenter(origin.x, origin.y + (112<<16), "The selected port might be already");
+            mgametextcenter(origin.x, origin.y + (122<<16), "occupied by another program.");
+        }
         break;
 
     case MENU_BUYDUKE:
