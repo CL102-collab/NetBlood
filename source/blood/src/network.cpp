@@ -524,6 +524,14 @@ std::string currentStunError() { return stunSetupError.empty() ? stun.error() : 
 
 void startStun()
 {
+#ifdef __EMSCRIPTEN__
+    // The browser service owns the UDP socket and publishes its public address.
+    if (netIsServer() && host && host->address.port)
+    {
+        serverPublicEndpoint = PublicEndpointScheme + numericEndpoint(host->address);
+        masterServer.setPublicPort(host->address.port);
+    }
+#else
     if (!netIsServer() || !*gNetStunServer || !Bstrcasecmp(gNetStunServer, "off")) return;
     std::vector<neturi::Endpoint> names;
     if (!Bstrcasecmp(gNetStunServer, "auto"))
@@ -557,10 +565,12 @@ void startStun()
     // never touches the game/socket, and disconnect need not wait for the OS.
     stunLookupNames = std::move(names);
     beginStunLookup(now);
+#endif
 }
 
 void updateStun()
 {
+#ifndef __EMSCRIPTEN__
     uint32_t const now = timerGetTicks();
     if (stunLookupRetry && now - stunLookupFailedAt >= 30000) beginStunLookup(now);
     if (stunLookup)
@@ -608,6 +618,7 @@ void updateStun()
         if (!error.empty()) LOG_F(WARNING, "NET STUN: %s", error.c_str());
         stunLastError = error;
     }
+#endif
 }
 constexpr int ControlChannel = 0, CommandChannel = 1, SnapshotChannel = 2;
 #endif

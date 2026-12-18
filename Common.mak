@@ -80,6 +80,9 @@ ifeq ($(PLATFORM),WINDOWS)
     EXESUFFIX := .exe
     DLLSUFFIX := .dll
 endif
+ifeq ($(PLATFORM),WEB)
+    EXESUFFIX := .mjs
+endif
 
 
 ##### Makefile meta-settings
@@ -185,6 +188,9 @@ CXX := $(CROSS)g++$(CROSS_SUFFIX)
 ifeq ($(PLATFORM),DARWIN)
     CC := $(CROSS)clang$(CROSS_SUFFIX)
     CXX := $(CROSS)clang++$(CROSS_SUFFIX)
+else ifeq ($(PLATFORM),WEB)
+    CC := emcc
+    CXX := em++
 endif
 
 COBJC := $(CC) -x objective-c
@@ -238,7 +244,12 @@ endif
 
 LLD := 0
 
-ifneq (0,$(CLANG))
+ifeq ($(PLATFORM),WEB)
+    override CLANG := 1
+    override CC := emcc -x c
+    override CXX := em++ -x c++
+    override STRIP :=
+else ifneq (0,$(CLANG))
     ifneq ($(PLATFORM),DARWIN)
         override LLD := 1
     endif
@@ -293,6 +304,8 @@ else ifeq ($(PLATFORM),WII)
     IMPLICIT_ARCH := ppc
 else ifeq ($(PLATFORM),$(filter $(PLATFORM),DINGOO GCW))
     IMPLICIT_ARCH := mipsel
+else ifeq ($(PLATFORM),WEB)
+    IMPLICIT_ARCH := wasm32
 else
     ifneq ($(ARCH),)
         override ARCH := $(subst i486,i386,$(subst i586,i386,$(subst i686,i386,$(strip $(ARCH)))))
@@ -339,6 +352,7 @@ STARTUP_WINDOW ?= 1
 RETAIL_MENU ?= 0
 POLYMER ?= 1
 USE_OPENGL := 1
+USE_WEBGL := 0
 # Native Vulkan uses the shared Polymost scene frontend. Auto-enable when the
 # SDK is available; USE_VULKAN=0 preserves builds without Vulkan development files.
 USE_VULKAN ?= $(shell $(PKG_CONFIG) --exists vulkan 2>/dev/null && echo 1 || echo 0)
@@ -401,6 +415,16 @@ else ifeq ($(PLATFORM),$(filter $(PLATFORM),DINGOO GCW))
     override NOASM := 1
 else ifeq ($(PLATFORM),$(filter $(PLATFORM),BEOS))
     override NOASM := 1
+else ifeq ($(PLATFORM),WEB)
+    override HAVE_GTK2 := 0
+    override HAVE_FLAC := 0
+    override STARTUP_WINDOW := 0
+    override USE_LIBVPX := 0
+    override USE_MIMALLOC := 0
+    override USE_OPENGL := 1
+    override USE_VULKAN := 0
+    override USE_WEBGL := 1
+    override POLYMER := 0
 endif
 
 ifneq (i386,$(strip $(IMPLICIT_ARCH)))
@@ -565,6 +589,15 @@ else ifeq ($(PLATFORM),WII)
     LIBDIRS += -L$(LIBOGC_LIB)
 else ifeq ($(PLATFORM),$(filter $(PLATFORM),DINGOO GCW))
     COMPILERFLAGS += -D__OPENDINGUX__
+else ifeq ($(PLATFORM),WEB)
+    COMMONFLAGS += -pthread -msimd128
+    LINKERFLAGS += -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,worker \
+                   -sPROXY_TO_PTHREAD=1 -sPTHREAD_POOL_SIZE=6 \
+                   -sSTACK_SIZE=4194304 -sINITIAL_MEMORY=134217728 -sALLOW_MEMORY_GROWTH=1 \
+                   -sASYNCIFY=1 -sASYNCIFY_STACK_SIZE=524288 -sEXIT_RUNTIME=1 \
+                   -sFORCE_FILESYSTEM=1 -sEXPORTED_RUNTIME_METHODS=FS \
+                   -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 \
+                   -sOFFSCREENCANVAS_SUPPORT=1 '-sOFFSCREENCANVASES_TO_PTHREAD=\#canvas'
 else ifeq ($(SUBPLATFORM),LINUX)
     # Locate .so files
     LINKERFLAGS += -Wl,-rpath,'$$ORIGIN' -Wl,-z,origin
@@ -638,6 +671,9 @@ ifeq (1,$(LLD))
 endif
 
 ifeq ($(PLATFORM),DARWIN)
+    LF :=
+endif
+ifeq ($(PLATFORM),WEB)
     LF :=
 endif
 
@@ -733,7 +769,9 @@ ifneq (0,$(KRANDDEBUG))
 endif
 
 ifneq (0,$(CLANG))
-    COMMONFLAGS += -frounding-math
+    ifneq ($(PLATFORM),WEB)
+        COMMONFLAGS += -frounding-math
+    endif
 endif
 
 COMMONFLAGS += -fno-strict-aliasing -fno-threadsafe-statics $(F_JUMP_TABLES) $(F_NO_STACK_PROTECTOR)
@@ -870,6 +908,9 @@ endif
 ifneq (0,$(USE_OPENGL))
     COMPILERFLAGS += -DUSE_OPENGL
 endif
+ifneq (0,$(USE_WEBGL))
+    COMPILERFLAGS += -DUSE_WEBGL
+endif
 ifneq (0,$(USE_VULKAN))
     VULKAN_CFLAGS ?= $(shell $(PKG_CONFIG) --cflags vulkan 2>/dev/null)
     # SDL loads the graphics driver's Vulkan runtime on demand. Only the
@@ -948,7 +989,10 @@ ifneq (0,$(HAVE_XMP))
     COMPILERFLAGS += -DHAVE_XMP
 endif
 
-ifeq ($(RENDERTYPE),SDL)
+ifeq ($(PLATFORM),WEB)
+    COMMONFLAGS += -sUSE_SDL=2
+    COMPILERFLAGS += -DSDL_TARGET=2 -DSDL_USEFOLDER
+else ifeq ($(RENDERTYPE),SDL)
     ifeq ($(SDL_TARGET),2)
         SDLCONFIG := sdl2-config
         SDLNAME := SDL2
@@ -1040,7 +1084,7 @@ else ifeq ($(SUBPLATFORM),LINUX)
     LIBS += -lrt -latomic
 endif
 
-ifeq (,$(filter $(PLATFORM),WINDOWS WII))
+ifeq (,$(filter $(PLATFORM),WINDOWS WII WEB))
     ifneq ($(PLATFORM),BSD)
         LIBS += -ldl
     endif

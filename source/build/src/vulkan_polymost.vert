@@ -5,7 +5,9 @@
 
 // The backend enables this only with matching VK_EXT_depth_clip_control
 // viewport state, preserving OpenGL depth rounding where the device supports it.
+#ifndef NBLOOD_WEBGL
 layout(constant_id = 0) const bool negativeOneToOneDepth = false;
+#endif
 
 layout(location = 0) in vec4 a_position;
 layout(location = 1) in vec4 a_color;
@@ -14,7 +16,11 @@ layout(location = 3) in vec4 a_texcoord3;
 layout(location = 4) in vec4 a_texcoord4;
 
 // Keep the member order and types identical to VulkanUniforms.
+#ifdef NBLOOD_WEBGL
+layout(std140) uniform VulkanUniforms
+#else
 layout(set = 0, binding = 0, std140) uniform VulkanUniforms
+#endif
 {
     mat4 modelView;
     mat4 projection;
@@ -34,12 +40,17 @@ layout(set = 0, binding = 0, std140) uniform VulkanUniforms
     uvec4 voxelId;
 } u;
 
-layout(location = 0) out vec4 v_color;
-layout(location = 1) out float v_distance;
-layout(location = 2) out float v_fogDistance;
-layout(location = 3) out vec4 v_texcoord0;
-layout(location = 4) out vec4 v_texcoord3;
-layout(location = 5) out vec4 v_texcoord4;
+#ifdef NBLOOD_WEBGL
+#define VARYING(locationIndex) out
+#else
+#define VARYING(locationIndex) layout(location = locationIndex) out
+#endif
+VARYING(0) vec4 v_color;
+VARYING(1) float v_distance;
+VARYING(2) float v_fogDistance;
+VARYING(3) vec4 v_texcoord0;
+VARYING(4) vec4 v_texcoord3;
+VARYING(5) vec4 v_texcoord4;
 
 void main()
 {
@@ -53,11 +64,15 @@ void main()
     if (u.misc.w == 3.0)
         clipPosition = a_position; // glsurface already submits clip coordinates.
 
+#ifdef NBLOOD_WEBGL
+    gl_Position = clipPosition;
+#else
     // Preserve OpenGL's -w..w clip depth when the extension is active; otherwise
     // convert to Vulkan's default 0..w range. Framebuffer Y points downwards.
     gl_Position = vec4(clipPosition.x, -clipPosition.y,
                        negativeOneToOneDepth ? clipPosition.z : (clipPosition.z + clipPosition.w) * 0.5,
                        clipPosition.w);
+#endif
     gl_PointSize = 1.0;
 
     v_texcoord0 = u.textureMatrix[0] * a_texcoord0;

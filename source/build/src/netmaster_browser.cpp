@@ -7,15 +7,20 @@
 #include "net_random.h"
 #include "netmaster.h"
 #include "netmaster_internal.h"
+#ifdef __EMSCRIPTEN__
+#include "browser_net.h"
+#endif
 #include "../../blood/src/netcountry.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <new>
+#include <sstream>
 #include <utility>
 
 #ifdef _WIN32
@@ -86,6 +91,7 @@ detail::SocketRuntime::~SocketRuntime()
 #endif
 }
 
+#ifndef __EMSCRIPTEN__
 namespace
 {
 using Clock = std::chrono::steady_clock;
@@ -635,5 +641,93 @@ std::vector<Entry> Browser::entries() const
     std::lock_guard<std::mutex> lock(m_job->mutex);
     return m_job->servers;
 }
+#else
+struct Browser::Job
+{
+    Job() : request(browserNetRequestDirectory())
+    {
+        if (request <= 0)
+            failure = "Could not start the browser server directory";
+    }
+
+    ~Job()
+    {
+        if (request > 0)
+            browserNetCancelDirectory(request);
+    }
+
+    void update()
+    {
+        if (request <= 0)
+            return;
+
+        int const size = browserNetPollDirectory(request, buffer.data(), buffer.size());
+        if (size == 0)
+            return;
+        request = 0;
+        if (size < 0 || size > static_cast<int>(buffer.size()))
+        {
+            failure = "Could not load the browser server directory";
+            return;
+        }
+
+        std::istringstream rows(std::string(buffer.data(), size - 1));
+        for (std::string line; std::getline(rows, line);)
+        {
+            std::istringstream columns(line);
+            Entry entry;
+            std::string players, capacity, passworded;
+            if (!std::getline(columns, entry.endpoint, '\t')
+                || !std::getline(columns, entry.info.name, '\t')
+                || !std::getline(columns, entry.info.map, '\t')
+                || !std::getline(columns, entry.info.mode, '\t')
+                || !std::getline(columns, players, '\t')
+                || !std::getline(columns, capacity, '\t')
+                || !std::getline(columns, passworded, '\t')
+                || !std::getline(columns, entry.webSocketUrl)
+                || entry.endpoint.empty() || entry.webSocketUrl.empty())
+                continue;
+            entry.info.players = std::atoi(players.c_str());
+            entry.info.maxPlayers = std::atoi(capacity.c_str());
+            entry.info.passworded = passworded == "1";
+            servers.push_back(std::move(entry));
+        }
+    }
+
+    int request;
+    std::vector<char> buffer = std::vector<char>(128 * 1024);
+    std::string failure;
+    std::vector<Entry> servers;
+};
+
+void Browser::refresh(const Registration&, const char*)
+{
+    cancel();
+    m_job = std::make_shared<Job>();
+}
+
+void Browser::cancel()
+{
+    m_job.reset();
+}
+
+bool Browser::pending() const
+{
+    if (!m_job)
+        return false;
+    m_job->update();
+    return m_job->request > 0;
+}
+
+std::string Browser::error() const
+{
+    return m_job ? m_job->failure : std::string{};
+}
+
+std::vector<Entry> Browser::entries() const
+{
+    return m_job ? m_job->servers : std::vector<Entry>{};
+}
+#endif
 }
 #endif

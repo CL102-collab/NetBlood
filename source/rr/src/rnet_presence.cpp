@@ -275,6 +275,11 @@ uri::Endpoint numericEndpoint(ENetAddress address)
 }
 void startDiscovery()
 {
+#ifdef __EMSCRIPTEN__
+    // The browser service owns this socket, so the bound address is public.
+    if (attached && rnet::server() && attached->address.port)
+        discoveredUri = uri::format(numericEndpoint(attached->address));
+#else
     if (!attached || !rnet::server() || equal(stunServer, "off")) return;
     lookupNames.clear();
     if (equal(stunServer, "auto"))
@@ -300,9 +305,11 @@ void startDiscovery()
     previousIntercept = attached->intercept;
     enet_host_set_intercept(attached, intercept);
     beginLookup(now);
+#endif
 }
 void updateDiscovery()
 {
+#ifndef __EMSCRIPTEN__
     const uint32_t now = timerGetTicks();
     if (retryLookup && now - retryAt >= 30000) beginLookup(now);
     if (lookup)
@@ -348,6 +355,7 @@ void updateDiscovery()
         if (!error.empty()) OSD_Printf("NET STUN: %s\n", error.c_str());
         lastStunError = error;
     }
+#endif
 }
 #else
 std::string stunStatus() { return "networking disabled"; }
@@ -446,6 +454,9 @@ discordrpc::Activity activity()
 }
 void updateDiscord()
 {
+#ifdef __EMSCRIPTEN__
+    return;
+#endif
     auto const wanted = !rnet::dedicated() && discordEnabled ? activeDiscordApplication() : "";
     if (wanted != runningApplication)
     {
@@ -499,6 +510,10 @@ int stunCommand(osdcmdptr_t args)
 int discordCommand(osdcmdptr_t args)
 {
     if (args->numparms) return OSDCMD_SHOWHELP;
+#ifdef __EMSCRIPTEN__
+    OSD_Printf("Discord desktop integration is unavailable in the browser build.\n");
+    return OSDCMD_OK;
+#endif
     auto const applicationId = activeDiscordApplication();
     OSD_Printf("DISCORD status=%s application=%s\n", rnet::dedicated() ? "unavailable on dedicated server"
         : !discordEnabled ? "disabled" : !*applicationId ? "unconfigured" : discordReady ? "connected" : "waiting for Discord desktop",
@@ -510,6 +525,9 @@ int discordCommand(osdcmdptr_t args)
 }
 int registerDiscordCommand(osdcmdptr_t args)
 {
+#ifdef __EMSCRIPTEN__
+    return discordCommand(args);
+#endif
     if (args->numparms) return OSDCMD_SHOWHELP;
     std::string const applicationId = activeDiscordApplication();
     if (!discordrpc::validApplicationId(applicationId))
@@ -777,7 +795,10 @@ const char* stunEndpoint(unsigned& portChanges)
 }
 uint16_t stunPort()
 {
-#ifndef NETCODE_DISABLE
+#if defined(__EMSCRIPTEN__) && !defined(NETCODE_DISABLE)
+    if (rnet::server() && attached)
+        return attached->address.port;
+#elif !defined(NETCODE_DISABLE)
     ENetAddress address{};
     if (rnet::server() && stun.discoveredAddress(address) &&
         IN6_IS_ADDR_V4MAPPED(&address.host))

@@ -15,7 +15,7 @@
 #include "glbuild.h"
 #include "native_renderer.h"
 
-#if defined(USE_VULKAN) || defined(USE_METAL)
+#if defined(USE_VULKAN) || defined(USE_METAL) || defined(USE_WEBGL)
 namespace
 {
 using Matrix = std::array<float, 16>;
@@ -1091,6 +1091,20 @@ void APIENTRY vkfAccum(GLenum operation, GLfloat value)
 GLenum APIENTRY vkfGetError() { return GL_NO_ERROR; } // Invalid commands fail with their operation name.
 const GLubyte *APIENTRY vkfGetString(GLenum which)
 {
+#ifdef USE_WEBGL
+    if (nativeRendererMode() == REND_POLYMOST)
+    {
+        switch (which)
+        {
+            case GL_VENDOR: return reinterpret_cast<const GLubyte *>("NBlood");
+            case GL_RENDERER: return reinterpret_cast<const GLubyte *>(nativeDeviceName());
+            case GL_VERSION: return reinterpret_cast<const GLubyte *>("2.1 NBlood WebGL 2 frontend");
+            case GL_SHADING_LANGUAGE_VERSION: return reinterpret_cast<const GLubyte *>("1.20 built-in materials rendered with GLSL ES 3.00");
+            case GL_EXTENSIONS: return reinterpret_cast<const GLubyte *>("GL_ARB_multitexture GL_ARB_vertex_buffer_object GL_ARB_texture_non_power_of_two");
+            default: fail("string query");
+        }
+    }
+#endif
     switch (which)
     {
         case GL_VENDOR: return reinterpret_cast<const GLubyte *>(nativeRendererMode() == REND_METAL ? "NBlood native Metal" : "NBlood native Vulkan");
@@ -1379,4 +1393,4 @@ void vulkanFrontendUninstall() { nativeFrontendUninstall(); }
 void vulkanFrontendResize(int width, int height) { nativeFrontendResize(width, height); }
 #endif
 #undef FRONTEND_DISPATCH
-#endif // USE_VULKAN || USE_METAL
+#endif // USE_VULKAN || USE_METAL || USE_WEBGL

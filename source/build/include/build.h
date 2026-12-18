@@ -1096,6 +1096,10 @@ static FORCE_INLINE int32_t videoGetRenderMode(void)
 
 static FORCE_INLINE bool videoIsNativeRenderer(int32_t renderer)
 {
+#ifdef USE_WEBGL
+    if (renderer == REND_POLYMOST)
+        return true;
+#endif
     return renderer == REND_VULKAN || renderer == REND_METAL;
 }
 

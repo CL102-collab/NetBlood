@@ -3,7 +3,11 @@
 // Derived from NBlood's polymost1Frag.glsl; retain its material arithmetic.
 // Vulkan adaptation Copyright (C) 2026 NBlood contributors.
 
+#ifdef NBLOOD_WEBGL
+layout(std140) uniform VulkanUniforms
+#else
 layout(set = 0, binding = 0, std140) uniform VulkanUniforms
+#endif
 {
     mat4 modelView;
     mat4 projection;
@@ -23,20 +27,29 @@ layout(set = 0, binding = 0, std140) uniform VulkanUniforms
     uvec4 voxelId;
 } u;
 
-layout(set = 0, binding = 1) uniform sampler2D s_texture;
-layout(set = 0, binding = 2) uniform sampler2D s_palswap;
-layout(set = 0, binding = 3) uniform sampler2D s_palette;
-layout(set = 0, binding = 4) uniform sampler2D s_detail;
-layout(set = 0, binding = 5) uniform sampler2D s_glow;
+#ifdef NBLOOD_WEBGL
+#define SAMPLER(bindingIndex) uniform sampler2D
+#define VARYING(locationIndex) in
+#else
+#define SAMPLER(bindingIndex) layout(set = 0, binding = bindingIndex) uniform sampler2D
+#define VARYING(locationIndex) layout(location = locationIndex) in
+#endif
+SAMPLER(1) s_texture;
+SAMPLER(2) s_palswap;
+SAMPLER(3) s_palette;
+SAMPLER(4) s_detail;
+SAMPLER(5) s_glow;
 
-layout(location = 0) in vec4 v_color;
-layout(location = 1) in float v_distance;
-layout(location = 2) in float v_fogDistance;
-layout(location = 3) in vec4 v_texcoord0;
-layout(location = 4) in vec4 v_texcoord3;
-layout(location = 5) in vec4 v_texcoord4;
+VARYING(0) vec4 v_color;
+VARYING(1) float v_distance;
+VARYING(2) float v_fogDistance;
+VARYING(3) vec4 v_texcoord0;
+VARYING(4) vec4 v_texcoord3;
+VARYING(5) vec4 v_texcoord4;
 layout(location = 0) out vec4 fragColor;
+#ifndef NBLOOD_WEBGL
 layout(location = 1) out uint fragVoxelId;
+#endif
 
 const float c_basepalScale = 255.0 / 256.0;
 const float c_basepalOffset = 0.5 / 256.0;
@@ -193,5 +206,7 @@ void main()
     if (u.misc.z != 0.0 && !alphaTest(color.a))
         discard;
     fragColor = color;
+#ifndef NBLOOD_WEBGL
     fragVoxelId = u.voxelId.x;
+#endif
 }

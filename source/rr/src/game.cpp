@@ -23,6 +23,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #define game_c_
 
 #include "duke3d.h"
+#include "browser_startup.h"
 #include "rnet.h"
 #include "rnet_prediction.h"
 #include "rnet_snapshot.h"
@@ -8661,6 +8662,14 @@ EDUKE32_STATIC_ASSERT(sizeof(DukePlayer_t)%4 == 0);
 
 int app_main(int argc, char const * const * argv)
 {
+#ifdef __EMSCRIPTEN__
+    browser::VideoOptions browserVideo;
+    if (!browserVideo.parse(argc, argv))
+    {
+        LOG_F(ERROR, "Invalid browser video mode. Expected WIDTHxHEIGHTxBPP.");
+        return 2;
+    }
+#endif
     int networkExit = 0;
     if (rnet::earlyArguments(argc, argv, networkExit)) return networkExit;
     bool const addonRestart = rnet::content::restartActive();
@@ -8822,12 +8831,14 @@ int app_main(int argc, char const * const * argv)
     if (Bstrcmp(g_setupFileName, SETUPFILENAME))
         initprintf("Using config file \"%s\".\n",g_setupFileName);
 
+#ifndef __EMSCRIPTEN__
     if (!rnet::dedicated() && !rnet::presence::externalLaunch() && !rnet::content::restartActive())
     {
         std::string error;
         if (!rnet::uri::ensureHandlerRegistered(error))
             LOG_F(WARNING, "Connection link registration: %s", error.c_str());
     }
+#endif
 
     G_ScanGroups();
 
@@ -9048,6 +9059,9 @@ int app_main(int argc, char const * const * argv)
 
     if (!rnet::dedicated())
     {
+#ifdef __EMSCRIPTEN__
+        browserVideo.apply(ud.setup);
+#endif
         if (videoSetGameMode(ud.setup.fullscreen, ud.setup.xdim, ud.setup.ydim, ud.setup.bpp, ud.detail) < 0)
         {
             initprintf("Failure setting video mode %dx%dx%d %s! Trying next mode...\n", ud.setup.xdim, ud.setup.ydim,

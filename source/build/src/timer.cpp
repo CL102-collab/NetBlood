@@ -29,7 +29,7 @@
 
 EDUKE32_STATIC_ASSERT(CLOCK_FREQ <= 1000000000ULL && CLOCK_FREQ >= 1000000ULL);
 
-#ifdef CLOCK_MONOTONIC_RAW
+#if defined(CLOCK_MONOTONIC_RAW) && !defined(__EMSCRIPTEN__)
 # define CLOCK_TYPE CLOCK_MONOTONIC_RAW
 #else
 # define CLOCK_TYPE CLOCK_MONOTONIC
@@ -122,6 +122,19 @@ double   timerGetFractionalTicks(void) { return timerGetTicks<double>(1000.0); }
 ATTRIBUTE((flatten)) void timerUpdateClock(void)
 {
     if (!clockTicksPerSecond) return;
+
+#ifdef __EMSCRIPTEN__
+    // Duke's timer callback polls input. If that poll yields to the browser,
+    // enough time can pass to invoke the callback recursively on resumption.
+    static bool updating;
+    if (updating) return;
+    struct UpdateGuard
+    {
+        explicit UpdateGuard(bool& active) : active(active) { active = true; }
+        ~UpdateGuard() { active = false; }
+        bool& active;
+    } const guard(updating);
+#endif
 
     auto time = timerGetNanoTicks();
     auto ld   = lldiv((time - clockLastSampleTime) * clockTicksPerSecond, timerGetNanoTickRate());

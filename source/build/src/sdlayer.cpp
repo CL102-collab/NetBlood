@@ -2,6 +2,9 @@
 // Use SDL 1.2 or 2.0 from http://www.libsdl.org
 
 #include <signal.h>
+#ifdef __EMSCRIPTEN__
+# include <emscripten.h>
+#endif
 
 #include "a.h"
 #include "build.h"
@@ -188,6 +191,9 @@ int32_t wm_msgbox(const char *name, const char *fmt, ...)
 #elif defined EDUKE32_TOUCH_DEVICES
     LOG_F(INFO, "wm_msgbox called. Message: %s: %s",name,buf);
     return 0;
+#elif defined __EMSCRIPTEN__
+    LOG_F(INFO, "%s: %s", name ? name : "Game", buf);
+    return 0;
 #elif defined GEKKO
     puts(buf);
     return 0;
@@ -240,6 +246,9 @@ int32_t wm_ynbox(const char *name, const char *fmt, ...)
 #elif defined EDUKE32_TOUCH_DEVICES
     LOG_F(WARNING, "wm_ynbox called, this is bad! Message: %s: %s",name,buf);
     LOG_F(INFO, "Returning false..");
+    return 0;
+#elif defined __EMSCRIPTEN__
+    LOG_F(WARNING, "%s: %s", name ? name : "Game", buf);
     return 0;
 #elif defined GEKKO
     puts(buf);
@@ -337,7 +346,7 @@ void wm_setapptitle(const char *name)
 //
 
 /* XXX: libexecinfo could be used on systems without gnu libc. */
-#if !defined _WIN32 && defined __GNUC__ && !defined __OpenBSD__ && !(defined __APPLE__ && defined __BIG_ENDIAN__) && !defined GEKKO && !defined EDUKE32_TOUCH_DEVICES && !defined __OPENDINGUX__
+#if !defined _WIN32 && defined __GNUC__ && !defined __OpenBSD__ && !(defined __APPLE__ && defined __BIG_ENDIAN__) && !defined GEKKO && !defined EDUKE32_TOUCH_DEVICES && !defined __OPENDINGUX__ && !defined __EMSCRIPTEN__
 # define PRINTSTACKONSEGV 1
 # include <execinfo.h>
 #endif
@@ -657,7 +666,7 @@ static int sdlayer_checkvsync(int checkSync)
 
 int32_t videoSetVsync(int32_t newSync)
 {
-#if defined(USE_VULKAN) || defined(USE_METAL)
+#if defined(USE_VULKAN) || defined(USE_METAL) || defined(USE_WEBGL)
     if (nativeActive())
     {
         nativeSetVsync(newSync);
@@ -797,7 +806,7 @@ int32_t initsystem(void)
 
     if (!novideo)
     {
-#ifdef USE_OPENGL
+#if defined USE_OPENGL && !defined USE_WEBGL
         if (SDL_GL_LoadLibrary(0))
         {
             LOG_F(ERROR, "Failed loading OpenGL driver: %s; all OpenGL modes are unavailable.", SDL_GetError());
@@ -841,7 +850,7 @@ void uninitsystem(void)
     destroy_window_resources();
 
 #ifdef USE_OPENGL
-# if SDL_MAJOR_VERSION >= 2
+# if SDL_MAJOR_VERSION >= 2 && !defined USE_WEBGL
     SDL_GL_UnloadLibrary();
 # endif
 #endif
@@ -1630,9 +1639,13 @@ static void destroy_window_resources()
         polymost_contextReset();
     }
 #endif
-#if defined(USE_VULKAN) || defined(USE_METAL)
+#if defined(USE_VULKAN) || defined(USE_METAL) || defined(USE_WEBGL)
     if (nativeActive())
     {
+#ifdef USE_WEBGL
+        if (bpp == 8)
+            glsurface_destroy();
+#endif
         nativeFrontendUninstall();
         nativeDestroy();
     }
@@ -1715,10 +1728,14 @@ void engineSetupImGui(void)
 #ifdef USE_OPENGL
     if (nativeActive())
     {
+#ifdef USE_WEBGL
+        ImGui_ImplSDL2_InitForOpenGL(sdl_window, sdl_context);
+#else
         if (nativeRendererMode() == REND_METAL)
             ImGui_ImplSDL2_InitForMetal(sdl_window);
         else
             ImGui_ImplSDL2_InitForVulkan(sdl_window);
+#endif
     }
     else
     {
@@ -1728,7 +1745,7 @@ void engineSetupImGui(void)
 #endif
 
     g_ImGui_IO->Fonts->AddFontDefault();
-#if defined(USE_VULKAN) || defined(USE_METAL)
+#if defined(USE_VULKAN) || defined(USE_METAL) || defined(USE_WEBGL)
     if (nativeActive())
     {
         unsigned char *pixels;
@@ -1739,7 +1756,11 @@ void engineSetupImGui(void)
         glBindTexture(GL_TEXTURE_2D, texture);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         g_ImGui_IO->Fonts->SetTexID((ImTextureID)(uintptr_t)texture);
+#ifdef USE_WEBGL
+        g_ImGui_IO->BackendRendererName = "NBlood WebGL 2";
+#else
         g_ImGui_IO->BackendRendererName = nativeRendererMode() == REND_METAL ? "NBlood native Metal" : "NBlood native Vulkan";
+#endif
         g_ImGui_IO->BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
     }
 #endif
@@ -1831,7 +1852,7 @@ int32_t setvideomode_sdlcommon(int32_t *x, int32_t *y, int32_t c, int32_t fs, in
     return 1;
 }
 
-#if defined(USE_VULKAN) || defined(USE_METAL)
+#if defined(USE_VULKAN) || defined(USE_METAL) || defined(USE_WEBGL)
 static vec2_t nativeScaledSize(int width, int height, int requestedScale, bool fullscreen)
 {
     int const scale = videoClampUpscaleFactor(requestedScale, height);
@@ -1861,7 +1882,7 @@ int setvideomode_sdlcommonpost(int32_t x, int32_t y, int32_t c, int32_t fs, int3
 #endif
 
     // save the current system gamma to determine if gamma is available
-#ifndef EDUKE32_GLES
+#if !defined EDUKE32_GLES && !defined USE_WEBGL
     if (!gammabrightness)
     {
         if (nogl)
@@ -1901,6 +1922,11 @@ int setvideomode_sdlcommonpost(int32_t x, int32_t y, int32_t c, int32_t fs, int3
     else
 #endif
         refreshfreq = desktopmode.refresh_rate;
+#ifdef USE_WEBGL
+    // SDL's virtual browser display does not report a refresh rate.
+    if (refreshfreq <= 0.)
+        refreshfreq = 60.;
+#endif
 
     int const matchedResolution = (desktopmode.w == x && desktopmode.h == y);
     int const borderless = (r_borderless == 1 || (r_borderless == 2 && matchedResolution)) ? SDL_WINDOW_BORDERLESS : 0;
@@ -1948,7 +1974,7 @@ int setvideomode_sdlcommonpost(int32_t x, int32_t y, int32_t c, int32_t fs, int3
     SDL_FlushEvent(SDL_WINDOWEVENT);
 #endif
 
-#if defined(USE_VULKAN) || defined(USE_METAL)
+#if defined(USE_VULKAN) || defined(USE_METAL) || defined(USE_WEBGL)
     if (nativeActive())
     {
         vec2_t windowSize;
@@ -2010,12 +2036,45 @@ int32_t videoSetMode(int32_t x, int32_t y, int32_t c, int32_t fs, int32_t reques
 
     int const matchedResolution = (desktopmode.w == x && desktopmode.h == y);
     int const borderless = (r_borderless == 1 || (r_borderless == 2 && matchedResolution)) ? SDL_WINDOW_BORDERLESS : 0;
-    Uint32 const windowFlags = SDL_WINDOW_RESIZABLE | (fs ? SDL_WINDOW_FULLSCREEN_DESKTOP : borderless);
+    Uint32 windowFlags = fs ? SDL_WINDOW_FULLSCREEN_DESKTOP : borderless;
+#ifndef USE_WEBGL
+    windowFlags |= SDL_WINDOW_RESIZABLE;
+#endif
     vec2_t const windowSize = fs ? vec2_t{ desktopmode.w, desktopmode.h } : vec2_t{ x, y };
     int const centered = (int)SDL_WINDOWPOS_CENTERED_DISPLAY(display);
     bool const useSavedPosition = !fs && g_windowPosValid;
     vec2_t const windowPosition = useSavedPosition ? g_windowPos : vec2_t{ centered, centered };
 
+#ifdef USE_WEBGL
+    {
+        // SDL owns the window and input callbacks. The renderer creates its
+        // own context on the worker because SDL's EGL path runs on the page.
+        sdl_window = SDL_CreateWindow("", windowPosition.x, windowPosition.y, windowSize.x, windowSize.y,
+                                      windowFlags);
+
+        vec2_t const renderSize = nativeScaledSize(x, y, requestedScale, fs != 0);
+        if (!sdl_window ||
+            !nativeCreate(REND_POLYMOST, sdl_window, windowSize.x, windowSize.y, vsync_renderlayer, renderSize.x, renderSize.y))
+        {
+            LOG_F(ERROR, "Unable to initialize the WebGL 2 canvas: %s", SDL_GetError());
+            destroy_window_resources();
+            return -1;
+        }
+        nogl = 0;
+        nativeFrontendInstall(renderSize.x ? renderSize.x : x, renderSize.y ? renderSize.y : y);
+        glinfo = {};
+        glinfo.vendor = "NBlood";
+        glinfo.renderer = nativeDeviceName();
+        glinfo.version = "WebGL 2";
+        glinfo.extensions = "GL_ARB_multitexture GL_ARB_shader_objects GL_ARB_texture_non_power_of_two GL_ARB_shader_texture_lod";
+        glinfo.glsl = glinfo.multitex = glinfo.texnpot = glinfo.bgra = 1;
+        glinfo.maxTextureSize = nativeMaxTextureSize();
+        glinfo.maxanisotropy = 1.f;
+        glinfo.filled = 1;
+        glinfo.vsync = 1;
+        engineSetupImGui();
+    }
+#else
 #if defined(USE_VULKAN) || defined(USE_METAL)
     if (c > 8 && videoIsNativeRenderer(glrendmode))
     {
@@ -2134,6 +2193,7 @@ int32_t videoSetMode(int32_t x, int32_t y, int32_t c, int32_t fs, int32_t reques
         if (!sdl_surface)
             SDL2_VIDEO_ERR("SDL_GetWindowSurface");
     }
+#endif
 
     if (setvideomode_sdlcommonpost(x, y, c, fs, regrab, requestedScale))
         return -1;
@@ -2263,7 +2323,7 @@ void videoEndDrawing(void)
 extern "C" void AndroidDrawControls();
 #endif
 
-#if defined(USE_VULKAN) || defined(USE_METAL)
+#if defined(USE_VULKAN) || defined(USE_METAL) || defined(USE_WEBGL)
 static void nativeDrawImGui(ImDrawData const *data)
 {
     if (!data || data->DisplaySize.x <= 0 || data->DisplaySize.y <= 0)
@@ -2354,12 +2414,17 @@ void videoShowFrame(int32_t w)
     if (mobile_halted) return;
 #endif
 
-#if defined(USE_VULKAN) || defined(USE_METAL)
+#if defined(USE_VULKAN) || defined(USE_METAL) || defined(USE_WEBGL)
     if (nativeActive())
     {
-        if (palfadedelta)
-            fullscreen_tint_gl(palfadergb.r, palfadergb.g, palfadergb.b, palfadedelta);
-        fullscreen_tint_gl_blood();
+        if (bpp > 8)
+        {
+            if (palfadedelta)
+                fullscreen_tint_gl(palfadergb.r, palfadergb.g, palfadergb.b, palfadedelta);
+            fullscreen_tint_gl_blood();
+        }
+        else
+            glsurface_blitBuffer();
         if (g_ImGuiFrameActive)
         {
             ImGui::Render();
@@ -2369,11 +2434,16 @@ void videoShowFrame(int32_t w)
         videoCapturePendingScreenshot();
         if (!nativePresent())
         {
-            LOG_F(ERROR, "Native %s presentation failed.", nativeRendererMode() == REND_METAL ? "Metal" : "Vulkan");
+            LOG_F(ERROR, "%s presentation failed.", glinfo.version);
             quitevent = 1;
         }
         if (w != -1)
-            polymost_resetState();
+        {
+            if (bpp > 8)
+                polymost_resetState();
+            else
+                glsurface_refresh();
+        }
         MicroProfileFlip();
         return;
     }
@@ -3231,6 +3301,17 @@ int32_t handleevents_pollsdl(void)
 
 int32_t handleevents(void)
 {
+#ifdef __EMSCRIPTEN__
+    // Blocking menu and network loops must let the game's worker dispatch
+    // browser input and messages even when they are not presenting a frame.
+    static double nextYield = 0;
+    double const now = emscripten_get_now();
+    if (now >= nextYield)
+    {
+        nextYield = now + 8;
+        emscripten_sleep(0);
+    }
+#endif
 #ifdef __ANDROID__
     if (mobile_halted) return 0;
 #endif
