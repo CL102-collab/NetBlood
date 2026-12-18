@@ -341,11 +341,12 @@ async function launch(event) {
   const canLockKeys = document.fullscreenEnabled && typeof keyboard?.lock === "function";
   const windowedHint = "Rebind Crouch in the game’s controls to avoid Ctrl+W in windowed play.";
   const gameHint = "Click the game to capture keyboard and mouse. " +
-    (canLockKeys ? "Use Fullscreen to keep Ctrl+W in the game." : windowedHint);
+    (canLockKeys ? "Use Fullscreen or Alt+Enter to keep Ctrl+W in the game." : windowedHint);
 
   function releaseKeyboardOnExit() {
     if (document.fullscreenElement !== gameScreen) {
       keyboard.unlock();
+      canvas.focus();
     }
   }
 
@@ -358,9 +359,16 @@ async function launch(event) {
     }
   }
 
-  async function enterFullscreen() {
+  async function toggleFullscreen() {
+    if (fullscreenButton.disabled) {
+      return;
+    }
     fullscreenButton.disabled = true;
     try {
+      if (document.fullscreenElement === gameScreen) {
+        await leaveFullscreen();
+        return;
+      }
       await gameScreen.requestFullscreen();
       if (!ended && document.fullscreenElement === gameScreen) {
         // Keep Esc available to the game menu. Holding Esc still exits fullscreen.
@@ -381,6 +389,18 @@ async function launch(event) {
       }
     } finally {
       fullscreenButton.disabled = false;
+    }
+  }
+
+  function handleFullscreenShortcut(event) {
+    if (event.key !== "Enter" || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+      return;
+    }
+    event.preventDefault();
+    // Keep the game from also handling the fullscreen shortcut as an Enter press.
+    event.stopPropagation();
+    if (!event.repeat) {
+      void toggleFullscreen();
     }
   }
 
@@ -410,7 +430,8 @@ async function launch(event) {
     clearInterval(saveTimer);
     document.removeEventListener("visibilitychange", saveWhilePlaying);
     gameScreen.removeEventListener("fullscreenchange", releaseKeyboardOnExit);
-    fullscreenButton.removeEventListener("click", enterFullscreen);
+    fullscreenButton.removeEventListener("click", toggleFullscreen);
+    canvas.removeEventListener("keydown", handleFullscreenShortcut);
     fullscreenButton.hidden = true;
     void leaveFullscreen();
     browserAudio?.close();
@@ -488,7 +509,8 @@ async function launch(event) {
     launcher.hidden = true;
     if (!ended) {
       if (canLockKeys) {
-        fullscreenButton.addEventListener("click", enterFullscreen);
+        fullscreenButton.addEventListener("click", toggleFullscreen);
+        canvas.addEventListener("keydown", handleFullscreenShortcut);
         gameScreen.addEventListener("fullscreenchange", releaseKeyboardOnExit);
         fullscreenButton.hidden = false;
       }
