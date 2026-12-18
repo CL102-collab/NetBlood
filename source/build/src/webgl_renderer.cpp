@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "video_present.h"
+#include "webgl_profile.h"
 #include "webgl_renderer.h"
 
 namespace
@@ -36,6 +37,16 @@ struct TextureUnit
     NativeSamplerState settings = {};
 };
 
+struct PendingDraw
+{
+    unsigned first, count;
+    NativeDrawState state;
+};
+
+// Bound staging memory while allowing many small Polymost draws per upload.
+constexpr unsigned kBatchVertices = 16384;
+constexpr unsigned kBatchDraws = 512;
+
 struct Renderer
 {
     SDL_Window *window = nullptr;
@@ -46,11 +57,17 @@ struct Renderer
     unsigned activeTextureUnit = 0;
     bool drawStateValid = false;
     NativeDrawState drawState = {};
+    bool uniformsValid = false;
+    NativeUniforms uploadedUniforms = {};
+    std::vector<NativeVertex> pendingVertices;
+    std::vector<PendingDraw> pendingDraws;
     std::array<TextureUnit, 5> units;
     std::map<uint32_t, Texture> textures;
 };
 
 Renderer renderer;
+WebGLProfile profile;
+int profileWarmup = -1;
 
 GLuint compileShader(GLenum type, const char *path)
 {
@@ -246,6 +263,69 @@ void bindSampler(unsigned unit, const NativeSamplerState &state)
         glSamplerParameteri(textureUnit.sampler, GL_TEXTURE_WRAP_T, clampToEdge(state.wrapT));
     previous = state;
 }
+
+void uploadVertices(const NativeVertex *vertices, size_t count, WebGLProfile::Frame *sample)
+{
+    size_t const bytes = count * sizeof(*vertices);
+    glBufferData(GL_ARRAY_BUFFER, bytes, vertices, GL_STREAM_DRAW);
+    if (sample)
+    {
+        ++sample->vertexUploadCalls;
+        sample->vertexUploadBytes += bytes;
+    }
+}
+
+void drawVertices(unsigned first, unsigned count, const NativeDrawState &state, WebGLProfile::Frame *sample)
+{
+    applyState(state);
+    for (unsigned unit = 0; unit < renderer.units.size(); ++unit)
+        bindSampler(unit, state.samplers[unit]);
+    if (!renderer.uniformsValid || std::memcmp(&renderer.uploadedUniforms, &state.uniforms, sizeof(state.uniforms)))
+    {
+        glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(state.uniforms), &state.uniforms);
+        renderer.uploadedUniforms = state.uniforms;
+        renderer.uniformsValid = true;
+        if (sample)
+        {
+            ++sample->uniformUploadCalls;
+            sample->uniformUploadBytes += sizeof(state.uniforms);
+        }
+    }
+    glDrawArrays(state.topology, first, count);
+    if (sample)
+        ++sample->draws;
+}
+
+void flushDraws()
+{
+    if (renderer.pendingDraws.empty())
+        return;
+
+    auto *const sample = profile.beginWork();
+    double const start = sample ? emscripten_get_now() : 0;
+    uploadVertices(renderer.pendingVertices.data(), renderer.pendingVertices.size(), sample);
+    for (auto const &draw : renderer.pendingDraws)
+        drawVertices(draw.first, draw.count, draw.state, sample);
+    renderer.pendingDraws.clear();
+    renderer.pendingVertices.clear();
+    if (sample)
+        sample->submitMs += emscripten_get_now() - start;
+}
+
+bool canMerge(const PendingDraw &previous, unsigned count, const NativeDrawState &state)
+{
+    // Joining incomplete lists could create a primitive across the draw boundary.
+    unsigned primitiveSize;
+    switch (state.topology)
+    {
+        case GL_TRIANGLES: primitiveSize = 3; break;
+        case GL_LINES: primitiveSize = 2; break;
+        case GL_POINTS: primitiveSize = 1; break;
+        default: return false;
+    }
+    return previous.count % primitiveSize == 0 && count % primitiveSize == 0 &&
+           std::memcmp(&previous.state, &state, sizeof(state)) == 0;
+}
 } // namespace
 
 bool webglCreate(SDL_Window *window, int width, int height)
@@ -312,7 +392,11 @@ bool webglCreate(SDL_Window *window, int width, int height)
     uint8_t const white[] = { 255, 255, 255, 255 };
     webglUploadTexture(0, 0, 1, 1, white);
     if (webglResize(width, height))
+    {
+        if (profileWarmup >= 0)
+            profile.start(renderer.context, static_cast<unsigned>(profileWarmup));
         return true;
+    }
     webglDestroy();
     return false;
 }
@@ -321,6 +405,7 @@ void webglDestroy()
 {
     if (!renderer.window)
         return;
+    profile.reset();
     releaseRenderTarget();
     for (auto const &entry : renderer.textures)
         glDeleteTextures(1, &entry.second.object);
@@ -349,6 +434,7 @@ bool webglResize(int width, int height)
         return false;
     }
 
+    flushDraws();
     releaseRenderTarget();
     glGenFramebuffers(1, &renderer.framebuffer);
     glGenRenderbuffers(1, &renderer.color);
@@ -383,12 +469,15 @@ bool webglResize(int width, int height)
 
 bool webglPresent()
 {
+    flushDraws();
     int width, height;
     if (emscripten_webgl_get_drawing_buffer_size(renderer.context, &width, &height) != EMSCRIPTEN_RESULT_SUCCESS)
         return false;
     if (width <= 0 || height <= 0)
         return true;
 
+    auto *const sample = profile.beginWork();
+    double const presentStart = sample ? emscripten_get_now() : 0;
     auto const rect = videoGetPresentationRect(width, height, renderer.width, renderer.height);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
     glDisable(GL_SCISSOR_TEST);
@@ -400,30 +489,63 @@ bool webglPresent()
     }
     glBlitFramebuffer(0, 0, renderer.width, renderer.height, rect.x, rect.y, rect.x + rect.width, rect.y + rect.height,
                       GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    profile.endGpuFrame(sample);
     // The game worker draws outside a requestAnimationFrame callback.
     // Submit the completed canvas blit before it returns to the event loop.
     glFlush();
     auto const presentResult = emscripten_webgl_commit_frame();
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, renderer.framebuffer);
     renderer.drawStateValid = false;
+    profile.present(renderer.width, renderer.height, presentStart);
     return presentResult == EMSCRIPTEN_RESULT_SUCCESS;
 }
 
-void webglFinish() { glFinish(); }
-void webglFlush() { glFlush(); }
+void webglFinish()
+{
+    flushDraws();
+    glFinish();
+}
+
+void webglFlush()
+{
+    flushDraws();
+    glFlush();
+}
 
 void webglDraw(const NativeVertex *vertices, unsigned count, const NativeDrawState &state)
 {
-    applyState(state);
-    for (unsigned unit = 0; unit < renderer.units.size(); ++unit)
-        bindSampler(unit, state.samplers[unit]);
-    glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(state.uniforms), &state.uniforms);
-    glBufferData(GL_ARRAY_BUFFER, size_t(count) * sizeof(*vertices), vertices, GL_STREAM_DRAW);
-    glDrawArrays(state.topology, 0, count);
+    if (!count)
+        return;
+    if (count > kBatchVertices - renderer.pendingVertices.size() || renderer.pendingDraws.size() == kBatchDraws)
+        flushDraws();
+
+    auto *const sample = profile.beginWork();
+    double const start = sample ? emscripten_get_now() : 0;
+    if (count > kBatchVertices)
+    {
+        uploadVertices(vertices, count, sample);
+        drawVertices(0, count, state, sample);
+    }
+    else
+    {
+        unsigned const first = static_cast<unsigned>(renderer.pendingVertices.size());
+        renderer.pendingVertices.insert(renderer.pendingVertices.end(), vertices, vertices + count);
+        if (!renderer.pendingDraws.empty() && canMerge(renderer.pendingDraws.back(), count, state))
+            renderer.pendingDraws.back().count += count;
+        else
+            renderer.pendingDraws.push_back({ first, count, state });
+    }
+    if (sample)
+    {
+        sample->submitMs += emscripten_get_now() - start;
+        ++sample->submits;
+    }
 }
 
 void webglClear(uint32_t mask, const float color[4], float depth, uint32_t stencil, const NativeDrawState &state)
 {
+    flushDraws();
+    profile.beginWork();
     applyState(state);
     glClearColor(color[0], color[1], color[2], color[3]);
     glClearDepthf(depth);
@@ -433,6 +555,9 @@ void webglClear(uint32_t mask, const float color[4], float depth, uint32_t stenc
 
 void webglUploadTexture(uint32_t id, int level, int width, int height, const uint8_t *rgba)
 {
+    flushDraws();
+    auto *const sample = profile.beginWork();
+    double const start = sample ? emscripten_get_now() : 0;
     auto &texture = renderer.textures[id];
     if (!texture.object)
     {
@@ -442,12 +567,28 @@ void webglUploadTexture(uint32_t id, int level, int width, int height, const uin
     bindTexture(0, texture.object);
     glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     texture.lastLevel = level == 0 ? 0 : std::max(level, texture.lastLevel);
+    if (sample)
+    {
+        sample->textureUploadMs += emscripten_get_now() - start;
+        ++sample->textureUploadCalls;
+        if (rgba)
+            sample->textureUploadBytes += size_t(width) * height * 4;
+    }
 }
 
 void webglUploadTextureRegion(uint32_t id, int level, int x, int y, int width, int height, const uint8_t *rgba)
 {
+    flushDraws();
+    auto *const sample = profile.beginWork();
+    double const start = sample ? emscripten_get_now() : 0;
     bindTexture(0, renderer.textures.at(id).object);
     glTexSubImage2D(GL_TEXTURE_2D, level, x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    if (sample)
+    {
+        sample->textureUploadMs += emscripten_get_now() - start;
+        ++sample->textureUploadCalls;
+        sample->textureUploadBytes += size_t(width) * height * 4;
+    }
 }
 
 void webglDeleteTexture(uint32_t id)
@@ -455,6 +596,7 @@ void webglDeleteTexture(uint32_t id)
     auto const it = renderer.textures.find(id);
     if (it == renderer.textures.end())
         return;
+    flushDraws();
     for (auto &unit : renderer.units)
         if (unit.texture == it->second.object)
             unit.texture = 0;
@@ -466,6 +608,7 @@ bool webglReadPixels(int x, int y, int width, int height, uint8_t *rgba)
 {
     if (x < 0 || y < 0 || width < 0 || height < 0 || x > renderer.width - width || y > renderer.height - height)
         return false;
+    flushDraws();
     glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     return true;
 }
@@ -476,4 +619,9 @@ const char *webglDeviceName()
 }
 
 int webglMaxTextureSize() { return renderer.maxTextureSize; }
+
+void webglEnableProfiling(unsigned warmupFrames)
+{
+    profileWarmup = static_cast<int>(warmupFrames);
+}
 #endif

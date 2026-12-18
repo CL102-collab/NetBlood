@@ -331,6 +331,10 @@ async function launch(event) {
   const settings = {game: selectedGame, renderer: renderer.value, width, height};
   const bpp = settings.renderer === "webgl" ? 32 : 8;
   const args = ["-usecwd", "-web-video", [settings.width, settings.height, bpp].join("x")];
+  const profile = new URLSearchParams(location.search).get("webgl-profile");
+  if (bpp === 32 && profile !== null) {
+    args.push(profile ? "-webgl-profile=" + profile : "-webgl-profile");
+  }
   let connection;
   let browserAudio;
   let saves;

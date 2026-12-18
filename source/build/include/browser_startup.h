@@ -3,6 +3,9 @@
 
 #ifdef __EMSCRIPTEN__
 #include "build.h"
+#ifdef USE_WEBGL
+#include "webgl_renderer.h"
+#endif
 
 #include <cstdlib>
 #include <cstring>
@@ -20,6 +23,23 @@ struct VideoOptions
         arguments.push_back(argv[0]);
         for (int i = 1; i < argc; ++i)
         {
+#ifdef USE_WEBGL
+            constexpr char profileOption[] = "-webgl-profile";
+            if (std::strcmp(argv[i], profileOption) == 0)
+            {
+                webglEnableProfiling(100);
+                continue;
+            }
+            if (std::strncmp(argv[i], "-webgl-profile=", sizeof(profileOption)) == 0)
+            {
+                char *end;
+                char const *value = argv[i] + sizeof(profileOption);
+                long const frames = std::strtol(value, &end, 10);
+                webglEnableProfiling(end != value && *end == '\0' && frames >= 0 && frames <= 10000
+                                         ? static_cast<unsigned>(frames) : 100);
+                continue;
+            }
+#endif
             if (std::strcmp(argv[i], "-web-video") != 0)
             {
                 arguments.push_back(argv[i]);
