@@ -5,6 +5,7 @@
 #include "build.h"
 #ifdef USE_WEBGL
 #include "webgl_renderer.h"
+#include "webgpu_renderer.h"
 #endif
 
 #include <cstdlib>
@@ -24,6 +25,11 @@ struct VideoOptions
         for (int i = 1; i < argc; ++i)
         {
 #ifdef USE_WEBGL
+            if (std::strcmp(argv[i], "-webgpu") == 0)
+            {
+                webgpuRequest();
+                continue;
+            }
             constexpr char profileOption[] = "-webgl-profile";
             if (std::strcmp(argv[i], profileOption) == 0)
             {

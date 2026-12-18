@@ -19,6 +19,9 @@
 #include "softsurface.h"
 #include "native_renderer.h"
 #include "video_present.h"
+#ifdef USE_WEBGL
+# include "webgpu_renderer.h"
+#endif
 #include <vector>
 
 #if SDL_MAJOR_VERSION >= 2
@@ -1757,7 +1760,7 @@ void engineSetupImGui(void)
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         g_ImGui_IO->Fonts->SetTexID((ImTextureID)(uintptr_t)texture);
 #ifdef USE_WEBGL
-        g_ImGui_IO->BackendRendererName = "NBlood WebGL 2";
+        g_ImGui_IO->BackendRendererName = webgpuActive() ? "NBlood WebGPU" : "NBlood WebGL 2";
 #else
         g_ImGui_IO->BackendRendererName = nativeRendererMode() == REND_METAL ? "NBlood native Metal" : "NBlood native Vulkan";
 #endif
@@ -2056,8 +2059,12 @@ int32_t videoSetMode(int32_t x, int32_t y, int32_t c, int32_t fs, int32_t reques
         if (!sdl_window ||
             !nativeCreate(REND_POLYMOST, sdl_window, windowSize.x, windowSize.y, vsync_renderlayer, renderSize.x, renderSize.y))
         {
-            LOG_F(ERROR, "Unable to initialize the WebGL 2 canvas: %s", SDL_GetError());
+            bool const webgpuFailed = sdl_window && webgpuRequested();
+            LOG_F(ERROR, "Unable to initialize the %s canvas: %s", webgpuRequested() ? "WebGPU" : "WebGL 2", SDL_GetError());
             destroy_window_resources();
+            // Another video mode cannot recover from a failed WebGPU device or context.
+            if (webgpuFailed)
+                Bexit(1);
             return -1;
         }
         nogl = 0;
@@ -2065,7 +2072,7 @@ int32_t videoSetMode(int32_t x, int32_t y, int32_t c, int32_t fs, int32_t reques
         glinfo = {};
         glinfo.vendor = "NBlood";
         glinfo.renderer = nativeDeviceName();
-        glinfo.version = "WebGL 2";
+        glinfo.version = webgpuActive() ? "WebGPU" : "WebGL 2";
         glinfo.extensions = "GL_ARB_multitexture GL_ARB_shader_objects GL_ARB_texture_non_power_of_two GL_ARB_shader_texture_lod";
         glinfo.glsl = glinfo.multitex = glinfo.texnpot = glinfo.bgra = 1;
         glinfo.maxTextureSize = nativeMaxTextureSize();

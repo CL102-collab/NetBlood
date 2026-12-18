@@ -1,10 +1,10 @@
 # Blood and Duke Nukem 3D in the browser
 
-The browser build runs NBlood and Rednukem as WebAssembly. Both games offer the
-classic software renderer and hardware-accelerated Polymost. Both modes use a
-WebGL 2 canvas to display frames. The software renderer draws the scene on the
-CPU. Emscripten runs the game on a worker, with a separate mixer thread and an
-audio worklet.
+The browser build runs NBlood and Rednukem as WebAssembly. Both games offer
+hardware-accelerated Polymost with WebGL 2 by default or experimental WebGPU.
+The classic software renderer draws the scene on the CPU and presents through
+WebGL 2. Emscripten runs the game on a worker, with a separate mixer thread and
+an audio worklet.
 
 ## Build
 
@@ -67,8 +67,11 @@ folder. Blood expects the files from Blood 1.21, and Duke Nukem 3D can use
 choose **Play**. The browser remembers the selected directory for each game and
 may ask you to renew access when you return.
 
+WebGPU requires a compatible browser and GPU adapter. If WebGPU cannot start,
+return to the launcher and choose **WebGL 2 (hardware)** or **Software**.
+
 For a WebGL 2 performance capture, add `?webgl-profile` to the launcher URL and
-select the hardware renderer. The browser console prints one `WEBGL_PROFILE`
+select **WebGL 2 (hardware)**. The browser console prints one `WEBGL_PROFILE`
 JSON record with 300 frames after a 100-frame warm-up. To change the warm-up
 length, pass a frame count such as `?webgl-profile=180`. GPU timings are
 available when the browser provides the WebGL timer query extension.

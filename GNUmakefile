@@ -411,7 +411,7 @@ ifeq (000,$(USE_VULKAN)$(USE_METAL)$(USE_WEBGL))
     engine_excl += native_renderer.cpp native_frontend.cpp
 endif
 ifeq (0,$(USE_WEBGL))
-    engine_excl += webgl_renderer.cpp
+    engine_excl += webgl_renderer.cpp webgpu_renderer.cpp
 endif
 
 ifeq (1,$(USE_OPENGL))
@@ -1135,12 +1135,12 @@ endif
 ifeq ($(PLATFORM),WEB)
     blood_game := $(web_build)/$(blood_game)
     rr_game := $(web_build)/$(rr_game)
-    web_shaders := $(addprefix $(engine_src)/,vulkan_polymost.vert vulkan_polymost.frag)
-    web_net_library := $(engine_src)/browser_net.js
-    web_link_flags := --js-library $(web_net_library) \
+    web_shaders := $(addprefix $(engine_src)/,vulkan_polymost.vert vulkan_polymost.frag webgpu_polymost.wgsl)
+    web_libraries := $(addprefix $(engine_src)/,browser_net.js webgpu_state.js webgpu_renderer.js)
+    web_link_flags := $(foreach library,$(web_libraries),--js-library $(library)) \
                       $(foreach shader,$(web_shaders),--embed-file $(shader)@/assets/$(notdir $(shader)))
-    blood_game_webdeps := nblood.pk3 $(web_shaders) $(web_net_library)
-    rr_game_webdeps := dn64widescreen.pk3 $(web_shaders) $(web_net_library)
+    blood_game_webdeps := nblood.pk3 $(web_shaders) $(web_libraries)
+    rr_game_webdeps := dn64widescreen.pk3 $(web_shaders) $(web_libraries)
     blood_game_ldflags += --embed-file nblood.pk3@/assets/nblood.pk3 $(web_link_flags)
     rr_game_ldflags += --embed-file dn64widescreen.pk3@/assets/dn64widescreen.pk3 $(web_link_flags)
 endif

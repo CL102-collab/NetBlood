@@ -14,6 +14,9 @@
 
 #include "glbuild.h"
 #include "native_renderer.h"
+#ifdef USE_WEBGL
+#include "webgpu_renderer.h"
+#endif
 
 #if defined(USE_VULKAN) || defined(USE_METAL) || defined(USE_WEBGL)
 namespace
@@ -1098,8 +1101,10 @@ const GLubyte *APIENTRY vkfGetString(GLenum which)
         {
             case GL_VENDOR: return reinterpret_cast<const GLubyte *>("NBlood");
             case GL_RENDERER: return reinterpret_cast<const GLubyte *>(nativeDeviceName());
-            case GL_VERSION: return reinterpret_cast<const GLubyte *>("2.1 NBlood WebGL 2 frontend");
-            case GL_SHADING_LANGUAGE_VERSION: return reinterpret_cast<const GLubyte *>("1.20 built-in materials rendered with GLSL ES 3.00");
+            case GL_VERSION: return reinterpret_cast<const GLubyte *>(webgpuActive()
+                ? "2.1 NBlood WebGPU frontend" : "2.1 NBlood WebGL 2 frontend");
+            case GL_SHADING_LANGUAGE_VERSION: return reinterpret_cast<const GLubyte *>(webgpuActive()
+                ? "1.20 built-in materials rendered with WGSL" : "1.20 built-in materials rendered with GLSL ES 3.00");
             case GL_EXTENSIONS: return reinterpret_cast<const GLubyte *>("GL_ARB_multitexture GL_ARB_vertex_buffer_object GL_ARB_texture_non_power_of_two");
             default: fail("string query");
         }

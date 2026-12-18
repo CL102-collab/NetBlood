@@ -329,10 +329,13 @@ async function launch(event) {
 
   const [width, height] = resolution.value.split("x").map(Number);
   const settings = {game: selectedGame, renderer: renderer.value, width, height};
-  const bpp = settings.renderer === "webgl" ? 32 : 8;
+  const bpp = settings.renderer === "software" ? 8 : 32;
   const args = ["-usecwd", "-web-video", [settings.width, settings.height, bpp].join("x")];
+  if (settings.renderer === "webgpu") {
+    args.push("-webgpu");
+  }
   const profile = new URLSearchParams(location.search).get("webgl-profile");
-  if (bpp === 32 && profile !== null) {
+  if (settings.renderer === "webgl" && profile !== null) {
     args.push(profile ? "-webgl-profile=" + profile : "-webgl-profile");
   }
   let connection;
@@ -341,6 +344,7 @@ async function launch(event) {
   let saveTimer;
   let ended = false;
   let saveFailed = false;
+  let webgpuError;
   const keyboard = navigator.keyboard;
   const canLockKeys = document.fullscreenEnabled && typeof keyboard?.lock === "function";
   const windowedHint = "Rebind Crouch in the game’s controls to avoid Ctrl+W in windowed play.";
@@ -440,6 +444,9 @@ async function launch(event) {
     void leaveFullscreen();
     browserAudio?.close();
     byId("invite").hidden = true;
+    if (failed && settings.renderer === "webgpu") {
+      message = (webgpuError || message) + " Choose WebGL 2 or Software in the launcher to try again.";
+    }
     showStatus(gameStatus, message, failed);
     try {
       await saves?.flush();
@@ -506,7 +513,9 @@ async function launch(event) {
         saveTimer = setInterval(saveWhilePlaying, 1000);
         document.addEventListener("visibilitychange", saveWhilePlaying);
       }],
-      onExit: code => void finish(code === 0 ? "Game ended." : "Game exited with code " + code + ".", code !== 0),
+      onWebGPUError: message => { webgpuError = message; },
+      onExit: code => void finish(code === 0 ? "Game ended." : "Game exited with code " + code + ".",
+        code !== 0 || Boolean(webgpuError)),
       onAbort: error => void finish("The game stopped. " + error, true),
     });
 
@@ -605,6 +614,12 @@ async function initialize() {
     hostMode.textContent = "Host a multiplayer match (requires a bridge)";
   }
 
+  if (!navigator.gpu) {
+    const option = renderer.querySelector('option[value="webgpu"]');
+    option.disabled = true;
+    option.textContent = "WebGPU (unavailable)";
+  }
+
   const invite = new URLSearchParams(location.search);
   let settings;
   try {
@@ -623,7 +638,9 @@ async function initialize() {
     game.value = initialGame;
   }
   if (settings) {
-    renderer.value = settings.renderer;
+    if (Array.from(renderer.options).some(option => option.value === settings.renderer && !option.disabled)) {
+      renderer.value = settings.renderer;
+    }
     const {width, height} = settings;
     if (Number.isInteger(width) && width >= 640 && width <= 10240 &&
         Number.isInteger(height) && height >= 480 && height <= 4320) {
