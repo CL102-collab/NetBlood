@@ -67,10 +67,10 @@ folder. Blood expects the files from Blood 1.21, and Duke Nukem 3D can use
 choose **Play**. The browser remembers the selected directory for each game and
 may ask you to renew access when you return.
 
-After the game starts, choose **Fullscreen** to let the game capture Ctrl+W
-when you crouch and move forward. Press Esc to open the game menu. Hold Esc
-to exit fullscreen. For windowed play, bind Crouch to a key other than Ctrl
-in the game's controls.
+After the game starts, choose **Fullscreen** or press Alt+Enter to let the game
+capture Ctrl+W when you crouch and move forward. Press Alt+Enter again or hold
+Esc to exit fullscreen. Tap Esc to open the game menu. For windowed play, bind
+Crouch to a key other than Ctrl in the game's controls.
 
 Game data stays on your device. The launcher writes the game's settings, saved
 games, demos, screenshots, and other generated files to `.config` in the
