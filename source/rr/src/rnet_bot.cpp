@@ -220,8 +220,8 @@ bool armed(BotState const& bot, int weapon)
 int combatWeapon(Snapshot const& world, BotState const& bot, double range)
 {
     int const close[] = { SHOTGUN_WEAPON__STATIC, CHAINGUN_WEAPON__STATIC, FREEZE_WEAPON__STATIC, SHRINKER_WEAPON__STATIC };
-    int const far[] = { RPG_WEAPON__STATIC, DEVISTATOR_WEAPON__STATIC, CHAINGUN_WEAPON__STATIC, SHOTGUN_WEAPON__STATIC,
-                       SHRINKER_WEAPON__STATIC, FREEZE_WEAPON__STATIC };
+    int const longRangeWeapons[] = { RPG_WEAPON__STATIC, DEVISTATOR_WEAPON__STATIC, CHAINGUN_WEAPON__STATIC,
+                                    SHOTGUN_WEAPON__STATIC, SHRINKER_WEAPON__STATIC, FREEZE_WEAPON__STATIC };
     if (range < std::max(world.splashRadius + 600, 3000))
     {
         for (int weapon : close)
@@ -232,7 +232,7 @@ int combatWeapon(Snapshot const& world, BotState const& bot, double range)
     }
     else
     {
-        for (int weapon : far)
+        for (int weapon : longRangeWeapons)
             if (armed(bot, world.weaponIds[weapon])) return weapon;
     }
     return -1;
