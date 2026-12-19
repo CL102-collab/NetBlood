@@ -39,6 +39,9 @@ The same executable provides both a graphical host and a dedicated server:
 ./rednukem -dedicated -server 8 -gametype teams -scorelimit 30 \
   -maprotation E1L1,E1L2,E1L3 -port 23513
 
+# Keep four players in Deathmatch, filling empty slots with bots.
+./rednukem -dedicated -server 8 -minplayers 4 -gametype deathmatch
+
 # Graphical host. The host uses one of the eight player slots.
 ./rednukem -server 8 -gametype deathmatch -map arena.map
 
@@ -60,6 +63,13 @@ host. Set the player limit, UDP port, game mode, episode and map, friendly fire,
 and weapon behavior. Editions with custom map support offer **User Map** under
 Episode. **More Rules** includes monster behavior, difficulty, item and inventory
 respawns, keys, and **Auto Aim**.
+
+In Duke Nukem 3D, set **Min Players** under **Host a Game** or use `-minplayers N`
+on a dedicated server to fill empty slots with bots. The minimum defaults to 0,
+which disables bots, and values above **Max Players** use that capacity. The
+host counts toward the minimum. Joining players replace bots as needed, and
+bots fill vacancies when players leave. The scoreboard marks bots with `[BOT]`.
+The server browser counts human players.
 
 In Duke Nukem 3D, open **More Rules → Spawn Rules** to configure **Telefrag**,
 **Spawn Area**, **Spawn with Weapon**, and **Spawn Protection**. Telefrags are on
@@ -123,6 +133,7 @@ public endpoint; it does not relay traffic or bypass restrictive NAT/CGNAT.
 | `-dedicated` | Start a headless server with up to 16 players by default. |
 | `-recordserverdemos` | Automatically record packet demos while two or more players are on the dedicated server. Off by default. |
 | `-server [PLAYERS]` | Set a capacity of 1–16 alongside `-dedicated`. Used alone, starts a graphical host that occupies one slot. The default capacity is 16. |
+| `-minplayers N` | Minimum total players, including bots, on a dedicated Duke Nukem 3D server. Defaults to 0 and is capped at the player capacity. Joining players take priority over bots. |
 | `-port PORT` | UDP port 1–65535. Default `23513`. |
 | `-servername "NAME"` | Name a dedicated server in the browser. Use up to 20 printable ASCII characters. Quote names with spaces. Omit the option or pass `""` to list the server by address. |
 | `-password TEXT` | Require a join password of up to 128 bytes. Quote passwords containing spaces. Omit the option or pass `""` to allow open joins. |
@@ -343,7 +354,8 @@ Use `discord_appid ""` to restore the game's default. `discord_status` shows the
 active application ID and connection state.
 
 Presence publishes the map, mode, session time, and party size, and supports
-joining and inviting through Discord.
+joining and inviting through Discord. Discord uses the human player count for
+party capacity, so an invited player can replace a bot on a full in-game roster.
 It registers a per-user Discord launcher; `discord_register` retries that
 registration. Duke Nukem 3D invitations can start the game from a shared
 Rednukem installation with multiple games. Discord Rich Presence runs on

@@ -51,9 +51,10 @@ The address must be reachable by the invited player; Discord does not provide
 game traffic relay or NAT traversal. Existing
 map download, asset checks and protocol compatibility checks still apply.
 
-Offline games, demo playback, pending connections and full servers do not offer
-joining. Presence updates are coalesced to respect Discord's update limits;
-leaving a joinable session removes its join information promptly.
+Offline games, demo playback, pending connections, and servers at their human
+player capacity do not offer joining. A joining player can replace a bot on a
+full in-game roster. Presence updates are coalesced to respect Discord's update
+limits, and leaving a joinable session removes its join information promptly.
 
 ## Implementation and verification
 

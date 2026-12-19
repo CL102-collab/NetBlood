@@ -1410,6 +1410,7 @@ SWITCH switches[] = {
     { "telefrag", 71, 1 },
     { "spawnarea", 72, 1 },
     { "spawnweapon", 73, 1 },
+    { "minplayers", 74, 1 },
     { NULL, 0, 0 }
 };
 
@@ -1454,6 +1455,7 @@ void PrintHelp(void)
         "-autoaim unset|off|on|hitscan\tSet the server's autoaim mode; Defaults: unset for dedicated, off for graphical hosts\n"
         "Dedicated server rules:\n"
         "-maxplayers [n]\tPlayer limit; Range:1..16; Default:8\n"
+        "-minplayers [n]\tFill to this many players with bots; capped at maxplayers; Default:0\n"
         "-timelimit [min]\tMinutes per map; 0 means unlimited (default)\n"
         "-scorelimit [n]\tFrag/team score limit; 0 means unlimited (default)\n"
         "-exitlevel\tAllow normal and secret level exits in Bloodbath and Teams (default: off)\n"
@@ -1875,6 +1877,10 @@ void ParseOptions(void)
             netServerParseOption(name, OptArgv[0]);
             break;
         }
+        case 74:
+            if (OptArgc < 1) ThrowError("Missing argument for -minplayers");
+            netServerParseOption("minplayers", OptArgv[0]);
+            break;
         }
     }
     if (gRecordServerDemos && !gDedicated)

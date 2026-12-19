@@ -920,6 +920,7 @@ void SetupNetworkHostMenu(CGameMenuItemChain *pItem);
 void SetupNetworkJoinMenu(CGameMenuItemChain *pItem);
 void NetworkHostGame(CGameMenuItemChain *pItem);
 void NetworkJoinGame(CGameMenuItemChain *pItem);
+static void NetworkHostPlayerCountChanged(CGameMenuItemSlider *);
 static void NetworkHostPortEdited(CGameMenuItemZEdit *, CGameMenuEvent *);
 static void NetworkRetryPassword(CGameMenuItemChain *pItem);
 static void NetworkCancelPassword(CGameMenuItemChain *pItem);
@@ -973,12 +974,13 @@ CGameMenuItemChain itemNetworkHost("HOST A GAME", 1, 0, 80, 320, 1, &menuNetwork
 CGameMenuItemChain itemNetworkJoin("JOIN A GAME", 1, 0, 100, 320, 1, &menuNetworkJoin, -1, SetupNetworkJoinMenu, 0);
 
 CGameMenuItemTitle itemNetworkHostTitle("HOST A GAME", 1, 160, 20, 2038);
-CGameMenuItemSlider itemNetworkHostPlayerNum("MAX PLAYERS:", 3, 66, 70, 180, 1, 2, kMaxPlayers, 1, NULL, -1, -1, kMenuSliderValue);
-CGameMenuItemZEdit itemNetworkHostPort("NETWORK PORT:", 3, 66, 80, 180, zNetPortBuffer, 6, 0, NetworkHostPortEdited, 0);
-CGameMenuItemChain itemNetworkHostHost("HOST A GAME", 3, 66, 100, 180, 1, NULL, -1, NetworkHostGame, 0);
-static CGameMenuItemText itemNetworkHostError(nullptr, 3, 160, 122, 1);
-static CGameMenuItemText itemNetworkHostErrorDetailFirst(nullptr, 3, 160, 136, 1);
-static CGameMenuItemText itemNetworkHostErrorDetailSecond(nullptr, 3, 160, 148, 1);
+CGameMenuItemSlider itemNetworkHostPlayerNum("MAX PLAYERS:", 3, 66, 70, 180, 1, 2, kMaxPlayers, 1, NetworkHostPlayerCountChanged, -1, -1, kMenuSliderValue);
+CGameMenuItemSlider itemNetworkHostMinPlayers("MIN PLAYERS:", 3, 66, 80, 180, 0, 0, 2, 1, NULL, -1, -1, kMenuSliderValue);
+CGameMenuItemZEdit itemNetworkHostPort("NETWORK PORT:", 3, 66, 90, 180, zNetPortBuffer, 6, 0, NetworkHostPortEdited, 0);
+CGameMenuItemChain itemNetworkHostHost("HOST A GAME", 3, 66, 110, 180, 1, NULL, -1, NetworkHostGame, 0);
+static CGameMenuItemText itemNetworkHostError(nullptr, 3, 160, 132, 1);
+static CGameMenuItemText itemNetworkHostErrorDetailFirst(nullptr, 3, 160, 146, 1);
+static CGameMenuItemText itemNetworkHostErrorDetailSecond(nullptr, 3, 160, 158, 1);
 
 CGameMenuItemTitle itemNetworkJoinTitle("JOIN A GAME", 1, 160, 20, 2038);
 CGameMenuItemNetworkEdit itemNetworkJoinAddress("NETWORK ADDRESS:", 70, zNetAddressBuffer, sizeof(zNetAddressBuffer));
@@ -3220,6 +3222,7 @@ void SetupNetworkMenu(void)
 
     menuNetworkHost.Add(&itemNetworkHostTitle, false);
     menuNetworkHost.Add(&itemNetworkHostPlayerNum, true);
+    menuNetworkHost.Add(&itemNetworkHostMinPlayers, false);
 #ifndef __EMSCRIPTEN__
     menuNetworkHost.Add(&itemNetworkHostPort, false);
 #endif
@@ -3256,9 +3259,16 @@ static void NetworkHostPortEdited(CGameMenuItemZEdit *, CGameMenuEvent *)
     SetNetworkHostError(nullptr);
 }
 
+static void NetworkHostPlayerCountChanged(CGameMenuItemSlider * maximum)
+{
+    itemNetworkHostMinPlayers.nRangeHigh = maximum->nValue;
+    itemNetworkHostMinPlayers.nValue = ClipHigh(itemNetworkHostMinPlayers.nValue, maximum->nValue);
+}
+
 void SetupNetworkHostMenu(CGameMenuItemChain *pItem)
 {
     UNREFERENCED_PARAMETER(pItem);
+    NetworkHostPlayerCountChanged(&itemNetworkHostPlayerNum);
     SetNetworkHostError(nullptr);
 }
 
@@ -3287,7 +3297,7 @@ void NetworkHostGame(CGameMenuItemChain *pItem)
     gNetMode = NETWORK_SERVER;
     gGameOptions.nGameType = kGameTypeCoop;
     gGameOptions.uGameFlags = kGameFlagNone;
-    NetInitResult const result = netInitialize(false);
+    NetInitResult const result = netInitialize(false, itemNetworkHostMinPlayers.nValue);
     gGameStarted = false;
     gStartNewGame = false;
     if (result != NetInitResult::Initialized)

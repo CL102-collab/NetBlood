@@ -238,6 +238,7 @@
     <ClCompile Include="..\..\source\rr\src\net.cpp" />
     <ClCompile Include="..\..\source\rr\src\rnet.cpp" />
     <ClCompile Include="..\..\source\rr\src\rnet_addon.cpp" />
+    <ClCompile Include="..\..\source\rr\src\rnet_bot.cpp" />
     <ClCompile Include="..\..\source\rr\src\rnet_codec.cpp" />
     <ClCompile Include="..\..\source\rr\src\rnet_content.cpp" />
     <ClCompile Include="..\..\source\rr\src\rnet_country.cpp" />

@@ -356,6 +356,7 @@ void netServerParseOption(const char* name, const char* value)
     }
     hasDedicatedOptions = true;
     if (!std::strcmp(name, "maxplayers")) { settings.maxPlayers = number(name, value, 1, kMaxPlayers); hasMaxPlayers = true; }
+    else if (!std::strcmp(name, "minplayers")) settings.minPlayers = number(name, value, 0, INT_MAX);
     else if (!std::strcmp(name, "timelimit")) settings.timeLimitMinutes = number(name, value, 0, 10080);
     else if (!std::strcmp(name, "scorelimit")) settings.scoreLimit = number(name, value, 0, INT_MAX);
     else if (!std::strcmp(name, "spawnprotection")) settings.spawnProtectionSeconds = number(name, value, 0, kNetMaxSpawnProtectionSeconds);
@@ -424,6 +425,7 @@ void netServerValidateOptions(int gameType, bool hasUserMap)
     if (hasMaxPlayers && hasServerPlayers && settings.maxPlayers != serverPlayers)
         ThrowError("Conflicting -maxplayers and -server player limits");
     if (!hasMaxPlayers && hasServerPlayers) settings.maxPlayers = serverPlayers;
+    settings.minPlayers = std::min(settings.minPlayers, settings.maxPlayers);
     gNetPlayers = settings.maxPlayers;
     if ((settings.episode != 0) + !settings.mapList.empty() + hasUserMap > 1)
         ThrowError("Choose only one of -map, -maplist, or -episode");

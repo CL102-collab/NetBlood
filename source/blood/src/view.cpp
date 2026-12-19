@@ -1994,7 +1994,7 @@ void scoreboardEndpointText(const char *message, int x, int y, int scale, uint32
 
 void viewDrawListenStunEndpoint()
 {
-    if (!gGameStarted || numplayers != 1 || gInputMode != INPUT_MODE_0
+    if (!gGameStarted || !netIsServer() || netServerHumanPlayerCount() != 1 || gInputMode != INPUT_MODE_0
         || gGameMenuMgr.m_bActive || OSD_GetRowsCur() > 0) return;
     int colorIndex = 0;
     const char *endpoint = netGetListenStunEndpoint(&colorIndex);

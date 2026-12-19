@@ -321,7 +321,7 @@ std::vector<uint8_t> demoState() {
     return out.data;
 }
 void deleted(int emitter) {
-    if(!server()||!inGame()||!simulation)return;
+    if(!server()||!inGame())return;
     voices.erase(std::remove_if(voices.begin(),voices.end(),[&](const Voice& v){
         if(v.emitter!=emitter)return false;
         if(v.loop) { event(Stop,v);if(!dedicated()){replay=true;S_StopEnvSound(v.number,emitter);replay=false;} }

@@ -99,6 +99,7 @@ PKT_STARTGAME gPacketStartGame;
 #include "netcontent.h"
 #include "netaddon_engine.h"
 #include "netaddon_restart.h"
+#include "netbot.h"
 #include "netcompat.h"
 #include "netcontentreport.h"
 #include "netdemo.h"
@@ -200,7 +201,9 @@ struct ClientSlot
     uint8_t               differentArtGroups = 0;
     std::shared_ptr<MapWindow> mapWindow;
     bool                  admitted = false, active = false, ready = false, pendingReady = false, pendingDrop = false, pendingLoops = false;
+    bool                  bot = false;
     bool                  pendingJoinNotice = false;
+    int                   sentPresencePlayers = -1;
     uint8_t               autoAimPreference = 1;
     netwire::CommandQueue commands;
     GINPUT                lastInput     = {};
@@ -221,6 +224,7 @@ struct ClientSlot
     uint32_t              voteRequestWindow = 0, voteRequests = 0;
 };
 ClientSlot                   slots[kMaxPlayers];
+int                          minimumPlayers = 0;
 struct CoopReconnect { std::string identity; netcoop::LifeState lives; bool downed; };
 std::deque<CoopReconnect>     coopReconnects;
 int                          listenCoopLives = 0;
@@ -302,6 +306,7 @@ ClientSnapshotInfo           lastClientSnapshot;
 Bytes                        serverMapBytes, clientMapBytes;
 GAMEOPTIONS                  clientMapOptions = {};
 netwire::ServerRules          clientServerRules;
+int                          clientPresencePlayers = -1;
 netvote::Vote                 mapVote;
 NetServerVoteAction           voteAction = NetServerVoteAction::Restart;
 size_t                       voteMapIndex = 0;
@@ -379,7 +384,7 @@ netmaster::ServerInfo masterServerInfo()
 {
     netmaster::ServerInfo info;
     info.name = serverName;
-    info.players = numplayers;
+    info.players = netServerHumanPlayerCount();
     info.maxPlayers = gInitialNetPlayers;
     info.passworded = netServerHasPassword();
     switch (gGameOptions.nGameType)
@@ -649,6 +654,9 @@ void updateStun()
 #endif
 }
 constexpr int ControlChannel = 0, CommandChannel = 1, SnapshotChannel = 2;
+// Negotiating a fourth channel identifies peers that understand live presence
+// counts. Their messages still use the ordered control channel after Welcome.
+constexpr int kPresenceChannelCount = 4;
 #endif
 uint16_t playerMask()
 {
@@ -657,6 +665,17 @@ uint16_t playerMask()
         if (slots[p].active)
             mask |= uint16_t(1u << p);
     return mask;
+}
+uint16_t activeBotMask()
+{
+    uint16_t mask = 0;
+    for (int p = 0; p < kMaxPlayers; ++p)
+        if (slots[p].bot && slots[p].active) mask |= uint16_t(1u << p);
+    return mask;
+}
+int activeBotCount()
+{
+    return std::count_if(std::begin(slots), std::end(slots), [](const ClientSlot& client) { return client.bot; });
 }
 void rebuildRoster()
 {
@@ -772,6 +791,18 @@ bool sendTo(ENetPeer *peer, uint32_t type, const Bytes &body, bool reliable = tr
     }
     sentMessages++;
     return true;
+}
+void updatePresencePlayers()
+{
+    int const players = netServerHumanPlayerCount();
+    netwire::Writer writer;
+    for (auto& client : slots)
+    {
+        if (!client.peer || !client.ready || client.pendingDrop || client.peer->channelCount < kPresenceChannelCount
+            || client.sentPresencePlayers == players) continue;
+        if (writer.data.empty()) writer.u8(uint8_t(players));
+        if (sendTo(client.peer, netwire::PresencePlayers, writer.data)) client.sentPresencePlayers = players;
+    }
 }
 bool sendAutoAimPreference(uint8_t mode)
 {
@@ -1087,7 +1118,7 @@ uint16_t cinematicParticipants()
 {
     uint16_t mask = 0;
     for (int p = 0; p < kMaxPlayers; ++p)
-        if (!slots[p].pendingDrop && (slots[p].active || slots[p].admitted)) mask |= 1u << p;
+        if (!slots[p].bot && !slots[p].pendingDrop && (slots[p].active || slots[p].admitted)) mask |= 1u << p;
     return mask;
 }
 void sendCinematicState(int p)
@@ -1206,6 +1237,7 @@ void clearSpawnProtection(int player)
 }
 int serverPlayerAutoAim(int player)
 {
+    if (slots[player].bot) return 0;
     int const mode = serverAutoAim();
     if (mode != kNetAutoAimUnset) return mode;
     return !gDedicated && player == myconnectindex ? ClipRange(gAutoAim, 0, 3) : slots[player].autoAimPreference;
@@ -1323,7 +1355,7 @@ bool readyVoter(int p)
 }
 bool chatPlayerReady(int p)
 {
-    return p >= 0 && p < kMaxPlayers && slots[p].active && slots[p].ready && !slots[p].pendingDrop;
+    return p >= 0 && p < kMaxPlayers && slots[p].active && slots[p].ready && !slots[p].bot && !slots[p].pendingDrop;
 }
 bool chatRecipient(int sender, int recipient, bool teamOnly)
 {
@@ -1782,6 +1814,20 @@ void announcePlayerConnection(int p, const char* suffix)
     viewSetMessage(message.c_str(), 10);
     netMessageBroadcast(message.c_str(), 10);
 }
+void detachBotWeapons(int p)
+{
+    // Blood encodes a player's owner ID by slot so it survives respawns.
+    // Once a bot leaves, its traps and projectiles must stop scoring for that slot.
+    int const owner = actSpriteIdToOwnerId(gPlayer[p].nSprite);
+    for (int i = 0; i < kMaxSprites; ++i)
+    {
+        auto& body = sprite[i];
+        if (body.statnum >= kMaxStatus) continue;
+        if (body.owner == owner) body.owner = -1;
+        if (body.extra > 0 && body.extra < kMaxXSprites && xsprite[body.extra].burnSource == owner)
+            xsprite[body.extra].burnSource = -1;
+    }
+}
 void removePlayer(int p)
 {
     if (p < 0 || p >= kMaxPlayers)
@@ -1789,8 +1835,16 @@ void removePlayer(int p)
     netLagCompensationInvalidatePlayer(p);
     clearSpawnProtection(p);
     rememberCoopLives(p);
+    bool const wasBot = slots[p].bot;
     if (slots[p].active && gGameStarted && gPlayer[p].pSprite)
     {
+        if (wasBot)
+        {
+            detachBotWeapons(p);
+            if (gPlayer[p].hasFlag & 1) playerDropFlag(&gPlayer[p], kItemFlagA);
+            if (gPlayer[p].hasFlag & 2) playerDropFlag(&gPlayer[p], kItemFlagB);
+            sfxKillSpriteSounds(gPlayer[p].pSprite);
+        }
         seqKill(3, gPlayer[p].pSprite->extra);
         actPostSprite(gPlayer[p].nSprite, kStatFree);
     }
@@ -1802,9 +1856,86 @@ void removePlayer(int p)
     slots[p].generation = generation;
     scoreboardDirty = true;
     rebuildRoster();
-    if (admitted)
-        announcePlayerConnection(p, " left the server.");
-    LOG_F(INFO, "NET disconnected slot=%d players=%d server_tick=%u", p, numplayers, serverTick);
+    if (wasBot)
+    {
+        lastSnapshotTick = 0;
+        LOG_F(INFO, "NET bot removed slot=%d players=%d server_tick=%u", p, numplayers, serverTick);
+    }
+    else
+    {
+        if (admitted) announcePlayerConnection(p, " left the server.");
+        LOG_F(INFO, "NET disconnected slot=%d players=%d server_tick=%u", p, numplayers, serverTick);
+    }
+}
+
+bool vacantPlayerSlot(const ClientSlot& client)
+{
+#ifndef NETCODE_DISABLE
+    if (client.peer) return false;
+#endif
+    return !client.active && !client.pendingDrop;
+}
+
+ClientSlot& allocatePlayerSlot(int p)
+{
+    auto& client = slots[p];
+    uint32_t const generation = client.generation + 1;
+    client = {};
+    client.generation = generation ? generation : 1;
+    return client;
+}
+
+void startServerPlayer(int p)
+{
+    if (minimumPlayers && gGameOptions.nGameType == kGameTypeTeams)
+    {
+        int teams[2] = {};
+        for (const auto& client : slots)
+            if (client.active && unsigned(client.team) < 2) ++teams[client.team];
+        slots[p].team = teams[0] == teams[1] ? p & 1 : int(teams[1] < teams[0]);
+    }
+    slots[p].active = true;
+    rebuildRoster();
+    // Hot joins reset personal scores and preserve the existing team totals.
+    playerInit(p, 0, false);
+    netOnPlayerStarting(p);
+    playerStart(p, 1);
+}
+
+int newestBotSlot()
+{
+    int result = -1;
+    for (int p = 0; p < kMaxPlayers; ++p)
+        if (slots[p].bot && (result < 0 || slots[p].joinOrder > slots[result].joinOrder)) result = p;
+    return result;
+}
+
+void reconcileBotRoster(int joiningPlayers, bool allowSpawns)
+{
+    if (!minimumPlayers) return;
+    int const desired = std::max(0, minimumPlayers - netServerHumanPlayerCount() - joiningPlayers);
+    int bots = activeBotCount();
+    for (; bots > desired; --bots) removePlayer(newestBotSlot());
+    if (!allowSpawns) return;
+
+    for (int p = 0; p < kMaxPlayers && bots < desired; ++p)
+    {
+        if (!vacantPlayerSlot(slots[p])) continue;
+        auto& client = allocatePlayerSlot(p);
+        client.bot = client.ready = true;
+        client.joinOrder = ++nextJoinOrder;
+        client.joinedAtMillis = static_cast<uint64_t>(timerGetFractionalTicks());
+        Bsnprintf(gProfile[p].name, sizeof(gProfile[p].name), "[BOT] Caleb%02d", p + 1);
+        gProfile[p].nAutoAim = serverPlayerAutoAim(p);
+        gProfile[p].nWeaponSwitch = 0;
+        gProfile[p].skill = serverPlayerSkill();
+        initializeCoopLives(p);
+        startServerPlayer(p);
+        ++bots;
+        scoreboardDirty = true;
+        lastSnapshotTick = 0;
+        LOG_F(INFO, "NET bot joined slot=%d generation=%u players=%d", p, client.generation, numplayers);
+    }
 }
 #ifndef NETCODE_DISABLE
 void sendWelcome(int p)
@@ -2608,6 +2739,7 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay, const Byt
         clientSlotGeneration = slotGeneration;
         clientMapCRC         = crc;
         clientServerRules    = rules;
+        clientPresencePlayers = -1;
         clientVote = {};
         clientVoteOptions = {};
         scoreboard = {};
@@ -2867,6 +2999,19 @@ bool acceptClientPacket(const uint8_t *data, size_t size, bool replay, const Byt
         if (!netscoreboard::readState(r, scoreboard)) { malformedMessages++; return false; }
         if (!syntheticBaseline) clientReceived[h.type] = h.sequence;
         if (netDemoIsRecording() && !replay) netDemoRecordPacket(serverTick, Bytes(data, data + size));
+        return true;
+    }
+    if (h.type == netwire::PresencePlayers)
+    {
+        if (replay) return false;
+        uint8_t const players = r.u8();
+        if (!r.end() || players == 0 || players > clientServerRules.maxPlayers)
+        {
+            ++malformedMessages;
+            return false;
+        }
+        clientPresencePlayers = players;
+        clientReceived[h.type] = h.sequence;
         return true;
     }
     if (h.type == netwire::PublicEndpoint)
@@ -3342,6 +3487,12 @@ bool netIsServer()
 { return gNetMode == NETWORK_SERVER; }
 bool netIsClient()
 { return gNetMode == NETWORK_CLIENT || demoPlayback; }
+int netServerHumanPlayerCount()
+{
+    return std::count_if(std::begin(slots), std::end(slots), [](const ClientSlot& client) {
+        return client.active && !client.bot && !client.pendingDrop;
+    });
+}
 bool netIsDemoPlayback()
 { return demoPlayback; }
 int netLocalAutoAim()
@@ -3542,6 +3693,8 @@ bool netGetPresenceInfo(NetPresenceInfo& info)
     {
         if (!serverPeer || serverPeer->state != ENET_PEER_STATE_CONNECTED || !clientLoaded || !clientSnapshotReady)
             return false;
+        if (serverPeer->channelCount >= kPresenceChannelCount && clientPresencePlayers < 0)
+            return false;
         char address[64];
         if (enet_address_get_host_ip(&serverPeer->address, address, sizeof(address)) != 0)
             return false;
@@ -3574,7 +3727,8 @@ bool netGetPresenceInfo(NetPresenceInfo& info)
         if (local) info.joinUri = clientPublicEndpoint;
     }
     info.session = session;
-    info.players = numplayers;
+    info.players = info.server ? netServerHumanPlayerCount()
+        : (clientPresencePlayers >= 0 ? clientPresencePlayers : numplayers);
     return info.players > 0 && info.maxPlayers >= info.players;
 #else
     return false;
@@ -3771,7 +3925,7 @@ void netResetToSinglePlayer(bool resetMenu)
     if (resetMenu)
         gGameMenuMgr.Deactivate();
 }
-NetInitResult netInitialize(bool bConsole)
+NetInitResult netInitialize(bool bConsole, int listenMinPlayers)
 {
     netApplyStunOption();
     NETWORKMODE mode = gNetMode;
@@ -3787,6 +3941,8 @@ NetInitResult netInitialize(bool bConsole)
     netDeinitialize();
     gNetMode           = mode;
     gInitialNetPlayers = maxPlayers;
+    if (mode == NETWORK_SERVER)
+        minimumPlayers = ClipRange(gDedicated ? netServerSettings().minPlayers : listenMinPlayers, 0, maxPlayers);
     if (bConsole && mode == NETWORK_SERVER && !gDedicated)
         listenAutoAim = netServerSettings().autoAim;
     contentCRC         = netContentCRC();
@@ -3831,7 +3987,7 @@ NetInitResult netInitialize(bool bConsole)
         address.port = gNetPort;
         // Distinguish bind errors from ENet/socket setup failures.
         bool const reportBindError = menuHost || gDedicated;
-        host = enet_host_create(reportBindError ? nullptr : &address, kMaxPlayers + 1, 3, 0, 0);
+        host = enet_host_create(reportBindError ? nullptr : &address, kMaxPlayers + 1, kPresenceChannelCount, 0, 0);
         if (reportBindError && host)
         {
             if (enet_socket_bind(host->socket, &address) < 0)
@@ -3858,16 +4014,17 @@ NetInitResult netInitialize(bool bConsole)
         }
         rebuildRoster();
         if (host)
-            LOG_F(INFO, "NET server listening UDP port=%d dedicated=%d maxplayers=%d copies=%d", gNetPort, int(gDedicated), gInitialNetPlayers, gNetPacketCopies);
+            LOG_F(INFO, "NET server listening UDP port=%d dedicated=%d maxplayers=%d copies=%d minplayers=%d",
+                  gNetPort, int(gDedicated), gInitialNetPlayers, gNetPacketCopies, minimumPlayers);
     }
     else
     {
-        host    = enet_host_create(nullptr, 1, 3, 0, 0);
+        host    = enet_host_create(nullptr, 1, kPresenceChannelCount, 0, 0);
         session = 0;
         if (host && enet_address_set_host(&address, gNetAddress) == 0)
         {
             address.port = gNetPort;
-            serverPeer   = enet_host_connect(host, &address, 3, netwire::JoinConnectData);
+            serverPeer   = enet_host_connect(host, &address, kPresenceChannelCount, netwire::JoinConnectData);
         }
         myconnectindex = 0;
         connecthead    = 0;
@@ -3921,6 +4078,8 @@ void netDeinitialize(void)
 #ifndef NETCODE_DISABLE
     netrcon::resetServer();
 #endif
+    netBotReset();
+    minimumPlayers = 0;
     gShowScoreboard = false;
     viewResetScoreboardJoinHint();
     netLagCompensationReset();
@@ -3977,6 +4136,7 @@ void netDeinitialize(void)
     clientVersionError.clear();
     clientPasswordError.clear();
     clientServerRules = {};
+    clientPresencePlayers = -1;
     mapVote.cancel();
     voteState = netwire::VoteState::Idle;
     voteId = voteCaller = voteHeartbeat = 0;
@@ -4070,9 +4230,7 @@ static void updateDedicatedPacketRecording(bool canStart)
 {
     if (!gDedicated || !gRecordServerDemos)
         return;
-    auto const players = std::count_if(std::begin(slots), std::end(slots), [](ClientSlot const &slot) {
-        return slot.active && !slot.pendingDrop;
-    });
+    int const players = netServerHumanPlayerCount();
     if (players < 2)
     {
         if (netIsAutoPacketRecording())
@@ -4125,27 +4283,32 @@ void netUpdate(void)
                 }
                 int slot     = -1;
                 int occupied = 0;
-                for (auto &c : slots)
-                    if (c.peer || c.active)
+                for (const auto& c : slots)
+                    if (!c.bot && (c.peer || c.active))
                         occupied++;
                 if (occupied < ClipRange(gInitialNetPlayers, 1, kMaxPlayers))
+                {
                     for (int p = 0; p < kMaxPlayers; p++)
-                        if (!slots[p].peer && !slots[p].active && !slots[p].pendingDrop)
+                        if (vacantPlayerSlot(slots[p]))
                         {
                             slot = p;
                             break;
                         }
+                    // A connection can negotiate in an unused roster slot while
+                    // the current bots play. If every slot is in use, a bot
+                    // has to yield this slot before the transport is admitted.
+                    if (slot < 0 && (slot = newestBotSlot()) >= 0)
+                    {
+                        removePlayer(slot);
+                        netBotReset();
+                    }
+                }
                 if (slot < 0)
                 {
                     sendReject(event.peer, "Server full");
                     continue;
                 }
-                uint32_t generation = slots[slot].generation + 1;
-                if (!generation)
-                    generation = 1;
-                auto& client = slots[slot];
-                client = ClientSlot();
-                client.generation = generation;
+                auto& client = allocatePlayerSlot(slot);
                 client.peer = event.peer;
                 client.country = netCountryLookupIPv6(event.peer->address.host.s6_addr);
 
@@ -4170,7 +4333,7 @@ void netUpdate(void)
                     continue;
                 }
                 sendServerVersion(event.peer);
-                LOG_F(INFO, "NET connected slot=%d generation=%u", slot, generation);
+                LOG_F(INFO, "NET connected slot=%d generation=%u", slot, client.generation);
             }
             else
             {
@@ -4577,6 +4740,7 @@ void netOnLevelChanging()
     clientVersionError.clear();
     clientPasswordError.clear();
     if (!netIsServer()) return;
+    netBotReset();
     netServerCancelIntermission();
     intermission = {};
     coopReconnects.clear();
@@ -4684,6 +4848,7 @@ void netOnLevelStarted()
         snapshotCache.clear();
         nextTickTime     = timerGetTicks();
         lastTickInterval = 0;
+        reconcileBotRoster(0, true);
         if (gGameOptions.nGameType == kGameTypeCoop)
         {
             cinematicQueue.swap(pendingOutros);
@@ -4698,10 +4863,11 @@ void netOnLevelStarted()
         {
             slots[p].commands         = netwire::CommandQueue();
             slots[p].snapshotAck      = 0;
+            slots[p].sentPresencePlayers = -1;
             slots[p].fullSnapshotTime = 0;
             slots[p].lastInput        = {};
             slots[p].lastViewValid    = false;
-            slots[p].ready            = slots[p].active && p == myconnectindex;
+            slots[p].ready            = slots[p].active && (slots[p].bot || p == myconnectindex);
 #ifndef NETCODE_DISABLE
             if (slots[p].peer && slots[p].admitted)
                 sendWelcome(p);
@@ -4754,27 +4920,25 @@ bool netServerBeginTick()
     nextTickTime += 33 + (serverTick % 3 == 2);
     uint32_t const tickInterval = nextTickTime - tickTime;
     enforceServerProfiles();
+    for (int p = 0; p < kMaxPlayers; ++p)
+        if (slots[p].pendingDrop) removePlayer(p);
+    if (minimumPlayers)
+    {
+        int const joiningPlayers = std::count_if(std::begin(slots), std::end(slots), [](const ClientSlot& client) {
+            return client.pendingReady && !client.active;
+        });
+        reconcileBotRoster(joiningPlayers, !netIntermissionActive() && !gStartNewGame);
+    }
     for (int p = 0; p < kMaxPlayers; p++)
     {
         auto &c = slots[p];
-        if (c.pendingDrop)
-        {
-            removePlayer(p);
-            continue;
-        }
         if (c.pendingReady)
         {
             c.pendingReady     = false;
             c.fullSnapshotTime = 0;
             if (!c.active)
             {
-                c.active = true;
-                rebuildRoster();
-                // A hot join resets only the joining player's personal scores.
-                // Existing team scores belong to the match and its score limit.
-                playerInit(p, 0, false);
-                netOnPlayerStarting(p);
-                playerStart(p, 1);
+                startServerPlayer(p);
                 c.pendingJoinNotice = true;
             }
             c.ready         = true;
@@ -4788,9 +4952,18 @@ bool netServerBeginTick()
             sendCinematicState(p);
             lastSnapshotTick = 0;
         }
+    }
+#ifndef NETCODE_DISABLE
+    updatePresencePlayers();
+#endif
+    bool const frozen = (serverCinematic.active && serverCinematic.participants) || netIntermissionActive();
+    if (minimumPlayers && !frozen && !gPaused) netBotUpdate(activeBotMask());
+    for (int p = 0; p < kMaxPlayers; ++p)
+    {
+        auto& c = slots[p];
         if (!c.active)
             continue;
-        if (serverCinematic.active || netIntermissionActive())
+        if (frozen)
         {
             c.commands = {};
             c.lastInput = {};
@@ -4801,7 +4974,11 @@ bool netServerBeginTick()
         }
         netwire::Command command;
         GINPUT           input = {};
-        if (c.ready && c.commands.pop(command))
+        if (c.bot)
+        {
+            if (!gPaused) input = netBotInput(p);
+        }
+        else if (c.ready && c.commands.pop(command))
         {
             input           = toInput(command);
             c.lastInput     = input;
@@ -4859,10 +5036,14 @@ void netServerEndTick()
     netLagCompensationCapture(serverTick);
     if (netCoopLifeLimit() && !netIntermissionActive() && !gStartNewGame && !(gGameOptions.uGameFlags & kGameFlagContinuing))
     {
+        // A surviving bot must not keep an exhausted human team in spectator mode.
+        bool const hasHumans = std::any_of(std::begin(slots), std::end(slots), [](const ClientSlot& client) {
+            return !client.bot && !client.pendingDrop && (client.active || client.admitted);
+        });
         bool anyActive = false, exhausted = true;
         for (auto const& client : slots)
         {
-            if (client.pendingDrop || (!client.active && !client.admitted)) continue;
+            if ((hasHumans && client.bot) || client.pendingDrop || (!client.active && !client.admitted)) continue;
             anyActive |= client.active;
             if (!client.coopLives.exhausted()) exhausted = false;
         }
@@ -5339,19 +5520,20 @@ void netPrintStatus()
             Bstrcpy(aim, "unset");
         else
             Bsnprintf(aim, sizeof(aim), "%u", rules.autoAim);
-        char spawnRules[96] = {};
+        char localRules[144] = {};
         if (netIsServer())
         {
             auto const& spawn = netServerSettings().spawn;
-            Bsnprintf(spawnRules, sizeof(spawnRules), " spawn_protection=%d telefrag=%d spawn_area=%d spawn_weapon=%d",
-                      serverSpawnProtectionSeconds(), int(spawn.telefrag), spawn.area, spawn.weapon);
+            Bsnprintf(localRules, sizeof(localRules), " spawn_protection=%d telefrag=%d spawn_area=%d spawn_weapon=%d minplayers=%d bots=%d",
+                      serverSpawnProtectionSeconds(), int(spawn.telefrag), spawn.area, spawn.weapon,
+                      minimumPlayers, activeBotCount());
         }
         LOG_F(INFO, "NET rules gametype=%d timelimit=%u scorelimit=%u maxplayers=%u autoaim=%s weaponsstay=%d difficulty=%d losekeys=%d episode=%d level=%d rotation_index=%u rotation_count=%u mapvote=%u friendly_fire=%d holster_weapon=%d chase_view=%d coop_lives=%d weapon_mode=%d item_mode=%d monster_mode=%d%s",
               int(gGameOptions.nGameType), rules.timeLimitMinutes, rules.scoreLimit, rules.maxPlayers, aim,
               int(gGameOptions.nWeaponSettings == 1), int(gGameOptions.nDifficulty), int(gGameOptions.bPlayerKeys == LOSTONDEATH),
               gGameOptions.nEpisode + 1, gGameOptions.nLevel + 1, rules.rotationIndex, rules.rotationCount, rules.mapVoteEnabled,
               int(gGameOptions.bFriendlyFire), int(netAllowHolsterWeapon()), int(netAllowChaseView()), netCoopLifeLimit(),
-              int(gGameOptions.nWeaponSettings), int(gGameOptions.nItemSettings), int(gGameOptions.nMonsterSettings), spawnRules);
+              int(gGameOptions.nWeaponSettings), int(gGameOptions.nItemSettings), int(gGameOptions.nMonsterSettings), localRules);
         int monsters = 0, pickups = 0;
         for (int n = headspritestat[kStatDude]; n >= 0; n = nextspritestat[n])
             if (!IsPlayerSprite(&sprite[n]) && sprite[n].extra > 0 && xsprite[sprite[n].extra].health > 0) ++monsters;

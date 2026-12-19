@@ -39,6 +39,7 @@ int localPlayer();
 int maxPlayers();
 bool connected(int player);
 bool playing(int player);
+bool bot(int player);
 uint32_t connectedSince(int player);
 uint32_t ping(int player);
 std::string address(int player);
@@ -62,7 +63,7 @@ void connect(const std::string& address);
 void setPassword(const char* password);
 bool canHost();
 constexpr char ListenPortBindError[] = "Could not bind the UDP port.";
-bool startListen(const std::string& map, int players, int port, const char* password,
+bool startListen(const std::string& map, int players, int minimumPlayers, int port, const char* password,
                  const rules::HostSettings& settings, std::string& error);
 bool passwordRetryPending();
 void retryPassword();

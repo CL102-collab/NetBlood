@@ -14,7 +14,7 @@ void draw();
 void drawCountryFlag(const uint8_t* pixels, int x, int y, int width, int height);
 void join(int player);
 void ready(int player, bool firstJoin);
-void leave(int player);
+void leave(int player, bool announceDeparture);
 bool handle(int sender, uint8_t type, const std::vector<uint8_t>& payload);
 void registerCommands();
 std::string normalizeName(int player, const std::string& requested);

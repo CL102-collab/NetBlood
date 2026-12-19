@@ -278,7 +278,7 @@ void callVote(int player, uint8_t action, const std::string& argument)
         (action == ShuffleVote && !rules::teams()))
     { announce("That vote is not available", player); return; }
     std::array<uint32_t, MAXPLAYERS> eligible{};
-    for (int i = 0; i < MAXPLAYERS; ++i) if (member(i) && playing(i)) eligible[i] = generations[i];
+    for (int i = 0; i < MAXPLAYERS; ++i) if (member(i) && playing(i) && !bot(i)) eligible[i] = generations[i];
     if (!vote.start(now, eligible, player, generations[player])) return;
     cooldown[player].accept(now);
     voteAction = action; voteArgument = argument;
@@ -470,7 +470,7 @@ bool hostingAlone()
     int const player = localPlayer();
     if (!inGame() || !playing(player) || (g_player[player].ps->gm & MODE_MENU) || OSD_GetRowsCur() > 0) return false;
     for (int other = 0; other < MAXPLAYERS; ++other)
-        if (other != player && connected(other)) return false;
+        if (other != player && connected(other) && !bot(other)) return false;
     return true;
 }
 
@@ -599,17 +599,17 @@ void join(int player)
     {
         unsigned count[2] = {};
         for (int i = 0; i < MAXPLAYERS; ++i) if (i != player && member(i)) ++count[unsigned(g_player[i].pteam)&1];
-        team(player, autoBalance ? (count[1] < count[0] ? 1 : 0) : unsigned(g_player[player].pteam)&1);
+        team(player, autoBalance || bot(player) ? (count[1] < count[0] ? 1 : 0) : unsigned(g_player[player].pteam)&1);
     }
     sendRows();
     if (vote.active()) sendVote(player);
 }
 
-void leave(int player)
+void leave(int player, bool announceDeparture)
 {
     if (!server() || !playerSlot(player)) return;
     generations[player] = 0; rows[player].present = false;
-    announce(std::string(g_player[player].user_name) + " left the server.");
+    if (announceDeparture) announce(std::string(g_player[player].user_name) + " left the server.");
     balance(player); sendRows();
     if (vote.active()) sendVote();
 }

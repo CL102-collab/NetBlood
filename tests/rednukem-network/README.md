@@ -74,13 +74,16 @@ checks packet-demo seeks against the final recorded world state.
 
 The presence suite uses local STUN and Discord test services to exercise the
 game's actual discovery socket and invitation callbacks, including cold launches,
-full servers and disconnect/playback state. It also exercises password retry and
-cancellation through the real masked input form. The content suite exercises custom
-resource transfer and checks that the player's Auto Aim preference survives an
-automatic add-on restart. The social suite uses four clients for blank
-names, team/private and public chat, scoreboard controls, fixed vote eligibility,
-real timeout/cooldown periods, map choices and team balancing. The rules suite
-checks revival, eliminated players, runtime life-limit changes, synchronized
+human-only party counts on bot-filled servers, and disconnect/playback state.
+It checks that invitations return when a bot replaces a departing player and
+that the party ID stays the same across map changes. It exercises password
+retry and cancellation through the real masked input form. The content
+suite exercises custom resource transfer and checks that the player's Auto Aim
+preference survives an automatic add-on restart. The social suite uses four
+clients for blank names, team/private and public chat, scoreboard controls,
+fixed vote eligibility, real timeout/cooldown periods, map choices and team
+balancing. The rules suite checks revival, eliminated players, runtime
+life-limit changes, synchronized
 cinematics, wipe/intermission timing and map rotation. It checks all four
 dedicated Auto Aim modes and verifies that clients join a default dedicated
 server with distinct preferences. It also checks that a fixed mode survives

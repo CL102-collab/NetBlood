@@ -138,7 +138,7 @@ void CalcGameChecksum(void);
 void netBroadcastPlayerLogoff(int nPlayer);
 void netBroadcastMyLogoff(bool bRestart);
 enum class NetInitResult { Initialized, Failure, ListenBindFailed };
-NetInitResult netInitialize(bool bConsole);
+NetInitResult netInitialize(bool bConsole, int listenMinPlayers = 0);
 void netBroadcastPlayerInfo(int nPlayer);
 void netCheckSync(void);
 void netMasterUpdate(void);
@@ -155,6 +155,7 @@ extern int gNetSnapshotRate;
 bool netIsLive();
 bool netIsServer();
 bool netIsClient();
+int netServerHumanPlayerCount();
 // Remains true while displaying the final frame after a packet demo ends.
 bool netIsDemoPlayback();
 int netLocalAutoAim();

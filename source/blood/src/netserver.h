@@ -27,6 +27,7 @@ struct NetServerSettings
 {
     int gameType = 1;
     int maxPlayers = 8;
+    int minPlayers = 0;
     int autoAim = kNetAutoAimUnset;
     int weaponSettings = 1; // No respawn, permanent, respawn, respawn with markers.
     int itemSettings = 0; // No respawn, respawn, respawn with markers.

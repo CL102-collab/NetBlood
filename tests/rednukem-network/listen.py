@@ -61,9 +61,9 @@ def check_menu_host(args, root, library, port, games):
         game.enter_text(str(port))
         tap(game, KEY_ENTER)
 
-    # Multiplayer -> Host a Game. Change the capacity and set an available UDP port.
+    # Multiplayer -> Host a Game. Set the player limits and an available UDP port.
     tap(host, KEY_HOME, KEY_DOWN, KEY_ENTER, KEY_HOME, KEY_ENTER)
-    tap(host, KEY_HOME, KEY_LEFT, KEY_DOWN)
+    tap(host, KEY_HOME, KEY_LEFT, KEY_DOWN, KEY_RIGHT, KEY_RIGHT, KEY_DOWN)
     edit_port(host)
 
     # Teams, the episode's second map, friendly fire on, and respawning weapons.
@@ -91,9 +91,11 @@ def check_menu_host(args, root, library, port, games):
     server = records(log, 'NET server ')[-1]
     require(server['port'] == str(port) and server['capacity'] == '15',
             f'host menu did not apply port and capacity: {server}')
-    state = poll_status(host, lambda row: row['role'] == 'server' and row['players'] == '1' and
+    state = poll_status(host, lambda row: row['role'] == 'server' and row['players'] == '2' and
                         row['state'] == 'playing' and int(row['tick']) >= 30,
                         'host plays selected map', args.timeout)
+    players = records(host.text(), 'NET player ')[-2:]
+    require(any(player['name'] == '[BOT]' for player in players), 'host menu did not spawn a bot')
     require(Path(state['map']).name.upper() == 'RNET2.MAP', f'host menu selected the wrong map: {state}')
     settings = records(host.text(), 'NET rules ')[-1]
     require(settings['gametype'] == 'teams' and settings['friendly_fire'] == '1' and
@@ -113,6 +115,9 @@ def check_menu_host(args, root, library, port, games):
     joined = poll_status(client, lambda row: row['role'] == 'client' and row['state'] == 'playing',
                          'peer joins menu-hosted game', args.timeout)
     require(state['map'] == joined['map'], 'host and client loaded different maps')
+    poll_status(host, lambda row: row['players'] == '2' and all(
+        player['name'] != '[BOT]' for player in records(host.text(), 'NET player ')[-2:]),
+        'peer replaces the menu host bot', args.timeout)
     require(records(client.text(), 'NET rules ')[-1]['instant_hitscan'] == '1',
             'client did not inherit Instant Hitscan Weapons from the listen host')
 
@@ -121,7 +126,8 @@ def check_menu_host(args, root, library, port, games):
         for game in (host, client):
             def observed(row):
                 text = game.text()
-                modes = {player['player']: player['mode'] for player in records(text, 'NET autoaim ')}
+                latest_rules = text.rsplit('NET rules ', 1)[-1]
+                modes = {player['player']: player['mode'] for player in records(latest_rules, 'NET autoaim ')}
                 return (row['state'] == 'playing' and records(text, 'NET rules ')[-1]['autoaim'] == rule
                         and modes == expected)
             poll_status(game, observed, f'{rule} Auto Aim with player modes {expected}', args.timeout)
@@ -222,6 +228,8 @@ def main():
     args.binary = root / 'rednukem-tested'
     shutil.copy2(source, args.binary)
     generate(root / 'fixture')
+    # Keep stock attract demos from loading campaign levels absent from the fixture CON.
+    (root / 'fixture' / 'demo1.dmo').touch()
     library = build_driver(root)
     probe = root / 'slot-probe'
     command = shlex.split(os.environ.get('CXX', 'c++')) + ['-std=c++11', '-O1',

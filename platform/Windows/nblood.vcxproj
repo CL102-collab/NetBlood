@@ -252,6 +252,7 @@
     <ClCompile Include="..\..\source\blood\src\netaddon.cpp" />
     <ClCompile Include="..\..\source\blood\src\netaddon_engine.cpp" />
     <ClCompile Include="..\..\source\blood\src\netaddon_restart.cpp" />
+    <ClCompile Include="..\..\source\blood\src\netbot.cpp" />
     <ClCompile Include="..\..\source\blood\src\netcontent.cpp" />
     <ClCompile Include="..\..\source\blood\src\netcontentreport.cpp" />
     <ClCompile Include="..\..\source\blood\src\netcountry.cpp" />

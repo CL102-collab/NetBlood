@@ -47,6 +47,13 @@ std::vector<uint8_t> lastAdvertisement;
 ENetHost* attached = nullptr;
 ENetInterceptCallback previousIntercept = nullptr;
 
+void clearRemoteAdvertisement()
+{
+    remoteUri.clear();
+    remoteSession = 0;
+    remotePlayers = remoteCapacity = 0;
+}
+
 uint64_t newSession()
 {
     uint64_t id = 0;
@@ -393,7 +400,7 @@ unsigned playerCount()
 {
     unsigned count = 0;
     for (int player = 0; player < MAXPLAYERS; ++player)
-        if (rnet::connected(player)) ++count;
+        if (rnet::connected(player) && !rnet::bot(player)) ++count;
     return count;
 }
 std::vector<uint8_t> advertisement()
@@ -746,9 +753,7 @@ void detachHost()
     previousIntercept = nullptr;
     discoveredUri.clear();
     discoveredPortChanges = 0;
-    remoteUri.clear();
-    remoteSession = 0;
-    remotePlayers = remoteCapacity = 0;
+    clearRemoteAdvertisement();
     lastAdvertisement.clear();
     lastStunError.clear();
     lastStunStatus.clear();
@@ -789,11 +794,10 @@ void shutdown()
     discord.reset();
     runningApplication.clear();
 }
-void mapChanged() { lastAdvertisement.clear(); }
-void connected(int player)
+void mapChanged() { clearRemoteAdvertisement(); }
+void sendAdvertisement(int player)
 {
     if (rnet::server() && player >= 0) rnet::send(player, Advertise, advertisement());
-    lastAdvertisement.clear();
 }
 bool handle(int player, uint8_t type, const uint8_t* data, size_t size)
 {
