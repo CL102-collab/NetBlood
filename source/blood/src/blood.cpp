@@ -1282,7 +1282,7 @@ void ProcessFrame(void)
         if (netIsServer())
         {
             // A live server changes maps independently of client loading/screens.
-            if (gDedicated)
+            if (gDedicated || gGameOptions.nGameType != kGameTypeCoop)
                 netServerAdvanceMap();
             else
             {
@@ -1406,6 +1406,7 @@ SWITCH switches[] = {
     { "recordserverdemos", 67, 0 },
     { "rconpassword", 68, 1 },
     { "spawnprotection", 69, 1 },
+    { "exitlevel", 70, 0 },
     { NULL, 0, 0 }
 };
 
@@ -1452,6 +1453,7 @@ void PrintHelp(void)
         "-maxplayers [n]\tPlayer limit; Range:1..16; Default:8\n"
         "-timelimit [min]\tMinutes per map; 0 means unlimited (default)\n"
         "-scorelimit [n]\tFrag/team score limit; 0 means unlimited (default)\n"
+        "-exitlevel\tAllow normal and secret level exits in Bloodbath and Teams (default: off)\n"
         "-spawnprotection [sec]\tInvulnerability after respawn; Range:0..30; Default:0\n"
         "-weaponsstay [mode]\tnorespawn|permanent|respawn|markers; Default:permanent\n"
         "-itemsstay [mode]\tnorespawn|respawn|markers; Default:norespawn\n"
@@ -1854,6 +1856,9 @@ void ParseOptions(void)
         case 69:
             if (OptArgc < 1) ThrowError("Missing argument for -spawnprotection");
             netServerParseOption("spawnprotection", OptArgv[0]);
+            break;
+        case 70:
+            netServerParseOption("exitlevel", nullptr);
             break;
         }
     }

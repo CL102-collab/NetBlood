@@ -95,6 +95,7 @@ bool recordMapPending = false;
 bool autoRecordAttempted = false, automaticRecording = false;
 bool serverDemoEnabled = false, serverDemoAttempted = false;
 bool instantHitscanRequested = false;
+bool exitLevelRequested = false;
 bool contentLoadPending = false;
 struct PlaybackControl
 {
@@ -1106,6 +1107,7 @@ void startup() {
             return;
         }
         rules::setInstantHitscan(instantHitscanRequested);
+        rules::setExitLevel(exitLevelRequested);
         setPassword(g_netPassword);
         Bmemset(g_netPassword, 0, sizeof(g_netPassword));
         std::string name = boardfilename;
@@ -1627,6 +1629,9 @@ bool argument(int argc, const char* const* argv, int& i) {
     if (!Bstrcasecmp(arg, "-instanthitscan")) {
         instantHitscanRequested = true; ++i; return true;
     }
+    if (!Bstrcasecmp(arg, "-exitlevel")) {
+        exitLevelRequested = true; ++i; return true;
+    }
     if (!Bstrcasecmp(arg, "-server")) {
         g_networkMode = NET_SERVER; g_noSetup = g_noLogo = true; ++i;
         if (i < argc && argv[i][0] >= '0' && argv[i][0] <= '9') { int n = std::atoi(argv[i++]); if (n < 1 || n > MAXPLAYERS) G_GameExit("Server capacity must be 1..16"); setMaxPlayers(n); }
@@ -1690,6 +1695,11 @@ bool argument(int argc, const char* const* argv, int& i) {
 
 void validateArguments()
 {
+    if (exitLevelRequested && (!dedicated() || !pendingConnect.empty()))
+    {
+        std::fprintf(stderr, "-exitlevel requires -dedicated.\n");
+        Bexit(EXIT_FAILURE);
+    }
     if (instantHitscanRequested && (!dedicated() || !pendingConnect.empty()))
     {
         std::fprintf(stderr, "-instanthitscan requires -dedicated.\n");

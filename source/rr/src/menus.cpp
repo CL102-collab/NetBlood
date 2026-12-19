@@ -1784,6 +1784,7 @@ MAKE_NETLISTEN_OPTION( MONSTERS, "Monsters", MEF_NetListenRules, &MEOS_NetListen
 MAKE_NETLISTEN_OPTION( INVENTORY, "Inventory Respawn", MEF_NetListenRules, &MEOS_OffOn, MenuHostRules.inventory );
 MAKE_NETLISTEN_OPTION( KEYS, "Keep Keys", MEF_NetListenRules, &MEOS_OffOn, MenuHostRules.keys );
 MAKE_NETLISTEN_OPTION( AUTOAIM, "Auto Aim", MEF_NetListenRules, &MEOS_NetListenAutoAim, MenuHostRules.autoAim );
+MAKE_NETLISTEN_OPTION( EXITLEVEL, "Level Exit", MEF_NetListenRules, &MEOS_OffOn, MenuHostRules.exitLevel );
 
 #undef MAKE_NETLISTEN_OPTION
 
@@ -1812,6 +1813,7 @@ MAKE_MENU_TOP_ENTRYLINK( MenuHostMapLabel, MEF_BigOptionsRt, NETLISTEN_USERMAP, 
 static MenuLink_t MEO_NETLISTEN_PASSWORD = { MENU_NETLISTENPASSWORD, MA_None, };
 static MenuEntry_t ME_NETLISTEN_PASSWORD = MAKE_MENUENTRY( "Password (optional)", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_PASSWORD, Link );
 MAKE_MENU_TOP_ENTRYLINK( "More Rules", MEF_BigOptionsRt, NETLISTEN_RULES, MENU_NETLISTENRULES );
+MAKE_MENU_TOP_ENTRYLINK( "Round Rules", MEF_NetListenRules, NETLISTEN_ROUNDRULES, MENU_NETLISTENROUNDRULES );
 static MenuEntry_t ME_NETLISTEN_START = MAKE_MENUENTRY( "Start Game", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NULL, Link );
 
 static MenuEntry_t *MEL_NETLISTEN[] = {
@@ -1839,8 +1841,15 @@ static MenuEntry_t *MEL_NETLISTENRULES[] = {
     &ME_NETLISTEN_SPAWN_PROTECTION,
     &ME_NETLISTEN_INSTANT_HITSCAN,
     &ME_NETLISTEN_AUTOAIM,
+    &ME_NETLISTEN_ROUNDRULES,
     &ME_NETLISTEN_LIMIT,
     &ME_NETLISTEN_TIME,
+};
+
+static MenuEntry_t *MEL_NETLISTENROUNDRULES[] = {
+    &ME_NETLISTEN_LIMIT,
+    &ME_NETLISTEN_TIME,
+    &ME_NETLISTEN_EXITLEVEL,
 };
 
 static MenuLink_t MEO_DHHUNTING = { MENU_DHWEAPON, MA_Advance, };
@@ -1936,6 +1945,7 @@ static MenuMenu_t M_NETSERVERBROWSER = MAKE_MENUMENU( "Server browser", &MMF_Ser
 #endif
 static MenuMenu_t M_NETLISTEN = MAKE_MENUMENU( "Host a Game", &MMF_BigOptions, MEL_NETLISTEN );
 static MenuMenu_t M_NETLISTENRULES = MAKE_MENUMENU( "Match Rules", &MMF_NetListenRules, MEL_NETLISTENRULES );
+static MenuMenu_t M_NETLISTENROUNDRULES = MAKE_MENUMENU( "Round Rules", &MMF_NetListenRules, MEL_NETLISTENROUNDRULES );
 static MenuMenu_t M_DHHUNTING = MAKE_MENUMENU( NoTitle, &MMF_Top_Episode, MEL_DHHUNTING );
 static MenuMenu_t M_DHTARGET = MAKE_MENUMENU( NoTitle, &MMF_Top_Episode, MEL_DHTARGET );
 static MenuMenu_t M_DHWEAPON = MAKE_MENUMENU( NoTitle, &MMF_Top_Skill, MEL_DHWEAPON );
@@ -2146,6 +2156,7 @@ static Menu_t Menus[] = {
 #ifndef NETCODE_DISABLE
     { &M_NETSERVERBROWSER, MENU_NETSERVERBROWSER, MENU_MULTIPLAYER, MA_Return, Menu },
 #endif
+    { &M_NETLISTENROUNDRULES, MENU_NETLISTENROUNDRULES, MENU_NETLISTENRULES, MA_Return, Menu },
     { &M_DHHUNTING, MENU_DHHUNTING, MENU_MAIN, MA_Return, Menu },
     { &M_DHTARGET, MENU_DHTARGET, MENU_MAIN, MA_Return, Menu },
     { &M_DHWEAPON, MENU_DHWEAPON, MENU_PREVIOUS, MA_Return, Menu },
@@ -2691,7 +2702,12 @@ void Menu_Init(void)
     // Match the Instant Hitscan Weapons label and use the same height for every rule.
     MF_NetListenRuleLabel = MF_Redfont;
     MF_NetListenRuleLabel.zoom = scale(MF_Redfont.zoom, 5, 6);
+    MenuEntry_HideOnCondition(&ME_NETLISTEN_ROUNDRULES, !DUKE);
+    // Duke's round limits move to the third page with Level Exit.
+    M_NETLISTENRULES.numEntries = ARRAY_SSIZE(MEL_NETLISTENRULES) - (DUKE ? 2 : 0);
     for (auto *entry : MEL_NETLISTENRULES)
+        entry->font = &MF_NetListenRuleLabel;
+    for (auto *entry : MEL_NETLISTENROUNDRULES)
         entry->font = &MF_NetListenRuleLabel;
 }
 
@@ -2957,12 +2973,15 @@ static void Menu_Pre(MenuID_t cm)
     }
 
     case MENU_NETLISTENRULES:
+        MenuEntry_DisableOnCondition(&ME_NETLISTEN_KEYS, MenuHostRules.mode != 0);
+        MenuEntry_HideOnCondition(&ME_NETLISTEN_INSTANT_HITSCAN, !DUKE || !rnet::canHost());
+        fallthrough__;
+    case MENU_NETLISTENROUNDRULES:
     {
         bool const coop = MenuHostRules.mode == 0;
+        MenuEntry_HideOnCondition(&ME_NETLISTEN_EXITLEVEL, coop || !DUKE);
         ME_NETLISTEN_LIMIT.name = coop ? "Number of Lives" : "Score Limit";
         ME_NETLISTEN_LIMIT.entry = coop ? &MEO_NETLISTEN_LIVES : &MEO_NETLISTEN_SCORE;
-        MenuEntry_DisableOnCondition(&ME_NETLISTEN_KEYS, !coop);
-        MenuEntry_HideOnCondition(&ME_NETLISTEN_INSTANT_HITSCAN, !DUKE || !rnet::canHost());
         break;
     }
 

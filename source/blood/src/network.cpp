@@ -3947,6 +3947,7 @@ void netDeinitialize(void)
     listenCoopLives = 0;
     listenAutoAim = 0;
     listenSpawnProtectionSeconds = 0;
+    netServerSetListenExitLevel(false);
     for (int p = 0; p < kMaxPlayers; ++p) clearSpawnProtection(p);
     netMapClear();
     Bytes().swap(serverMapBytes);
@@ -5013,7 +5014,7 @@ void netPrepareCurrentMapSettings()
     netServerApplySettings();
     configureStart(gGameOptions);
 }
-void netBroadcastNewGame(int coopLives, int autoAim, int spawnProtectionSeconds)
+void netBroadcastNewGame(int coopLives, int autoAim, int spawnProtectionSeconds, bool exitLevel)
 {
     if (!netIsServer())
         return;
@@ -5027,6 +5028,7 @@ void netBroadcastNewGame(int coopLives, int autoAim, int spawnProtectionSeconds)
     listenCoopLives = ClipRange(coopLives, 0, 255);
     listenAutoAim = ClipRange(autoAim, kNetAutoAimUnset, 2);
     listenSpawnProtectionSeconds = ClipRange(spawnProtectionSeconds, 0, kNetMaxSpawnProtectionSeconds);
+    netServerSetListenExitLevel(exitLevel);
     gGameOptions.nGameType   = settings.gameType;
     gGameOptions.nEpisode    = settings.episodeId;
     gGameOptions.nLevel      = settings.levelId;

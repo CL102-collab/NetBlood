@@ -22,6 +22,7 @@ namespace {
 NetServerSettings settings;
 bool hasDedicatedOptions = false, hasMaxPlayers = false, hasServerPlayers = false, hasAutoAim = false;
 bool hasDifficulty = false, hasLoseKeys = false, hasCoopLives = false;
+bool listenExitLevel = false;
 int serverPlayers = 8;
 struct MapEntry { int episode, level; LEVELINFO metadata; };
 std::vector<MapEntry> initialMaps;
@@ -164,14 +165,18 @@ void selectMap(const char* name)
     Bstrncpyz(gGameOptions.szUserMap, name, sizeof(gGameOptions.szUserMap));
 }
 
-void queueAdvance(int exitType, const char* reason, bool limit = false)
+enum class MapAdvanceSource { MapExit, Limit, Administration };
+
+void queueAdvance(int exitType, const char* reason, MapAdvanceSource source)
 {
     if (pendingAdvance || gStartNewGame) return;
     nextEpisode = gGameOptions.nEpisode;
     nextLevel = gGameOptions.nLevel;
-    preserveInventory = rotation.empty() && settings.gameType == kGameTypeCoop && !gGameOptions.szUserMap[0]
-        && (!limit || settings.episode != 0);
-    if (preserveInventory)
+    int const gameType = gDedicated ? settings.gameType : gGameOptions.nGameType;
+    bool const useEpisode = rotation.empty() && !gGameOptions.szUserMap[0];
+    preserveInventory = useEpisode && gameType == kGameTypeCoop
+        && (source != MapAdvanceSource::Limit || settings.episode != 0);
+    if (useEpisode && (preserveInventory || source == MapAdvanceSource::MapExit))
     {
         int normal, secret;
         levelGetNextLevels(nextEpisode, nextLevel, &normal, &secret);
@@ -179,7 +184,8 @@ void queueAdvance(int exitType, const char* reason, bool limit = false)
         int const episode = settings.episode ? settings.episode - 1 : nextEpisode;
         if (nextLevel < 0 || nextLevel >= gEpisodeInfo[episode].nLevels)
         {
-            netQueueEpisodeOutro(gGameOptions.nEpisode, gGameOptions.nLevel);
+            if (gameType == kGameTypeCoop)
+                netQueueEpisodeOutro(gGameOptions.nEpisode, gGameOptions.nLevel);
             nextEpisode = episode;
             nextLevel = 0;
             preserveInventory = false;
@@ -187,7 +193,8 @@ void queueAdvance(int exitType, const char* reason, bool limit = false)
     }
     pendingAdvance = true;
     gGameOptions.uGameFlags |= kGameFlagContinuing;
-    LOG_F(INFO, "NET dedicated map finished: reason=%s map=%s elapsed_ticks=%d", reason, gGameOptions.zLevelName, gLevelTime);
+    LOG_F(INFO, "NET %s map finished: reason=%s map=%s elapsed_ticks=%d",
+          gDedicated ? "dedicated" : "listen", reason, gGameOptions.zLevelName, gLevelTime);
 }
 
 bool mapActionReady(std::string& error)
@@ -370,6 +377,7 @@ void netServerParseOption(const char* name, const char* value)
     else if (!std::strcmp(name, "friendlyfire")) settings.friendlyFire = toggle(name, value);
     else if (!std::strcmp(name, "holsterweapon")) settings.holsterWeapon = toggle(name, value);
     else if (!std::strcmp(name, "chaseview")) settings.chaseView = toggle(name, value);
+    else if (!std::strcmp(name, "exitlevel")) settings.exitLevel = true;
     else if (!std::strcmp(name, "mapvote")) settings.mapVoteEnabled = toggle(name, value);
     else if (!std::strcmp(name, "losekeys")) { settings.loseKeys = toggle(name, value); hasLoseKeys = true; }
     else if (!std::strcmp(name, "difficulty")) { settings.difficulty = number(name, value, 0, 4); hasDifficulty = true; }
@@ -517,7 +525,7 @@ void netServerUpdateIntermission()
 {
     if (!gDedicated || !netIsServer() || pendingLimit == NetServerLimit::NotReached
         || gStartNewGame || !netIntermissionFinished()) return;
-    queueAdvance(kLevelExitNormal, pendingLimit == NetServerLimit::Time ? "timelimit" : "scorelimit", true);
+    queueAdvance(kLevelExitNormal, pendingLimit == NetServerLimit::Time ? "timelimit" : "scorelimit", MapAdvanceSource::Limit);
     netServerAdvanceMap();
     gStartNewGame = true;
 }
@@ -527,12 +535,24 @@ void netServerCancelIntermission()
     pendingLimit = NetServerLimit::NotReached;
 }
 
+void netServerSetListenExitLevel(bool enabled)
+{
+    listenExitLevel = enabled;
+}
+
+bool netServerAllowsLevelExit()
+{
+    if (!netIsLive()) return true;
+    int const gameType = gDedicated ? settings.gameType : gGameOptions.nGameType;
+    return netIsServer() && !netIntermissionActive()
+        && (gameType == kGameTypeCoop || (gDedicated ? settings.exitLevel : listenExitLevel));
+}
+
 bool netServerHandleLevelExit(int exitType)
 {
-    if (!gDedicated || !netIsServer()) return false;
-    // Consume exits during the scoreboard pause without advancing the map.
-    if (netIntermissionActive()) return true;
-    queueAdvance(exitType, exitType == kLevelExitSecret ? "secret-exit" : "normal-exit");
+    if (!netServerAllowsLevelExit()) return true;
+    if (!netIsServer() || (!gDedicated && gGameOptions.nGameType == kGameTypeCoop)) return false;
+    queueAdvance(exitType, exitType == kLevelExitSecret ? "secret-exit" : "normal-exit", MapAdvanceSource::MapExit);
     return true;
 }
 
@@ -544,19 +564,21 @@ void netServerAdvanceMap()
     {
         // Modern maps can supply gNextLevel directly, bypassing levelEndLevel.
         // Honor that target within the selected episode; a rotation still wins.
+        int const gameType = gDedicated ? settings.gameType : gGameOptions.nGameType;
         nextEpisode = settings.episode ? settings.episode - 1 : gGameOptions.nEpisode;
         nextLevel = (gGameOptions.uGameFlags & kGameFlagEnding) ? 0 : gNextLevel;
-        if (rotation.empty() && settings.gameType == kGameTypeCoop && !gGameOptions.szUserMap[0]
+        if (rotation.empty() && gameType == kGameTypeCoop && !gGameOptions.szUserMap[0]
             && (gGameOptions.uGameFlags & kGameFlagEnding))
             netQueueEpisodeOutro(gGameOptions.nEpisode, gGameOptions.nLevel);
-        preserveInventory = rotation.empty() && settings.gameType == kGameTypeCoop && !gGameOptions.szUserMap[0]
+        preserveInventory = rotation.empty() && gameType == kGameTypeCoop && !gGameOptions.szUserMap[0]
             && !(gGameOptions.uGameFlags & kGameFlagEnding);
         if (nextLevel < 0 || nextLevel >= gEpisodeInfo[nextEpisode].nLevels)
         {
             nextLevel = 0;
             preserveInventory = false;
         }
-        LOG_F(INFO, "NET dedicated map finished: reason=custom-exit map=%s elapsed_ticks=%d", gGameOptions.zLevelName, gLevelTime);
+        LOG_F(INFO, "NET %s map finished: reason=custom-exit map=%s elapsed_ticks=%d",
+              gDedicated ? "dedicated" : "listen", gGameOptions.zLevelName, gLevelTime);
     }
     pendingAdvance = false;
     if (!rotation.empty())
@@ -577,8 +599,10 @@ void netServerAdvanceMap()
     gGameOptions.uGameFlags &= ~(kGameFlagEnding | kGameFlagPlayOutro);
     netServerApplySettings();
     netPrepareCurrentMapSettings();
-    LOG_F(INFO, "NET dedicated next map: map=%s rotation_index=%u rotation_count=%u", gGameOptions.zLevelName,
-          unsigned(settings.rotationIndex), unsigned(settings.rotationCount));
+    // Listen servers already registered the standalone map when the round started.
+    if (!gDedicated) gPacketStartGame.userMap = 0;
+    LOG_F(INFO, "NET %s next map: map=%s rotation_index=%u rotation_count=%u",
+          gDedicated ? "dedicated" : "listen", gGameOptions.zLevelName, unsigned(settings.rotationIndex), unsigned(settings.rotationCount));
 }
 
 void netServerRestartLevel()
@@ -646,7 +670,7 @@ static bool applyServerMapAction(NetServerVoteAction action, size_t rotationInde
     {
         if (gDedicated)
         {
-            queueAdvance(kLevelExitNormal, fromVote ? "mapvote-next" : "rcon-next");
+            queueAdvance(kLevelExitNormal, fromVote ? "mapvote-next" : "rcon-next", MapAdvanceSource::Administration);
             netServerAdvanceMap();
         }
         else

@@ -90,6 +90,11 @@ Set **Spawn protection** on the multiplayer setup screen to give players 0–30
 seconds of invulnerability after respawning in any game type. The default is 0.
 A protected player's sprite is drawn at half opacity while protection lasts.
 
+Set **Level Exit** to **On** on the multiplayer setup screen to allow map exit
+triggers in Bloodbath and Teams. It defaults to **Off**. The server follows the
+map's normal or secret destination, or advances through its configured rotation.
+Co-op keeps its usual level progression.
+
 Add `-password "crypt key"` to a dedicated or graphical server launch to require a
 password. On a running graphical host, use `password "crypt key"` in the
 console to set or change it, or `password ""` to open the game. Changes apply
@@ -433,6 +438,7 @@ before the server starts listening.
 | --- | --- |
 | `-timelimit MINUTES` | 0–10080 minutes per map. `0` (default) means unlimited. |
 | `-scorelimit N` | 0–2147483647. `0` (default) means unlimited. A nonzero limit requires Bloodbath (individual frags) or teams (team score). |
+| `-exitlevel` | Enable map exit triggers in Bloodbath and Teams. Off by default. |
 | `-autoaim MODE` | `unset` (dedicated default) lets each player choose their own mode. `off` (graphical host default), `on`, and `hitscan` (Hitscan Only) set one mode for all players. |
 | `-spawnprotection SECONDS` | 0–30 seconds of invulnerability after respawning in any game type. Default `0` disables protection. |
 | `-weaponsstay MODE` | `norespawn`, `permanent` (default), `respawn`, or `markers`. |

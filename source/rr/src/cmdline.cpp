@@ -57,6 +57,7 @@ void G_ShowParameterHelp(void)
         "-password [text]\tRequire or supply the server password\n"
         "-rconpassword [text]\tEnable authenticated remote commands on a dedicated server\n"
         "-gametype [mode]\tServer mode: coop, deathmatch, or teams\n"
+        "-exitlevel\tEnable map exits in dedicated Duke Nukem 3D deathmatch and teams (default off)\n"
         "-autoaim unset|off|on|hitscan\tSet the server's auto aim mode (dedicated default: unset)\n"
         "-spawnprotection [0-30]\tSeconds of invulnerability after respawn (default 0)\n"
         "-instanthitscan\tEnable instant hitscan on a dedicated Duke Nukem 3D server\n"

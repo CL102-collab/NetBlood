@@ -21,6 +21,7 @@ PKT_STARTGAME gPacketStartGame = {};
 EPISODEINFO gEpisodeInfo[kMaxEpisodes] = {};
 int gEpisodeCount = kMaxEpisodes;
 static bool isServer = true;
+static bool isLive = true;
 static bool cinematicActive = false;
 static bool intermissionActive = false;
 static uint32_t nowMilliseconds = 0, intermissionStarted = 0;
@@ -41,6 +42,7 @@ void _ThrowError(const char* format, ...)
     throw std::runtime_error(message);
 }
 bool netIsServer() { return isServer; }
+bool netIsLive() { return isLive; }
 int netTeamShufflePlayerCount() { return shufflePlayers; }
 bool netShuffleTeams(std::string& error)
 {
@@ -128,6 +130,8 @@ void reset()
     rotation.clear();
     initialMaps.clear();
     gDedicated = gGameStarted = isServer = true;
+    isLive = true;
+    netServerSetListenExitLevel(false);
     gStartNewGame = false;
     cinematicActive = false;
     intermissionActive = false;
@@ -612,10 +616,79 @@ void coopRoutes()
     gEpisodeInfo[1].levelsInfo[0].EndingA = -1;
     CHECK(netServerHandleLevelExit(kLevelExitNormal));
     CHECK(queuedOutros == 0); // A rotation does not complete the selected episode.
-    reset(); gDedicated = false;
+    reset(); gDedicated = false; gGameOptions.nGameType = kGameTypeCoop;
     CHECK(!netServerHandleLevelExit(kLevelExitNormal) && !pendingAdvance);
     reset(); isServer = false;
+    CHECK(netServerHandleLevelExit(kLevelExitNormal) && !pendingAdvance);
+}
+
+void competitiveExits()
+{
+    for (bool dedicated : {false, true})
+        for (int gameType : {kGameTypeBloodBath, kGameTypeTeams})
+            for (int exitType : {kLevelExitNormal, kLevelExitSecret})
+            {
+                reset();
+                gDedicated = dedicated;
+                settings.gameType = gGameOptions.nGameType = gameType;
+                gEpisodeInfo[1].nLevels = 3;
+                gEpisodeInfo[1].levelsInfo[0].EndingA = 1;
+                gEpisodeInfo[1].levelsInfo[0].EndingB = 2;
+
+                CHECK(!netServerAllowsLevelExit());
+                CHECK(netServerHandleLevelExit(exitType));
+                CHECK(!pendingAdvance && !(gGameOptions.uGameFlags & kGameFlagContinuing));
+
+                if (dedicated) netServerParseOption("exitlevel", nullptr);
+                else netServerSetListenExitLevel(true);
+                CHECK(netServerAllowsLevelExit());
+                CHECK(netServerHandleLevelExit(exitType));
+                CHECK(pendingAdvance && !preserveInventory);
+                netServerAdvanceMap();
+                CHECK(gGameOptions.nEpisode == 1);
+                CHECK(gGameOptions.nLevel == (exitType == kLevelExitNormal ? 1 : 2));
+                CHECK(preparedMaps == 1 && queuedOutros == 0);
+                CHECK(!(gGameOptions.uGameFlags & kGameFlagContinuing));
+            }
+
+    // A configured rotation takes precedence over a stock map's destination.
+    reset();
+    netServerParseOption("exitlevel", nullptr);
+    rotation = {"E2M1", "E2M2"};
+    settings.rotationCount = rotation.size();
+    MapEntry rotationTarget = {1, 1, {}};
+    std::strcpy(rotationTarget.metadata.Filename, "E2M2");
+    initialMaps.push_back(rotationTarget);
+    gEpisodeInfo[1].nLevels = 3;
+    gEpisodeInfo[1].levelsInfo[0].EndingB = 2;
+    CHECK(netServerHandleLevelExit(kLevelExitSecret));
+    netServerAdvanceMap();
+    CHECK(settings.rotationIndex == 1 && gGameOptions.nLevel == 1);
+
+    // A listen host reuses its standalone map registration when restarting it.
+    reset(); gDedicated = false; gGameOptions.nGameType = kGameTypeBloodBath;
+    netServerSetListenExitLevel(true);
+    std::strcpy(gGameOptions.szUserMap, "CUSTOM.MAP");
+    CHECK(netServerHandleLevelExit(kLevelExitNormal));
+    netServerAdvanceMap();
+    CHECK(preparedMaps == 1 && !gPacketStartGame.userMap);
+    CHECK(std::string(gGameOptions.szUserMap) == "CUSTOM.MAP");
+
+    // A connected client cannot start an exit, even with a local preference.
+    reset(); gDedicated = isServer = false;
+    netServerSetListenExitLevel(true);
+    CHECK(!netServerAllowsLevelExit());
+    CHECK(netServerHandleLevelExit(kLevelExitNormal) && !pendingAdvance);
+    isLive = false;
+    CHECK(netServerAllowsLevelExit());
     CHECK(!netServerHandleLevelExit(kLevelExitNormal) && !pendingAdvance);
+
+    reset(); gDedicated = false;
+    netServerParseOption("exitlevel", nullptr);
+    bool rejected = false;
+    try { netServerValidateOptions(kGameTypeBloodBath, false); }
+    catch (const std::runtime_error&) { rejected = true; }
+    CHECK(rejected);
 }
 
 void mapVotePolicy()
@@ -963,6 +1036,7 @@ int main()
 {
     playerCapacityRules();
     autoAimRules();
+    competitiveExits();
     pickupAndMonsterRules(); limitBoundaries(); authoritativeScores(); joiningPlayerScoreReset(); clockAndGuards(); intermissionRotation(); coopRoutes(); mapVotePolicy(); listenCustomRestart(); restartVotePolicy(); teamShufflePolicy(); listenCoopNextCinematic();
-    std::printf("PASS: player capacity, dedicated rules, limits, timed intermissions, hot-join scores, map/shuffle vote policy, cinematic guards and coop exits (%u assertions)\n", assertions);
+    std::printf("PASS: player capacity, dedicated rules, limits, timed intermissions, hot-join scores, map/shuffle vote policy, cinematic guards and level exits (%u assertions)\n", assertions);
 }

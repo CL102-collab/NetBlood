@@ -20,6 +20,7 @@ from run import Game, Failure, ROOT, build_driver, generate, inspect_demo, poll_
 KEY_Y, KEY_ENTER, KEY_ESCAPE, KEY_BACKSPACE = 28, 40, 41, 42
 KEY_HOME, KEY_END, KEY_RIGHT, KEY_LEFT, KEY_DOWN, KEY_UP = 74, 77, 79, 80, 81, 82
 KEY_W = 26
+MENU_SETTLE_TIME = 0.50
 
 
 def tap(game, *keys):
@@ -32,6 +33,9 @@ def tap(game, *keys):
         finally:
             game.key(key, False)
         game.input_barrier()
+        if key in (KEY_ENTER, KEY_ESCAPE):
+            # Menu transitions last 30 engine ticks at 120 Hz.
+            time.sleep(MENU_SETTLE_TIME)
 
 
 def end_game_from_menu(game):
@@ -40,9 +44,15 @@ def end_game_from_menu(game):
 
 
 def check_menu_host(args, root, library, port, games):
+    def wait_for_title(game):
+        game.wait(lambda text: 'Executing autoexec.cfg' in text, 'title startup', args.timeout)
+        game.input_barrier()
+        # Allow video initialization and the title fade to complete before navigating.
+        time.sleep(2)
+
     host = Game('menu-host', args, root, library, launch_arguments=[], password='', autoexec_extra='cl_autoaim 3\n')
     games.append(host)
-    poll_status(host, lambda row: row['role'] == 'offline', 'offline menu', args.timeout)
+    wait_for_title(host)
 
     def edit_port(game):
         tap(game, KEY_ENTER)
@@ -62,11 +72,13 @@ def check_menu_host(args, root, library, port, games):
     tap(host, KEY_DOWN, KEY_RIGHT, KEY_DOWN, KEY_RIGHT)
 
     # More Rules -> Auto Aim. Cycle from the default Off through to Unset.
-    tap(host, KEY_END, KEY_UP, KEY_ENTER, KEY_END, KEY_UP, KEY_UP)
+    tap(host, KEY_END, KEY_UP, KEY_ENTER, KEY_END, KEY_UP)
     tap(host, KEY_RIGHT, KEY_RIGHT, KEY_RIGHT)
     tap(host, KEY_UP, KEY_RIGHT)  # Enable Instant Hitscan Weapons.
     # Spawn protection is one row up. Check that the slider stops at 30.
-    tap(host, KEY_UP, *([KEY_RIGHT] * 31), KEY_ESCAPE)
+    tap(host, KEY_UP, *([KEY_RIGHT] * 31))
+    # Round Rules -> Level Exit. Enable it and return to the host setup.
+    tap(host, KEY_END, KEY_ENTER, KEY_END, KEY_RIGHT, KEY_ESCAPE, KEY_ESCAPE)
 
     # A busy UDP port should leave the host offline and preserve the menu settings for retry.
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as busy_port:
@@ -86,13 +98,14 @@ def check_menu_host(args, root, library, port, games):
     settings = records(host.text(), 'NET rules ')[-1]
     require(settings['gametype'] == 'teams' and settings['friendly_fire'] == '1' and
             settings['weapon_mode'] == '2' and settings['autoaim'] == 'unset' and
-            settings['instant_hitscan'] == '1' and settings['spawn_protection'] == '30',
+            settings['instant_hitscan'] == '1' and settings['spawn_protection'] == '30' and
+            settings['level_exit'] == '1',
             f'host menu did not apply game rules: {settings}')
 
     client = Game('menu-host-client', args, root, library, launch_arguments=[], password='',
                   autoexec_extra='cl_autoaim 2\n')
     games.append(client)
-    poll_status(client, lambda row: row['role'] == 'offline', 'offline menu', args.timeout)
+    wait_for_title(client)
     # Multiplayer -> Join a Game -> Port -> Connect.
     tap(client, KEY_HOME, KEY_DOWN, KEY_ENTER, KEY_HOME, KEY_DOWN, KEY_ENTER, KEY_HOME, KEY_DOWN)
     edit_port(client)
