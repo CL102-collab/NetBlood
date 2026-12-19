@@ -24,6 +24,17 @@ o := o
 ### Directories
 source := source
 obj := obj
+ifneq (,$(BOT_BENCHMARK_BASELINE))
+    ifeq (0,$(NETCODE))
+        $(error Bot benchmarks require the multiplayer simulation)
+    endif
+    ifeq ($(PLATFORM),WEB)
+        $(error Bot benchmarks require a native build)
+    endif
+    ifeq ($(obj),obj)
+        override obj := obj/bot-benchmark
+    endif
+endif
 ifeq ($(PLATFORM),WEB)
     obj := $(obj)/wasm
     web_build := website/browser/build
@@ -1132,6 +1143,18 @@ endif
 ifeq ($(RENDERTYPE),SDL)
     rr_game_rsrc_objs += game_icon.c
     rr_editor_rsrc_objs += build_icon.c
+endif
+
+ifneq (,$(BOT_BENCHMARK_BASELINE))
+    COMPILERFLAGS += -DNETBOT_BENCHMARK
+    blood_game := $(obj)/nblood-benchmark
+    rr_game := $(obj)/rednukem-benchmark
+    blood_game_objs += netbot_baseline.cpp
+    rr_game_objs += rnet_bot_baseline.cpp
+
+    $(blood_obj)/netbot_baseline.$o: $(BOT_BENCHMARK_BASELINE)/nblood_policy.inc
+    $(rr_obj)/rnet_bot_baseline.$o: $(BOT_BENCHMARK_BASELINE)/rednukem_policy.inc
+    $(blood_obj)/netbot_baseline.$o $(rr_obj)/rnet_bot_baseline.$o: private CUSTOMOPT += -I"$(BOT_BENCHMARK_BASELINE)"
 endif
 
 ifeq ($(PLATFORM),WEB)

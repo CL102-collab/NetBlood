@@ -63,6 +63,9 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "netcontent.h"
 #include "netaddon_engine.h"
 #include "netaddon_restart.h"
+#ifdef NETBOT_BENCHMARK
+#include "netbotbenchmark.h"
+#endif
 #include "netserver.h"
 #include "neturi.h"
 #include "neturireg.h"
@@ -763,7 +766,17 @@ void StartLevel(GAMEOPTIONS *pOpt)
     char levelName[BMAX_PATH];
     if (!gDedicated)
         G_LoadMapHack(levelName, pOpt->zLevelName);
-    wsrand(pOpt->uMapCRC);
+#ifdef NETBOT_BENCHMARK
+    if (netbotbenchmark::active())
+    {
+        uint32_t const seed = netbotbenchmark::options().seed;
+        randomseed = static_cast<int32_t>(seed);
+        wrandomseed = seed;
+        srand(seed);
+    }
+    else
+#endif
+        wsrand(pOpt->uMapCRC);
     gKillMgr.Clear();
     gSecretMgr.Clear();
     gLevelTime = 0;
@@ -1411,6 +1424,9 @@ SWITCH switches[] = {
     { "spawnarea", 72, 1 },
     { "spawnweapon", 73, 1 },
     { "minplayers", 74, 1 },
+#ifdef NETBOT_BENCHMARK
+    { "botbenchmark", 75, 3 },
+#endif
     { NULL, 0, 0 }
 };
 
@@ -1475,6 +1491,9 @@ void PrintHelp(void)
         "-lives [n]\tLives per coop player; 0=legacy unlimited respawns; Range:0..255; Default:4\n"
         "-losekeys on|off\tLose keys on coop death; Default:on\n"
         "-mapvote on|off\tAllow map, restart and team-shuffle votes; Default:on\n"
+#ifdef NETBOT_BENCHMARK
+        "-botbenchmark SEED BASELINE_SLOT TICKS\tRun a headless match on Bodies\n"
+#endif
 #ifdef STARTUP_SETUP_WINDOW
         "-setup/nosetup\tEnable or disable startup window\n"
 #endif
@@ -1536,6 +1555,10 @@ void ParseOptions(void)
         if (*arg != '-' && *arg != '/')
             continue;
         ++arg;
+#ifdef NETBOT_BENCHMARK
+        if (!Bstrncasecmp(arg, "botbenchmark", 12) && (!arg[12] || arg[12] == '='))
+            liveRequested = true;
+#endif
         if ((!Bstrncasecmp(arg, "server", 6) && (!arg[6] || arg[6] == '='))
             || (!Bstrncasecmp(arg, "client", 6) && (!arg[6] || arg[6] == '=')))
             liveRequested = true;
@@ -1881,8 +1904,24 @@ void ParseOptions(void)
             if (OptArgc < 1) ThrowError("Missing argument for -minplayers");
             netServerParseOption("minplayers", OptArgv[0]);
             break;
+#ifdef NETBOT_BENCHMARK
+        case 75:
+            if (OptArgc != 3 || !netbotbenchmark::parse(OptArgv[0], OptArgv[1], OptArgv[2]))
+                ThrowError("Usage: -botbenchmark SEED BASELINE_SLOT TICKS (baseline slot 0 or 1)");
+            break;
+#endif
         }
     }
+#ifdef NETBOT_BENCHMARK
+    if (netbotbenchmark::active())
+    {
+        if (bAddUserMap || gRecordServerDemos)
+            ThrowError("-botbenchmark selects Bodies and does not record packet demos");
+        gDedicated = true;
+        bNoAutoLoad = true;
+        gRequestedGameType = kGameTypeBloodBath;
+    }
+#endif
     if (gRecordServerDemos && !gDedicated)
         ThrowError("-recordserverdemos requires -dedicated");
     netServerValidateOptions(gRequestedGameType, bAddUserMap);
@@ -2064,6 +2103,66 @@ static int RunDedicatedServer()
 #endif
     return 0;
 }
+
+#ifdef NETBOT_BENCHMARK
+static int RunBotBenchmark()
+{
+    const auto& options = netbotbenchmark::options();
+    bool const trace = Bgetenv("NETBOT_BENCHMARK_TRACE") != nullptr;
+    gMe = gView = nullptr;
+    gViewIndex = -1;
+    gChoke.Init(518, playerHandChoke);
+    StartLevel(&gGameOptions);
+    if (gQuitGame || numplayers != 2 || connecthead != 0 || connectpoint2[0] != 1)
+    {
+        LOG_F(ERROR, "Bot benchmark could not start a two-bot match");
+        ShutDown();
+        return 1;
+    }
+    printf("BOT_BENCHMARK_START game=nblood map=%s.map seed=%" PRIu32
+           " baseline_slot=%d ticks=%d map_crc=%08" PRIx32 "\n",
+           gGameOptions.zLevelName, options.seed, options.baselineSlot, options.ticks, gGameOptions.uMapCRC);
+    fflush(stdout);
+    for (int tick = 0; tick < options.ticks; ++tick)
+    {
+        if (trace && tick % 30 == 0)
+        {
+            for (int p = 0; p < 2; ++p)
+            {
+                const auto& player = gPlayer[p];
+                const auto& body = *player.pSprite;
+                printf("BOT_BENCHMARK_TRACE tick=%d slot=%d x=%d y=%d z=%d sector=%d weapon=%d health=%d score=%d\n",
+                       tick, p, int(body.x), int(body.y), int(body.z), int(body.sectnum),
+                       int(player.curWeapon), int(player.pXSprite->health), player.fragCount);
+            }
+        }
+        totalclock = gFrameClock;
+        if (!netServerBeginTick()) break;
+        ProcessFrame();
+        netServerEndTick();
+        if (gQuitGame || gStartNewGame) break;
+    }
+    if (gQuitGame || gStartNewGame || numplayers != 2 || gFrame != options.ticks)
+    {
+        LOG_F(ERROR, "Bot benchmark stopped at tick %d of %d", gFrame, options.ticks);
+        ShutDown();
+        return 1;
+    }
+
+    int const baselineSlot = options.baselineSlot, candidateSlot = 1 - baselineSlot;
+    auto const& baseline = gPlayer[baselineSlot];
+    auto const& candidate = gPlayer[candidateSlot];
+    printf("BOT_BENCHMARK_RESULT game=nblood map=%s.map seed=%" PRIu32
+           " baseline_slot=%d ticks=%d baseline=%d candidate=%d map_crc=%08" PRIx32
+           " baseline_kills=%d candidate_kills=%d baseline_self_frags=%d candidate_self_frags=%d\n",
+           gGameOptions.zLevelName, options.seed, baselineSlot, gFrame, baseline.fragCount, candidate.fragCount,
+           gGameOptions.uMapCRC, baseline.fragInfo[candidateSlot], candidate.fragInfo[baselineSlot],
+           -baseline.fragInfo[baselineSlot], -candidate.fragInfo[candidateSlot]);
+    fflush(stdout);
+    ShutDown();
+    return 0;
+}
+#endif
 
 // Handle external links before the ordinary option parser can open files or
 // change game settings. A Windows URI containing quotes can become multiple
@@ -2372,10 +2471,15 @@ int app_main(int argc, char const * const * argv)
     loaddefinitions_game(deffile, FALSE);
     g_defAssetLoadedCallback = nullptr;
 
-    // Freeze content identity before dynamic fire/view initialization changes tiles.
-    netContentCRC();
-    if (!netAddonFinalize(addonError))
-        LOG_F(WARNING, "Addon profile: %s", addonError.c_str());
+#ifdef NETBOT_BENCHMARK
+    if (!netbotbenchmark::active())
+#endif
+    {
+        // Freeze content identity before dynamic fire/view initialization changes tiles.
+        netContentCRC();
+        if (!netAddonFinalize(addonError))
+            LOG_F(WARNING, "Addon profile: %s", addonError.c_str());
+    }
     powerupInit();
     LOG_F(INFO, "Loading cosine table");
     trigInit(gSysRes);
@@ -2402,7 +2506,11 @@ int app_main(int argc, char const * const * argv)
 
     auto const previousPathSearchMode = pathsearchmode;
     pathsearchmode = 1;
-    if (!gDemoRunValidation && OSD_Exec(CONFIG_ScriptPath(SetupFilename, "_cvars.cfg").c_str()))
+    if (!gDemoRunValidation
+#ifdef NETBOT_BENCHMARK
+        && !netbotbenchmark::active()
+#endif
+        && OSD_Exec(CONFIG_ScriptPath(SetupFilename, "_cvars.cfg").c_str()))
     {
         std::string const legacySettings = Bstrcmp(SetupFilename, SETUPFILENAME)
             ? CONFIG_ScriptPath(SetupFilename, "_settings.cfg") : "settings.cfg";
@@ -2436,6 +2544,10 @@ int app_main(int argc, char const * const * argv)
         SoundToggle = MusicToggle = 0;
     LOG_F(INFO, "Initializing network users");
     netInitialize(true);
+#ifdef NETBOT_BENCHMARK
+    if (netbotbenchmark::active())
+        return RunBotBenchmark();
+#endif
     if (gDedicated)
         return RunDedicatedServer();
 #ifdef __EMSCRIPTEN__

@@ -6,6 +6,10 @@
 #include <mutex>
 #include <utility>
 
+#ifdef NETBOT_BENCHMARK
+# include "netbotbenchmark.h"
+#endif
+
 #ifdef _WIN32
 # include "windows_inc.h"
 # include <process.h>
@@ -25,6 +29,16 @@ public:
     // Keep at most one waiting snapshot so slow decisions cannot build a queue.
     bool submit(Snapshot snapshot)
     {
+#ifdef NETBOT_BENCHMARK
+        // Unpaced matches must never depend on when the OS schedules a worker.
+        // Both policies publish their result for the following simulation tick.
+        if (netbotbenchmark::active())
+        {
+            m_decisions = m_decide(snapshot);
+            m_hasDecisions = true;
+            return true;
+        }
+#endif
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!m_started && !start())
             return false;
@@ -59,6 +73,13 @@ public:
 
     void stop()
     {
+#ifdef NETBOT_BENCHMARK
+        if (netbotbenchmark::active())
+        {
+            reset();
+            return;
+        }
+#endif
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             if (!m_started)

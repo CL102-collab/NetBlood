@@ -100,6 +100,10 @@ PKT_STARTGAME gPacketStartGame;
 #include "netaddon_engine.h"
 #include "netaddon_restart.h"
 #include "netbot.h"
+#ifdef NETBOT_BENCHMARK
+#include "netbot_baseline.h"
+#include "netbotbenchmark.h"
+#endif
 #include "netcompat.h"
 #include "netcontentreport.h"
 #include "netdemo.h"
@@ -3943,6 +3947,15 @@ NetInitResult netInitialize(bool bConsole, int listenMinPlayers)
     gInitialNetPlayers = maxPlayers;
     if (mode == NETWORK_SERVER)
         minimumPlayers = ClipRange(gDedicated ? netServerSettings().minPlayers : listenMinPlayers, 0, maxPlayers);
+#ifdef NETBOT_BENCHMARK
+    if (netbotbenchmark::active())
+    {
+        myconnectindex = -1;
+        std::fill(std::begin(slots), std::end(slots), ClientSlot());
+        rebuildRoster();
+        return NetInitResult::Initialized;
+    }
+#endif
     if (bConsole && mode == NETWORK_SERVER && !gDedicated)
         listenAutoAim = netServerSettings().autoAim;
     contentCRC         = netContentCRC();
@@ -4079,6 +4092,9 @@ void netDeinitialize(void)
     netrcon::resetServer();
 #endif
     netBotReset();
+#ifdef NETBOT_BENCHMARK
+    if (netbotbenchmark::active()) netBaselineBotReset();
+#endif
     minimumPlayers = 0;
     gShowScoreboard = false;
     viewResetScoreboardJoinHint();
@@ -4741,6 +4757,9 @@ void netOnLevelChanging()
     clientPasswordError.clear();
     if (!netIsServer()) return;
     netBotReset();
+#ifdef NETBOT_BENCHMARK
+    if (netbotbenchmark::active()) netBaselineBotReset();
+#endif
     netServerCancelIntermission();
     intermission = {};
     coopReconnects.clear();
@@ -4828,6 +4847,13 @@ void netOnLevelStarted()
     netEventsReset();
     if (netIsServer())
     {
+#ifdef NETBOT_BENCHMARK
+        if (netbotbenchmark::active())
+        {
+            reconcileBotRoster(0, true);
+            return;
+        }
+#endif
 #ifdef USE_WEBNET
         enet_webnet_set_running(host, true);
 #endif
@@ -4910,6 +4936,21 @@ bool netServerBeginTick()
 {
     if (!netIsServer() || !gGameStarted)
         return false;
+#ifdef NETBOT_BENCHMARK
+    if (netbotbenchmark::active())
+    {
+        int const baseline = netbotbenchmark::options().baselineSlot;
+        uint16_t const bots = activeBotMask(), baselineMask = uint16_t(1u << baseline);
+        netBaselineBotUpdate(bots & baselineMask);
+        netBotUpdate(bots & ~baselineMask);
+        for (int p = connecthead; p >= 0; p = connectpoint2[p])
+        {
+            gFifoInput[gNetFifoTail & 255][p] = p == baseline ? netBaselineBotInput(p) : netBotInput(p);
+            gNetFifoHead[p] = gNetFifoTail + 1;
+        }
+        return true;
+    }
+#endif
     uint32_t now = timerGetTicks();
     if (int32_t(now - nextTickTime) < 0)
         return false;
@@ -5027,6 +5068,9 @@ void netServerEndTick()
     if (!netIsServer())
         return;
     serverTick++;
+#ifdef NETBOT_BENCHMARK
+    if (netbotbenchmark::active()) return;
+#endif
     // Publish the render flag with the authoritative world, including the
     // first snapshot after the player's protection expires.
     for (int p = connecthead; p >= 0; p = connectpoint2[p])

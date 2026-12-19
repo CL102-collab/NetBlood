@@ -179,6 +179,9 @@ python3 tests/network/bot-fill.py nblood --assets /path/to/blood-1.21 --output /
 python3 tests/network/bot-fill.py rednukem --assets /path/to/duke3d --output /tmp/rednukem-bot-fill
 ```
 
+Use the [bot AI benchmark](../../docs/bot-benchmark.md) to compare bot policies
+in paired, headless matches on the stock Blood and Duke Nukem 3D deathmatch maps.
+
 ## Demo player menus
 
 Run the interactive demo test with a Polymost build, X11, Pillow, and Blood 1.21 assets.
