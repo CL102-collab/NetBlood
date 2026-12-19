@@ -925,6 +925,7 @@ blood_game_objs := \
 	netaddon.cpp \
 	netaddon_engine.cpp \
 	netaddon_restart.cpp \
+	netbot.cpp \
 	netcontent.cpp \
 	netcontentreport.cpp \
 	netcountry.cpp \
@@ -1041,6 +1042,7 @@ rr_common_editor_objs := \
 rr_game_objs := \
     rnet.cpp \
     rnet_addon.cpp \
+    rnet_bot.cpp \
     rnet_codec.cpp \
     rnet_content.cpp \
     rnet_country.cpp \

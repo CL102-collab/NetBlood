@@ -60,7 +60,7 @@ class PortableGame(runner.Game):
         self.events = os.open(self.fifo, os.O_RDWR | os.O_NONBLOCK)
         executable = self.path / 'rednukem'
         shutil.copy2(args.binary, executable)
-        for name in ('fixture.grp', 'fixture.con', 'RNET1.MAP', 'RNET2.MAP'):
+        for name in ('fixture.grp', 'fixture.con', 'RNET1.MAP', 'RNET2.MAP', 'demo1.dmo'):
             shutil.copy2(root / 'fixture' / name, self.path / name)
         group_info = (root / 'fixture/fixture.grpinfo').read_text()
         (self.path / 'fixture.grpinfo').write_text(group_info.replace('dependency 0', 'dependency 0 scriptname "fixture.con"'))
@@ -125,6 +125,8 @@ def main():
     args.binary = root / 'rednukem-tested'
     shutil.copy2(source, args.binary)
     runner.generate(root / 'fixture')
+    # The fixture CON does not define the campaign maps in the stock attract demo.
+    (root / 'fixture' / 'demo1.dmo').touch()
     library = runner.build_driver(root)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         probe.bind(('127.0.0.1', 0))
@@ -141,10 +143,16 @@ def main():
         games.append(item)
         return item
 
+    def expect_fill(server, bots, label):
+        result['phases'][label] = runner.poll_status(server,
+            lambda status: status.get('bots') == str(bots) and status['players'] == '2',
+            f'{bots} bots in the full gameplay roster', args.timeout)
+
     try:
         server = game('server', dedicated=True, extra_arguments=(
-            '-discord-server-address', f'rednukem://127.0.0.1:{port}'))
+            '-minplayers', '2', '-discord-server-address', f'rednukem://127.0.0.1:{port}'))
         server.wait(lambda text: 'NET server role=dedicated' in text, 'dedicated server', args.timeout)
+        expect_fill(server, 2, 'bots-before-join')
         server.command_text(f'discord_server_address ""\ndiscord_appid {discord.APPLICATION_ID}\nnet_stunserver "rednukem://127.0.0.1:{echo.port}"')
         link = f'rednukem://127.0.0.1:{port}'
         server.wait(lambda text: 'NET STUN discovered ' + link in text, 'same-socket STUN mapping', args.timeout)
@@ -172,6 +180,7 @@ def main():
         require(party.startswith('rednukem:'), 'Discord party has wrong game branding')
         require(activity.get('timestamps') == offline.get('timestamps'), 'join reset elapsed presence time')
         result['phases']['discord-join-stun-advertisement'] = activity
+        expect_fill(server, 1, 'bot-with-one-human')
         mark = peer.mark()
         guest = game('guest', autoexec_extra='discord_enabled 0\n')
         guest.wait(lambda text: 'NET content ready ' in text, 'second player', args.timeout)
@@ -179,14 +188,18 @@ def main():
                              and not discord.secret(value), 'full server hides invite', args.timeout, mark)
         require(full['party']['id'] == party, 'player join replaced session party identity')
         result['phases']['full-server'] = full
+        expect_fill(server, 0, 'all-human-roster')
         mark = peer.mark()
         guest.stop()
-        peer.activity(lambda value: value and value.get('party', {}).get('size') == [1, 2]
-                      and discord.secret(value) == link, 'invite returns after departure', args.timeout, mark)
+        result['phases']['invite-after-departure'] = peer.activity(
+            lambda value: value and value.get('party', {}).get('size') == [1, 2] and discord.secret(value) == link,
+            'invite returns after departure', args.timeout, mark)
+        expect_fill(server, 1, 'bot-refills-on-disconnect')
         mark = peer.mark()
         server.command_text('map RNET2.MAP')
         changed = peer.activity(lambda value: value and 'RNET2.MAP' in value.get('details', '').upper()
-                                and discord.secret(value) == link, 'map change presence', args.timeout, mark)
+                                and value.get('party', {}).get('size') == [1, 2] and discord.secret(value) == link,
+                                'map change presence', args.timeout, mark)
         require(changed['party']['id'] == party, 'map rotation replaced party identity')
         require(changed.get('timestamps') == offline.get('timestamps'), 'map change reset elapsed presence time')
         result['phases']['map-change'] = changed

@@ -24,6 +24,7 @@ int localPlayer() { return myconnectindex; }
 int maxPlayers() { return 1; }
 bool connected(int player) { return player == myconnectindex; }
 bool playing(int player) { return player == myconnectindex; }
+bool bot(int) { return false; }
 uint32_t connectedSince(int) { return 0; }
 uint32_t ping(int) { return 0; }
 std::string address(int) { return {}; }
@@ -37,7 +38,7 @@ void reject(int, const std::string&) {}
 void connect(const std::string&) { unavailable(); }
 void setPassword(const char*) {}
 bool canHost() { return false; }
-bool startListen(const std::string&, int, int, const char*, const rules::HostSettings&, std::string& error)
+bool startListen(const std::string&, int, int, int, const char*, const rules::HostSettings&, std::string& error)
 {
     error = "Multiplayer is unavailable in this build.";
     return false;
@@ -69,6 +70,7 @@ bool argument(int, const char* const* argv, int& index)
 {
     const char* arg = argv[index];
     if (!Bstrcasecmp(arg,"-dedicated") || !Bstrcasecmp(arg,"-server") ||
+        !Bstrcasecmp(arg,"-minplayers") || !Bstrncasecmp(arg,"-minplayers=",sizeof("-minplayers=")-1) ||
         !Bstrcasecmp(arg,"-recordserverdemos") || !Bstrcasecmp(arg,"-instanthitscan") ||
         !Bstrcasecmp(arg,"-exitlevel") ||
         !Bstrcasecmp(arg,"-client") || !Bstrcasecmp(arg,"-connect") ||

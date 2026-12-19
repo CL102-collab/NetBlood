@@ -22,7 +22,7 @@ void shutdown();
 // Must run before destroying the game ENet host.
 void detachHost();
 void mapChanged();
-void connected(int player);
+void sendAdvertisement(int player);
 bool handle(int player, uint8_t type, const uint8_t* data, size_t size);
 // Borrowed address from the local listen host's STUN result, or nullptr.
 const char* stunEndpoint(unsigned& portChanges);

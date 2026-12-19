@@ -893,7 +893,7 @@ void P_ResetPlayer(int playerNum, bool respawning)
 
     P_RandomSpawnPoint(playerNum, afterDeath);
 
-    if (rnet::rules::spawnArea() != kNetSpawnRandom && !rnet::rules::coop())
+    if (rnet::server() && DUKE)
     {
         // Move the body to the selected spawn before the next simulation tick.
         tmpvect = pPlayer->pos;

@@ -59,6 +59,9 @@ internet games.
 # Dedicated team server with teammate damage.
 ./nblood -dedicated -gametype teams -friendlyfire on -port 23513
 
+# Keep four players in Bloodbath, filling empty slots with bots.
+./nblood -dedicated -server 8 -minplayers 4 -gametype bloodbath
+
 # Dedicated Bloodbath server allowing holstering and chase view.
 ./nblood -dedicated -gametype bloodbath -holsterweapon on -chaseview on
 
@@ -77,6 +80,13 @@ map. The dedicated server needs game assets, runs without a window or audio
 device, leaves all player slots available, and continues running after everyone
 disconnects. A joining client loads the map and receives a complete snapshot
 before entering play while the server continues running.
+
+Set **Min Players** under **Multiplayer → Host a Game** to fill empty slots with
+bots. Use `-minplayers N` for dedicated servers. The minimum defaults to 0,
+which disables bots, and values above **Max Players** use that capacity. The
+host counts toward the minimum. Joining players replace bots as needed, and bots
+fill vacancies when players leave. The scoreboard marks bots with `[BOT]`.
+The server browser counts human players.
 
 Listen hosts can choose **Off** (default), **On**, **Hitscan Only**, or **Unset**
 under **Auto Aim** on the multiplayer setup screen before choosing **Start Game**.
@@ -421,6 +431,7 @@ integers for numeric server rules. A repeated rule takes its last value.
 | `-dedicated` | Starts a headless server. The match-rule flags below require it except for `-autoaim`, which also works with `-server`. |
 | `-recordserverdemos` | Automatically record packet demos while two or more players are on the dedicated server. Off by default. |
 | `-maxplayers N`, `-server N` | Player capacity 1–16, default 8 in dedicated mode. Supply the same capacity if using both forms. `-server N` by itself starts a graphical host. |
+| `-minplayers N` | Minimum total players, including bots. Defaults to 0 and is capped at the player capacity. Joining players take priority over bots. |
 | `-port PORT` | UDP listen port 1–65535, default 23513. The server listens on all interfaces. |
 | `-servername NAME` | Dedicated server name in the [server browser](server-browser.md#set-a-server-name), up to 20 characters. The default is the IP address and port. |
 | `-password TEXT` | Case-sensitive, up to 128 bytes, with spaces allowed and control characters excluded. Omit it or use `-password ""` for an open server. Use this flag to set a dedicated server's password. |

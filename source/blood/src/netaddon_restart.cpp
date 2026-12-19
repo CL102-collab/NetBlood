@@ -493,7 +493,7 @@ bool netAddonRestartRequest(std::vector<std::string> const& resourceArguments,
             arguments.push_back("-" + name);
         else if (listed(name, {"map", "nodudes", "playback", "record", "setupfile", "skill", "ini", "control", "vector",
             "pname", "art", "snd", "rff", "maxalloc", "server", "client", "cachesize", "g", "grp", "game_dir", "cfg",
-            "port", "h", "mh", "j", "c", "conf", "s", "gametype", "maxplayers", "timelimit", "scorelimit", "autoaim",
+            "port", "h", "mh", "j", "c", "conf", "s", "gametype", "maxplayers", "minplayers", "timelimit", "scorelimit", "autoaim",
             "weaponsstay", "maplist", "episode", "difficulty", "losekeys", "mapvote", "friendlyfire", "holsterweapon",
             "chaseview", "lives", "stunserver", "password", "spawnprotection", "telefrag", "spawnarea", "spawnweapon"}))
         {

@@ -492,7 +492,7 @@ bool rnetAddonRestartRequest(std::vector<std::string> const& resourceArguments,
             arguments.push_back("-" + name);
         else if (listed(name, {"map", "nodudes", "playback", "record", "setupfile", "skill", "ini", "control", "vector",
             "pname", "x", "mx", "gamegrp", "maxalloc", "server", "client", "cachesize", "g", "grp", "game_dir", "cfg",
-            "port", "h", "mh", "j", "c", "conf", "s", "gametype", "maxplayers", "timelimit", "scorelimit", "autoaim",
+            "port", "h", "mh", "j", "c", "conf", "s", "gametype", "maxplayers", "minplayers", "timelimit", "scorelimit", "autoaim",
             "spawnprotection", "weaponsstay", "maplist", "episode", "difficulty", "losekeys", "mapvote", "friendlyfire", "holsterweapon",
             "chaseview", "lives", "stunserver", "password", "discord-appid", "discord-server-address",
             "telefrag", "spawnarea", "spawnweapon"}))

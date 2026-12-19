@@ -11,6 +11,7 @@
 #include "sounds.h"
 #include "demo.h"
 #include "rnet.h"
+#include "rnet_bot.h"
 #include "rnet_snapshot.h"
 #include "rnet_prediction.h"
 #include "rnet_content.h"
@@ -52,13 +53,27 @@ constexpr size_t MaxPacketBytes = MaxMessage + 4096; // Codec and envelope overh
 constexpr unsigned HistorySize = 32;
 constexpr uint32_t HandshakeTimeoutMs = 15000;
 struct Command { uint32_t sequence = 0; input_t input{}; };
+struct ReceiveRate {
+    uint32_t since = 0;
+    unsigned count = 0;
+
+    bool accept(uint32_t now) {
+        if (now - since >= 1000) { since = now; count = 0; }
+        return ++count <= 240;
+    }
+};
+struct PendingJoin {
+    ENetPeer* peer = nullptr;
+    netjoin::Challenge challenge;
+    ReceiveRate rate;
+    uint32_t started = 0;
+    bool authenticationAttempted = false;
+};
 struct Slot {
     ENetPeer* peer = nullptr;
-    netjoin::Challenge joinChallenge;
-    bool authenticationAttempted = false;
-    bool authenticated = false, ready = false, contentPrepared = false, hasJoined = false;
-    uint32_t joined = 0, lastInput = 0, applied = 0, acknowledged = 0, rateAt = 0;
-    unsigned rateCount = 0;
+    bool authenticated = false, ready = false, contentPrepared = false, hasJoined = false, bot = false;
+    uint32_t joined = 0, lastInput = 0, applied = 0, acknowledged = 0;
+    ReceiveRate rate;
     std::deque<Command> commands;
     input_t held{};
     uint32_t pendingBaseline = 0;
@@ -66,11 +81,15 @@ struct Slot {
 };
 struct State { uint32_t sequence = 0; std::vector<uint8_t> bytes; };
 std::array<Slot, MAXPLAYERS> slots;
+std::array<PendingJoin, MAXPLAYERS> pendingJoins;
+DukePlayer_t initialPlayer;
+actor_t initialPlayerActor;
 std::array<State, HistorySize> history;
 netmaster::Server masterReporter;
 bool initialized = false, running = false, isDedicated = false, loaded = false;
 bool pumping = false, loading = false, isPlayback = false;
 int capacity = MAXPLAYERS, local = 0, recordView = -1;
+int minimumPlayers = 0;
 int32_t packetCopies = 1, snapshotRate = 20;
 uint32_t generation = 0, serverTick = 0, snapshotSequence = 0, inputSequence = 0;
 uint32_t discardedInputSequence = 0;
@@ -96,6 +115,7 @@ bool autoRecordAttempted = false, automaticRecording = false;
 bool serverDemoEnabled = false, serverDemoAttempted = false;
 bool instantHitscanRequested = false;
 bool exitLevelRequested = false;
+bool minPlayersSpecified = false;
 bool contentLoadPending = false;
 struct PlaybackControl
 {
@@ -114,6 +134,23 @@ std::deque<Command> localCommands;
 uint32_t received = 0, sent = 0;
 
 bool validSlot(int p) { return p >= 0 && p < MAXPLAYERS; }
+void remove(int p);
+void reconcileBots();
+
+int humanPlayers(bool readyOnly = false) {
+    return int(std::count_if(slots.begin(), slots.end(), [readyOnly](const Slot& slot) {
+        return slot.authenticated && !slot.bot && (!readyOnly || slot.ready);
+    }));
+}
+
+int admissionSlot() {
+    // Let a bot continue to play in a reserved slot until authentication succeeds.
+    for (int p = 0; p < capacity; ++p)
+        if (!slots[p].authenticated && !pendingJoins[p].peer) return p;
+    for (int p = capacity - 1; p >= 0; --p)
+        if (slots[p].bot && !pendingJoins[p].peer) return p;
+    return -1;
+}
 void selectDemoView(int player)
 {
     screenpeek = player;
@@ -222,9 +259,18 @@ void hidePlayer(int p) {
     }
 }
 bool provisionPlayers() {
-    DukePlayer_t const initial = *g_player[0].ps;
+    initialPlayer = *g_player[0].ps;
+    auto const& initial = initialPlayer;
     spritetype const initialSprite = sprite[initial.i];
-    actor_t const initialActor = actor[initial.i];
+    initialPlayerActor = actor[initial.i];
+    // Level setup retained the locations of extra map starts. Their hidden
+    // sprites still have player 0's slot number and would move that player.
+    if (DUKE)
+        for (int s = headspritestat[STAT_PLAYER]; s >= 0;) {
+            int const next = nextspritestat[s];
+            if (s != initial.i && sprite[s].picnum == APLAYER && (sprite[s].cstat & 32768)) A_DeleteSprite(s);
+            s = next;
+        }
     for (int p = 1; p < MAXPLAYERS; ++p) {
         *g_player[p].ps = initial;
         int const s = insertsprite(initial.cursectnum, STAT_NETALLOC);
@@ -232,7 +278,7 @@ bool provisionPlayers() {
         sprite[s] = initialSprite;
         sprite[s].statnum = STAT_NETALLOC;
         sprite[s].yvel = p; sprite[s].owner = s;
-        actor[s] = initialActor;
+        actor[s] = initialPlayerActor;
 #ifdef POLYMER
         actor[s].lightptr = nullptr; actor[s].lightId = -1;
 #endif
@@ -253,6 +299,38 @@ void spawn(int p) {
     sprite[player.i].yvel = p;
     sprite[player.i].extra = player.max_player_health;
     player.last_extra = player.max_player_health;
+}
+void resetSlotPlayer(int p) {
+    auto& player = g_player[p];
+    int const body = player.ps->i;
+    *player.ps = initialPlayer;
+    player.ps->i = body;
+    player.pteam = 0;
+    player.pcolor = player.ps->palookup;
+    Bmemset(player.frags, 0, sizeof(player.frags));
+    Bmemcpy(actor[body].t_data, initialPlayerActor.t_data, sizeof(actor[body].t_data));
+}
+void clearPlayerWeapons(int body) {
+    // The slot's body is reused. Its old ordnance must not adopt a new
+    // player as owner or credit that player for the previous player's attack.
+    for (int s = 0; s < MAXSPRITES; ++s) {
+        auto const& object = sprite[s];
+        if (s == body || object.statnum >= MAXSTATUS) continue;
+        if (actor[s].owner == body && actor[s].extra >= 0) {
+            actor[s].owner = -1;
+            actor[s].extra = -1;
+        }
+        if (object.owner != body) continue;
+        if (object.picnum == TRIPBOMB) {
+            for (int laser = headspritestat[STAT_MISC]; laser >= 0;) {
+                int const next = nextspritestat[laser];
+                if (sprite[laser].picnum == LASERLINE && sprite[laser].hitag == object.hitag) A_DeleteSprite(laser);
+                laser = next;
+            }
+            A_DeleteSprite(s);
+        } else if (object.statnum == STAT_PROJECTILE || object.picnum == HEAVYHBOMB) A_DeleteSprite(s);
+    }
+    audio::deleted(body);
 }
 void clearHistory() {
     for (auto& state : history) state = State{};
@@ -279,6 +357,8 @@ std::vector<uint8_t> welcome(int player) {
 void beginJoin(int p) {
     slots[p].ready = false; slots[p].contentPrepared = false;
     transmit(slots[p].peer, Welcome, welcome(p), true);
+    // The client accepts presence only after the Welcome for this generation.
+    presence::sendAdvertisement(p);
     content::offer(p);
 }
 std::string mapPath(const std::string& requested) {
@@ -352,6 +432,7 @@ bool changeMap() {
     mapQueued = false;
     recordMapPending = true;
     if (map.empty()) map = currentMap;
+    bots::reset();
     rules::mapChanging(restart);
     if (!load(map, restart)) return false;
     ++generation; clearHistory();
@@ -360,7 +441,8 @@ bool changeMap() {
         if (slots[p].peer) beginJoin(p);
         else { slots[p].ready = true; spawn(p); }
     }
-    roster(); social::tick(); presence::mapChanged();
+    reconcileBots();
+    roster(); social::tick();
     // Wait until there is a recordable player on the new map before appending
     // its Welcome. Everyone could leave during the map load.
     recordMapPending = dedicated() && automaticRecording && netDemoIsRecording();
@@ -435,11 +517,12 @@ void failJoinPassword(bool incorrect)
 void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = nullptr) {
     if (size < HeaderSize || size > MaxPacketBytes || (client() && !pendingError.empty())) return;
     if (server()) {
-        if (!validSlot(sender) || source != slots[sender].peer || size > 4096) return;
-        Slot& slot = slots[sender];
-        uint32_t now = timerGetTicks();
-        if (now - slot.rateAt >= 1000) { slot.rateAt = now; slot.rateCount = 0; }
-        if (++slot.rateCount > 240) return;
+        if (!validSlot(sender) || !source || size > 4096) return;
+        auto& pending = pendingJoins[sender];
+        auto& slot = slots[sender];
+        if (source != pending.peer && source != slot.peer) return;
+        auto& rate = source == pending.peer ? pending.rate : slot.rate;
+        if (!rate.accept(timerGetTicks())) return;
     }
     netwire::Reader head(bytes, size);
     if (head.u32() != Magic) return;
@@ -451,13 +534,13 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
     uint32_t const expectedProtocol = playback() ? PacketDemoProtocol : Protocol;
     if (protocol != expectedProtocol && (playback() || !handshake)) return;
     if (server()) {
-        if (!validSlot(sender) || source != slots[sender].peer) return;
         auto& slot = slots[sender];
         if (type == Authenticate || type == AuthenticateProof) {
-            if (slot.authenticated || slot.authenticationAttempted) return;
-            slot.authenticationAttempted = true;
-            auto challenge = slot.joinChallenge;
-            slot.joinChallenge = {};
+            auto& pending = pendingJoins[sender];
+            if (source != pending.peer || pending.authenticationAttempted) return;
+            pending.authenticationAttempted = true;
+            auto challenge = pending.challenge;
+            pending.challenge = {};
             bool const protectedServer = serverPassword[0] != '\0';
             bool const proofSubmitted = type == AuthenticateProof;
             if (protectedServer != proofSubmitted) {
@@ -478,15 +561,20 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
             }
             std::string clean = name;
             for (char& c : clean) if (uint8_t(c) < 32 || c == 127) c = ' ';
+            if (slot.bot) remove(sender);
+            slot.peer = source;
+            slot.rate = pending.rate;
+            slot.lastInput = timerGetTicks();
+            pending = PendingJoin{};
             slot.authenticated = true; slot.joined = timerGetTicks();
             clean = social::normalizeName(sender, clean);
             Bstrncpyz(g_player[sender].user_name, clean.c_str(), sizeof(g_player[sender].user_name));
-            rules::playerJoined(sender); social::join(sender); presence::connected(sender);
+            rules::playerJoined(sender); social::join(sender);
             beginJoin(sender);
             OSD_Printf("NET authenticated slot=%d name=%s\n", sender, clean.c_str());
             return;
         }
-        if (!slot.authenticated || map != generation) return;
+        if (source != slot.peer || !slot.authenticated || map != generation) return;
         if (type == Ready) {
             if (!in.end() || !loaded || !slot.contentPrepared) return;
             if (!slot.ready) {
@@ -606,6 +694,7 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
         pendingVolume = volume; pendingLevel = level; pendingSkill = skill;
         rules::setInstantHitscan(instantHitscan != 0);
         currentMap = name; haveWelcome = true; loaded = false;
+        if (client()) presence::mapChanged();
         welcomeBytes = body; clearHistory();
         recordWelcomePending = netDemoIsRecording(); recordWelcomeRebase = newMap;
         if (playback()) contentReady(-1);
@@ -699,16 +788,59 @@ void remove(int p) {
     if (!validSlot(p)) return;
     bool const wasAuthenticated = slots[p].authenticated;
     bool const wasJoined = slots[p].hasJoined;
+    bool const wasBot = slots[p].bot;
     if (wasAuthenticated) rules::playerLeft(p);
+    if (wasBot) bots::clearSlot(p);
     slots[p] = Slot{};
     if (serverDemoEnabled && dedicated() && wasJoined && joinedDemoPeers() < 2) {
         if (automaticRecording) finishRecording();
         serverDemoAttempted = false;
     }
-    if (loaded) hidePlayer(p);
-    if (wasAuthenticated) social::leave(p);
+    if (loaded) {
+        if (minimumPlayers && wasAuthenticated) clearPlayerWeapons(g_player[p].ps->i);
+        hidePlayer(p);
+        if (wasBot) resetSlotPlayer(p);
+    }
+    if (wasAuthenticated) social::leave(p, !wasBot);
     roster();
 }
+
+void addBot(int p) {
+    auto& slot = slots[p];
+    slot.authenticated = true;
+    slot.joined = timerGetTicks();
+    slot.bot = true;
+    resetSlotPlayer(p);
+    auto& player = g_player[p];
+    auto const name = social::normalizeName(p, "[BOT] Duke " + std::to_string(p + 1));
+    Bstrncpyz(player.user_name, name.c_str(), sizeof(player.user_name));
+    rules::playerJoined(p);
+    social::join(p);
+    slot.ready = true;
+    spawn(p);
+    roster();
+}
+
+void reconcileBots() {
+    if (!minimumPlayers || !loaded) return;
+    int count = 0, participants = 0, newcomers = 0;
+    for (auto const& slot : slots) {
+        if (slot.bot) ++count;
+        else if (slot.authenticated) {
+            // Count established humans while they load the next map.
+            if (slot.ready || slot.hasJoined) ++participants;
+            else ++newcomers;
+        }
+    }
+    int const target = std::min(std::max(0, minimumPlayers - participants), capacity - participants - newcomers);
+    if (count == target) return;
+    for (int p = capacity - 1; p >= 0 && count != target; --p) {
+        if (count > target && slots[p].bot) { remove(p); --count; }
+        else if (count < target && !slots[p].authenticated) { addBot(p); ++count; }
+    }
+    nextSnapshot = 0;
+}
+
 netmaster::ServerInfo masterServerInfo()
 {
     netmaster::ServerInfo info;
@@ -716,7 +848,7 @@ netmaster::ServerInfo masterServerInfo()
     info.mode = rules::coop() ? "Co-op" : rules::teams() ? "Teams" : "Deathmatch";
     const size_t slash = currentMap.find_last_of("/\\");
     info.map = slash == std::string::npos ? currentMap : currentMap.substr(slash + 1);
-    info.players = int(std::count_if(slots.begin(), slots.end(), [](const Slot& slot) { return slot.authenticated; }));
+    info.players = humanPlayers();
     info.maxPlayers = capacity;
     info.passworded = serverPassword[0] != '\0';
     return info;
@@ -724,11 +856,12 @@ netmaster::ServerInfo masterServerInfo()
 std::string rconStatus()
 {
     auto const info = masterServerInfo();
+    auto const bots = std::count_if(slots.begin(), slots.end(), [](const Slot& slot) { return slot.bot; });
     std::ostringstream result;
     result << "OK status\nmap=" << currentMap << " mode=" << (rules::coop() ? "coop" : rules::teams() ? "teams" : "deathmatch")
-           << " players=" << info.players << " maxplayers=" << capacity;
+           << " players=" << info.players + bots << " maxplayers=" << capacity << " minplayers=" << minimumPlayers << " bots=" << bots;
     for (int p = 0; p < capacity; ++p)
-        if (connected(p)) result << "\nslot=" << p << " name=" << std::quoted(g_player[p].user_name);
+        if (connected(p)) result << "\nslot=" << p << " name=" << std::quoted(g_player[p].user_name) << " bot=" << bot(p);
     return result.str();
 }
 std::string rconKick(const std::string& target)
@@ -808,6 +941,7 @@ ServerBinding bindServer(int players, uint16_t port) {
     // Presence can wrap this callback once it attaches STUN to the same socket.
     enet_host_set_intercept(g_netServer, masterIntercept);
     capacity = players;
+    minimumPlayers = std::min(minimumPlayers, capacity);
     g_networkMode = NET_SERVER;
     running = true; local = 0;
     lastError.clear(); remote.clear();
@@ -829,7 +963,8 @@ bool enterServerMap(const std::string& map) {
     std::string const masterError = masterReporter.start(g_netServer, CONFIG_MasterRegistration(), CONFIG_MasterServers());
     if (!masterError.empty())
         OSD_Printf("NET master registration disabled (%s)\n", masterError.c_str());
-    OSD_Printf("NET server role=%s port=%u capacity=%d protocol=%u\n", dedicated() ? "dedicated" : "listen", g_netServer->address.port, capacity, Protocol);
+    OSD_Printf("NET server role=%s port=%u capacity=%d protocol=%u minplayers=%d\n",
+        dedicated() ? "dedicated" : "listen", g_netServer->address.port, capacity, Protocol, minimumPlayers);
     return true;
 }
 void beginConnect() {
@@ -952,6 +1087,7 @@ int localPlayer() { return dedicated() ? -1 : local; }
 int maxPlayers() { return capacity; }
 bool connected(int p) { return validSlot(p) && (server() ? slots[p].authenticated : g_player[p].playerquitflag != 0); }
 bool playing(int p) { return validSlot(p) && (server() ? slots[p].authenticated && slots[p].ready : g_player[p].playerquitflag != 0); }
+bool bot(int p) { return server() && validSlot(p) && slots[p].bot; }
 uint32_t appliedInputSequence(int p) { return server() && validSlot(p) ? slots[p].applied : 0; }
 uint32_t connectedSince(int p) { return validSlot(p) ? slots[p].joined : 0; }
 uint32_t ping(int p) { return server() ? (validSlot(p) && slots[p].peer ? slots[p].peer->roundTripTime : 0) : (g_netClientPeer ? g_netClientPeer->roundTripTime : 0); }
@@ -999,14 +1135,17 @@ void broadcast(uint8_t type, const std::vector<uint8_t>& data, bool reliable) {
 }
 void fail(const std::string& reason) { pendingError = reason; }
 void reject(int p, const std::string& reason) {
-    if (!validSlot(p) || !slots[p].peer) return;
-    if (!slots[p].authenticated) {
-        slots[p].authenticationAttempted = true;
-        slots[p].joinChallenge = {};
+    if (!validSlot(p)) return;
+    auto& pending = pendingJoins[p];
+    ENetPeer* const target = slots[p].peer ? slots[p].peer : pending.peer;
+    if (!target) return;
+    if (target == pending.peer) {
+        pending.authenticationAttempted = true;
+        pending.challenge = {};
     }
     netwire::Writer out; out.text(reason, 1024);
-    transmit(slots[p].peer, Reject, out.data, true);
-    enet_peer_disconnect_later(slots[p].peer, 1);
+    transmit(target, Reject, out.data, true);
+    enet_peer_disconnect_later(target, 1);
 }
 void cancelPasswordPrompt() { passwordRetryAddress.clear(); passwordPromptQueued = false; }
 bool passwordRetryPending() { return !passwordRetryAddress.empty(); }
@@ -1024,7 +1163,7 @@ void setPassword(const char* password) {
     Bstrncpyz(destination, password, sizeof(g_netPassword));
 }
 bool canHost() { return supportedGame(); }
-bool startListen(const std::string& map, int players, int port, const char* password,
+bool startListen(const std::string& map, int players, int minimum, int port, const char* password,
                  const rules::HostSettings& settings, std::string& error) {
     error.clear();
     if (!canHost()) { error = "Multiplayer is unavailable for this game."; return false; }
@@ -1053,6 +1192,7 @@ bool startListen(const std::string& map, int players, int port, const char* pass
 
     int const previousCapacity = capacity;
     if (bindServer(players, uint16_t(port)) != ServerBinding::Bound) { error = ListenPortBindError; return false; }
+    minimumPlayers = DUKE ? std::max(0, std::min(minimum, capacity)) : 0;
     cancelPasswordPrompt();
     setPassword(sessionPassword.c_str());
     rules::setHostSettings(settings);
@@ -1096,6 +1236,7 @@ void startup() {
     initialized = true; social::init(); rules::startup(); content::startup(); presence::startup();
     if (g_networkMode == NET_SERVER && pendingConnect.empty()) {
         if (!supportedGame()) { G_GameExit("Authoritative multiplayer requires Duke Nukem 3D or Redneck Rampage game data."); return; }
+        if (!DUKE && minimumPlayers) { G_GameExit("-minplayers requires Duke Nukem 3D game data."); return; }
         auto const binding = bindServer(capacity, g_netPort);
         if (binding != ServerBinding::Bound) {
             std::string const message = dedicated() && binding == ServerBinding::BindFailed
@@ -1122,6 +1263,7 @@ void startup() {
 }
 static void resetSession(const std::string& reason, bool returnToMain) {
     bool const wasLoaded = loaded;
+    bots::stop();
     // End the listen host's level music too. Clients may still have a level
     // track during a map change, when only Welcome stays set.
     if ((server() && !dedicated() && wasLoaded) || (client() && haveWelcome && g_musicIndex != MUS_INTRO))
@@ -1145,6 +1287,8 @@ static void resetSession(const std::string& reason, bool returnToMain) {
     playbackFirstMap.clear();
     demoControl = PlaybackControl{};
     mapQueued = contentLoadPending = playbackFinished = recordMapPending = false; welcomeBytes.clear(); recordView = -1; recordWelcomePending = false;
+    minimumPlayers = 0;
+    pendingJoins = {};
     for (auto& slot : slots) slot = Slot{};
     clearHistory(); social::init(); audio::reset(); currentMap.clear(); generation = serverTick = 0;
     myconnectindex = screenpeek = local = 0;
@@ -1233,11 +1377,11 @@ void pump() {
             if (event.type == ENET_EVENT_TYPE_CONNECT) {
                 if (server()) {
                     event.peer->data = nullptr;
-                    int p = 0;
-                    while (p < capacity && (slots[p].peer || slots[p].authenticated)) ++p;
-                    if (p == capacity) { netwire::Writer out; out.text("Server full", 1024); transmit(event.peer, Reject, out.data, true); enet_peer_disconnect_later(event.peer, 2); continue; }
-                    auto& slot = slots[p];
-                    slot = Slot{}; slot.peer = event.peer; slot.lastInput = timerGetTicks();
+                    int const p = admissionSlot();
+                    if (p < 0) { netwire::Writer out; out.text("Server full", 1024); transmit(event.peer, Reject, out.data, true); enet_peer_disconnect_later(event.peer, 2); continue; }
+                    auto& pending = pendingJoins[p];
+                    pending.peer = event.peer;
+                    pending.started = timerGetTicks();
                     bool const versioned = (event.data & 0xffff0000u) == ValidationRevisionTag;
                     bool const supportsProof = versioned && (event.data & JoinProofConnectBit);
                     uint16_t const validationRevision = versioned ? uint16_t(event.data) & ~JoinProofConnectBit : 0;
@@ -1251,14 +1395,14 @@ void pump() {
                         continue;
                     }
                     bool const passwordRequired = serverPassword[0] != '\0';
-                    if (passwordRequired && !slot.joinChallenge.issue(slot.lastInput)) {
+                    if (passwordRequired && !pending.challenge.issue(pending.started)) {
                         reject(p, "Server could not generate a password challenge.");
                         continue;
                     }
                     netwire::Writer out; out.u32(Protocol); out.text(s_buildRev, 128);
                     out.u8(JoinAuthenticationVersion);
                     out.u8(passwordRequired ? 1 : 0);
-                    if (passwordRequired) out.bytes(slot.joinChallenge.nonce.data(), slot.joinChallenge.nonce.size());
+                    if (passwordRequired) out.bytes(pending.challenge.nonce.data(), pending.challenge.nonce.size());
                     transmit(event.peer, Hello, out.data, true);
                 } else {
                     transportConnected = true;
@@ -1271,13 +1415,20 @@ void pump() {
                 process(p, event.packet->data, event.packet->dataLength, event.peer);
                 enet_packet_destroy(event.packet);
             } else if (event.type == ENET_EVENT_TYPE_DISCONNECT || event.type == ENET_EVENT_TYPE_DISCONNECT_TIMEOUT) {
-                if (server()) remove(int(intptr_t(event.peer->data)) - 1);
+                if (server()) {
+                    int const p = int(intptr_t(event.peer->data)) - 1;
+                    if (!validSlot(p)) continue;
+                    if (pendingJoins[p].peer == event.peer) pendingJoins[p] = PendingJoin{};
+                    else if (slots[p].peer == event.peer) remove(p);
+                }
                 else if (pendingError.empty()) fail(lastError.empty() ? "Server disconnected" : lastError);
             }
         }
-        if (server()) for (int p = 0; p < capacity; ++p)
-            if (slots[p].peer && !slots[p].authenticated && !slots[p].authenticationAttempted &&
-                timerGetTicks() - slots[p].lastInput > HandshakeTimeoutMs) reject(p, "Authentication timed out");
+        if (server()) for (int p = 0; p < capacity; ++p) {
+            auto const& pending = pendingJoins[p];
+            if (pending.peer && !pending.authenticationAttempted && timerGetTicks() - pending.started > HandshakeTimeoutMs)
+                reject(p, "Authentication timed out");
+        }
     }
     if (server() && dedicated()) netrcon::pumpServer(g_netServer, executeRcon);
     if (client() && !haveWelcome && pendingError.empty() && timerGetTicks() - connectPhaseStart > HandshakeTimeoutMs) {
@@ -1336,7 +1487,7 @@ static void updateServerDemos()
 {
     if (!serverDemoEnabled || !dedicated() || !server()) return;
     if (automaticRecording && !netDemoIsRecording()) finishRecording();
-    if (inGame() && numplayers >= 2 && !serverDemoAttempted && !netDemoIsRecording()) {
+    if (inGame() && humanPlayers(true) >= 2 && !serverDemoAttempted && !netDemoIsRecording()) {
         serverDemoAttempted = true;
         startRecord(nullptr, true);
     }
@@ -1362,6 +1513,7 @@ void gameTick() {
     if (contentLoadPending && !rules::cinematicPlaying()) contentReady(-1);
     if (mapQueued && server() && !loading) changeMap();
     if (!active() || loading) return;
+    if (server()) reconcileBots();
     updateServerDemos();
     maybeStartAutorecord();
     constexpr auto MillisecondsPerSecond = 1000.0;
@@ -1428,10 +1580,17 @@ void gameTick() {
         }
         if (server() && loaded) {
             ++serverTick;
+            bool const advance = !rules::frozen();
+            uint32_t botMask = 0;
+            if (advance && minimumPlayers)
+                for (int p = 0; p < capacity; ++p)
+                    if (bot(p) && playing(p)) botMask |= 1u << p;
+            if (botMask) bots::update(serverTick, botMask);
             for (int p = 0; p < MAXPLAYERS; ++p) {
                 auto& slot = slots[p];
                 input_t input = slot.held;
-                if (slot.peer) {
+                if (botMask & (1u << p)) input = bots::input(p);
+                else if (slot.peer) {
                     if (!slot.commands.empty()) {
                         auto const cmd = slot.commands.front();
                         slot.commands.pop_front();
@@ -1443,7 +1602,7 @@ void gameTick() {
                 }
                 inputfifo[movefifoplc & (MOVEFIFOSIZ - 1)][p] = playing(p) ? input : input_t{};
             }
-            if (!rules::frozen()) { ud.pause_on = 0; audio::beginTick(); G_DoMoveThings(); audio::endTick(); }
+            if (advance) { ud.pause_on = 0; audio::beginTick(); G_DoMoveThings(); audio::endTick(); }
             rules::tick(); social::tick();
             if (now >= nextSnapshot) { snapshots(); nextSnapshot = now + 1000.0 / std::max(1, std::min(30, snapshotRate)); }
         }
@@ -1463,13 +1622,17 @@ void draw() {
 void status() {
     rules::status();
     unsigned count = 0; for (int p = 0; p < MAXPLAYERS; ++p) count += connected(p);
-    OSD_Printf("NET status role=%s tick=%u map_generation=%u players=%u local=%d map=%s state=%s rx=%u tx=%u view=%d\n",
+    char population[40] = {};
+    if (server()) Bsnprintf(population, sizeof(population), " minplayers=%d bots=%u", minimumPlayers, count - unsigned(humanPlayers()));
+    OSD_Printf("NET status role=%s tick=%u map_generation=%u players=%u local=%d map=%s state=%s rx=%u tx=%u view=%d%s\n",
         playback() ? "playback" : server() ? (dedicated() ? "dedicated" : "server") : client() ? "client" : "offline",
-        serverTick, generation, count, localPlayer(), currentMap.c_str(), inGame() ? "playing" : "loading", received, sent, screenpeek);
+        serverTick, generation, count, localPlayer(), currentMap.c_str(), inGame() ? "playing" : "loading", received, sent, screenpeek,
+        population);
     for (int p = 0; p < MAXPLAYERS; ++p) if (connected(p)) {
         auto const& v = *g_player[p].ps;
-        OSD_Printf("NET player slot=%d x=%d y=%d z=%d health=%d name=%s ready=%d ack=%u team=%d\n", p, v.pos.x, v.pos.y, v.pos.z,
-            (unsigned)v.i < MAXSPRITES ? sprite[v.i].extra : 0, g_player[p].user_name, playing(p), slots[p].applied, g_player[p].pteam);
+        OSD_Printf("NET player slot=%d x=%d y=%d z=%d health=%d name=%s ready=%d ack=%u team=%d%s\n", p, v.pos.x, v.pos.y, v.pos.z,
+            (unsigned)v.i < MAXSPRITES ? sprite[v.i].extra : 0, g_player[p].user_name, playing(p), slots[p].applied, g_player[p].pteam,
+            server() ? (bot(p) ? " bot=1" : " bot=0") : "");
     }
     if (lastApplied && history[lastApplied % HistorySize].sequence == lastApplied)
         OSD_Printf("NET snapshot tick=%u sequence=%u hash=%08x local=%d\n", serverTick, lastApplied, netSnapshotHash(history[lastApplied % HistorySize].bytes), local);
@@ -1637,6 +1800,23 @@ bool argument(int argc, const char* const* argv, int& i) {
         if (i < argc && argv[i][0] >= '0' && argv[i][0] <= '9') { int n = std::atoi(argv[i++]); if (n < 1 || n > MAXPLAYERS) G_GameExit("Server capacity must be 1..16"); setMaxPlayers(n); }
         return true;
     }
+    constexpr char minPlayersOption[] = "-minplayers";
+    constexpr size_t minPlayersOptionLength = sizeof(minPlayersOption) - 1;
+    if (!Bstrncasecmp(arg, minPlayersOption, minPlayersOptionLength) &&
+        (arg[minPlayersOptionLength] == '\0' || arg[minPlayersOptionLength] == '=')) {
+        const char* value = arg[minPlayersOptionLength] == '=' ? arg + minPlayersOptionLength + 1 : nullptr;
+        ++i;
+        if (!value && i < argc) value = argv[i++];
+        char* end = nullptr;
+        long const number = value ? std::strtol(value, &end, 10) : -1;
+        if (number < 0 || !end || end == value || *end) {
+            std::fprintf(stderr, "-minplayers requires a nonnegative integer.\n");
+            Bexit(EXIT_FAILURE);
+        }
+        minimumPlayers = int(std::min<long>(number, MAXPLAYERS));
+        minPlayersSpecified = true;
+        return true;
+    }
     if (!Bstrcasecmp(arg, "-client") || !Bstrcasecmp(arg, "-connect")) {
         if (++i >= argc) G_GameExit("Missing server address");
         pendingConnect = argv[i++]; g_noSetup = g_noLogo = true; return true;
@@ -1695,6 +1875,11 @@ bool argument(int argc, const char* const* argv, int& i) {
 
 void validateArguments()
 {
+    if (minPlayersSpecified && (!dedicated() || !pendingConnect.empty()))
+    {
+        std::fprintf(stderr, "-minplayers requires -dedicated.\n");
+        Bexit(EXIT_FAILURE);
+    }
     if (exitLevelRequested && (!dedicated() || !pendingConnect.empty()))
     {
         std::fprintf(stderr, "-exitlevel requires -dedicated.\n");

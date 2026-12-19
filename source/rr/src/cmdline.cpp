@@ -51,6 +51,7 @@ void G_ShowParameterHelp(void)
         "-connect [host]\tConnect to a multiplayer game\n"
         "-client [host:port]\tJoin a running server (alias for -connect)\n"
         "-dedicated\tHost without a game window or audio device\n"
+        "-minplayers [count]\tFill a dedicated Duke Nukem 3D server with bots up to this player count (default 0, capped at capacity)\n"
         "-recordserverdemos\tRecord on a dedicated server while at least two players are connected\n"
         "-servername [text]\tSet a dedicated server's public name (up to 20 ASCII characters)\n"
         "-port [1-65535]\tMultiplayer UDP port (default 23513)\n"

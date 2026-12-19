@@ -170,6 +170,15 @@ server-full rejection. Add `--listen` to count the graphical host toward the
 16 slots, or `--scoreboard-screenshot` to capture the roster with a 320×200
 rendering area.
 
+Run the bot fill check with either port and its corresponding game assets.
+It checks the default empty roster, capacity clamping, authoritative bot
+movement, human takeover, and client-visible refill across a map change.
+
+```sh
+python3 tests/network/bot-fill.py nblood --assets /path/to/blood-1.21 --output /tmp/nblood-bot-fill
+python3 tests/network/bot-fill.py rednukem --assets /path/to/duke3d --output /tmp/rednukem-bot-fill
+```
+
 ## Demo player menus
 
 Run the interactive demo test with a Polymost build, X11, Pillow, and Blood 1.21 assets.
@@ -951,8 +960,10 @@ C++11 compiler and no game assets or Discord account.
 The live game test requires X11/Xvfb, GIO, `xdg-utils` and Blood assets. Private
 HOME/XDG directories isolate registration and mock IPC. It checks map/mode/server
 metadata and stable elapsed time, actual server joins from Discord events,
-full-server join removal, map changes, packet demos through EOF, malformed
-invitations, disabling integration and clearing stale join state. It also
+human-only party occupancy when bots fill the remaining slots, invite removal
+when humans fill the server, and invite restoration when a bot replaces a
+departing player. It also checks map changes, packet demos through EOF, malformed
+invitations, disabling integration and clearing stale join state. It
 launches a closed game through its registered Discord URI handler and verifies
 the subsequent invitation connection. A listen host and invited client must
 share one party ID when the host advertises a DNS name and the client uses its

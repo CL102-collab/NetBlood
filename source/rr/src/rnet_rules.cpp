@@ -155,6 +155,7 @@ void applySpawnWeapon(int n)
 int savedLocalAutoAimPreference() { return clamp(ud.config.AutoAim, 0, 3); }
 int serverAutoAim(int player)
 {
+    if (bot(player)) return 0;
     if (settings.autoAim != UnsetAutoAim) return settings.autoAim;
     return player == localPlayer() ? savedLocalAutoAimPreference() : playerAutoAimPreferences[player];
 }
@@ -623,7 +624,7 @@ void playerLeft(int n)
     if (!server() || !validPlayer(n)) return;
     playerAutoAimPreferences[n] = DefaultPlayerAutoAim;
     clearSpawnProtection(n);
-    if (finiteLives() && !identities[n].empty()) departed[identities[n]]=life[n];
+    if (finiteLives() && !bot(n) && !identities[n].empty()) departed[identities[n]]=life[n];
     identities[n].clear();
     carried[n].pending=false;
     cinemaPending[n]=false;
@@ -724,7 +725,7 @@ void cutsceneBegin()
     if (!server() || watching) return;
     watching=true; cinemaSerial=mapSerial();
     cinematicVolume=ud.volume_number; cinematicEog=ud.eog; cinematicLevel=ud.level_number;
-    for (int i=0;i<MAXPLAYERS;++i) cinemaPending[i]=playing(i);
+    for (int i=0;i<MAXPLAYERS;++i) cinemaPending[i]=playing(i) && !bot(i);
     pendingCinema=!dedicated();
     std::vector<uint8_t> out; put32(out,cinemaSerial); out.push_back(cinematicVolume); out.push_back(cinematicEog); out.push_back(cinematicLevel);
     broadcast(Cinematic,out); state(); completeCinema();
@@ -784,12 +785,17 @@ void tick()
     }
     if (finiteLives())
     {
-        bool any=false, allOut=true, changed=false;
+        bool any=false, allOut=true, anyHuman=false, allHumansOut=true, changed=false;
         for (int n=0;n<MAXPLAYERS;++n)
         {
             if (!usable(n)) continue;
             any=true; auto& l=life[n]; auto* p=g_player[n].ps;
             if (l.state!=Out) allOut=false;
+            if (!bot(n))
+            {
+                anyHuman=true;
+                if (l.state!=Out) allHumansOut=false;
+            }
             if (l.state==Alive && sprite[p->i].extra<=0) { death(n); changed=true; }
             if (l.state==Down)
             {
@@ -819,7 +825,8 @@ void tick()
             else if (l.state==Out) stopBody(n);
             else if (l.state==Dead && !TEST_SYNC_KEY(g_player[n].inputBits->bits,SK_OPEN)) l.useWasDown=false;
         }
-        if (any && allOut) { beginIntermission(true); return; }
+        // Restart when every human has run out of lives even if bots survive.
+        if (any && (anyHuman ? allHumansOut : allOut)) { beginIntermission(true); return; }
         if (changed || rnet::tick()-lastStateTick>=TickRate/3) state();
     }
     if (settings.timeLimit && rnet::tick()-startedAt>=timeLimitTicks()) { beginIntermission(); return; }

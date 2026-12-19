@@ -55,6 +55,7 @@ enum Type : uint32_t
     AddonData,
     AddonReady,
     JoinChallenge, // Live password negotiation before the version advertisement.
+    PresencePlayers, // Active human count for live invitations.
     TypeCount
 };
 // Build angles wrap at 2048<<16. Normalize before signed game arithmetic.

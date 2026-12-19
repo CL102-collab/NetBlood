@@ -192,6 +192,10 @@ def secret(activity):
     return activity.get("secrets", {}).get("join") if activity else None
 
 
+def bot_roster(count):
+    return lambda rows: len(rows) == 2 and sum(row["name"].startswith("[BOT]") for row in rows) == count
+
+
 class DesktopGame(Game):
     """Adopt a real GIO-launched portable installation, with no game CLI flags."""
 
@@ -272,10 +276,12 @@ def main():
     try:
         port = free_port()
         server, dedicated_peer = launch("server", ["-dedicated", "-port", str(port),
-                                      "-gametype", "bloodbath", "-maxplayers", "2", "-map", "E1M1"],
+                                      "-gametype", "bloodbath", "-maxplayers", "2", "-minplayers", "2",
+                                      "-map", "E1M1"],
                                       dedicated=True, configure=False)
         server.wait(lambda text: "Dedicated server running:" in text and "NET server_tick=" in text,
                     "dedicated server", args.timeout)
+        expect(server, bot_roster(2), "bots fill the server before anyone joins", args.timeout)
         client, peer = launch("client-1", ["-map", "E1M1", "-pname", "DiscordAlice"])
         client.wait(lambda text: "> This map" in text, "offline initial map", args.timeout)
         offline = peer.activity(lambda activity: activity and "Single" in activity.get("details", ""),
@@ -294,6 +300,7 @@ def main():
         uri = f"netblood://[{FULL_LOOPBACK}]:{port}"
         peer.join(uri)
         joined(client, args.timeout)
+        expect(client, bot_roster(1), "client sees a bot occupying the other slot", args.timeout)
         require(f"{FULL_LOOPBACK}:{port}" in client.text()[offset:] or
                 f"[{FULL_LOOPBACK}]:{port}" in client.text()[offset:],
                 "Discord join truncated or replaced the requested IPv6 address")
@@ -322,7 +329,7 @@ def main():
             lambda value: value and "Bloodbath" in value.get("details", ""),
             "activity using the bundled Application ID", args.timeout)
         print("PASS: game with no Discord settings uses the bundled Application ID", flush=True)
-        expect(server, lambda rows: len(rows) == 2, "second authoritative player", args.timeout)
+        expect(server, bot_roster(0), "second human replaces the last bot", args.timeout)
         two = peer.activity(lambda value: value and value.get("party", {}).get("size") == [2, 2],
                             "updated two-player party", args.timeout, mark)
         require(two["party"].get("id") == party_id, "party ID changed for a new player")
@@ -332,8 +339,9 @@ def main():
 
         mark = peer.mark()
         guest.stop()
+        expect(client, bot_roster(1), "client sees a bot refill the departed player's slot", args.timeout)
         available = peer.activity(lambda value: value and value.get("party", {}).get("size") == [1, 2]
-                                  and secret(value), "join restored after a player leaves", args.timeout, mark)
+                                  and secret(value), "join restored while a bot refills the roster", args.timeout, mark)
         result["phases"]["full-server-invite-removed-and-restored"] = available
 
         mark = peer.mark()
@@ -435,7 +443,7 @@ def main():
         require("NET connecting UDP" not in cold.text(), "Discord launch URI became a server destination")
         mark = portable_peer.mark()
         portable_peer.join(uri)
-        joined(cold, args.timeout)
+        cold.wait(lambda text: "NET client map loaded " in text, "cold-invite map load", args.timeout)
         invited = portable_peer.activity(lambda value: secret(value) and
                                          "Bloodbath" in value.get("details", ""),
                                          "cold invite joined live server", args.timeout, mark)
@@ -461,7 +469,7 @@ def main():
         host_mark, client_mark = host_peer.mark(), portable_peer.mark()
         offset = len(cold.text())
         portable_peer.join(secret(hosted))
-        joined(cold, args.timeout, offset)
+        cold.wait(lambda text: "NET client map loaded " in text[offset:], "listen-invite map load", args.timeout)
         expect(host, lambda rows: len(rows) == 2, "invited client on the listen host", args.timeout)
         host_party = host_peer.activity(lambda value: value and value.get("party", {}).get("size") == [2, 3],
                                        "two-player listen-host presence", args.timeout, host_mark)

@@ -1737,6 +1737,7 @@ static MenuEntry_t *MEL_NETJOIN[] = {
 
 static rnet::rules::HostSettings MenuHostRules;
 static int32_t MenuHostPlayers = MAXPLAYERS;
+static int32_t MenuHostMinPlayers = 0;
 static char MenuHostPort[MAXPORTSTRINGLENGTH];
 static char MenuHostPassword[sizeof(g_netPassword)];
 static constexpr int32_t MenuHostScoreLimits[] = { 0, 10, 25, 50, 100 };
@@ -1807,6 +1808,9 @@ MAKE_NETLISTEN_OPTION( SPAWN_WEAPON, "Spawn with Weapon", MEF_NetListenRules, &M
 
 static MenuRangeInt32_t MEO_NETLISTEN_PLAYERS = MAKE_MENURANGE( &MenuHostPlayers, &MF_Bluefont, 1, MAXPLAYERS, 0, MAXPLAYERS, DisplayTypeInteger );
 static MenuEntry_t ME_NETLISTEN_PLAYERS = MAKE_MENUENTRY( "Max Players", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_PLAYERS, RangeInt32 );
+static MenuRangeInt32_t MEO_NETLISTEN_MINPLAYERS = MAKE_MENURANGE( &MenuHostMinPlayers, &MF_Bluefont,
+    0, MAXPLAYERS, 0, MAXPLAYERS + 1, DisplayTypeInteger );
+static MenuEntry_t ME_NETLISTEN_MINPLAYERS = MAKE_MENUENTRY( "Min Players", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_MINPLAYERS, RangeInt32 );
 static MenuString_t MEO_NETLISTEN_PORT = MAKE_MENUSTRING( MenuHostPort, &MF_Bluefont, sizeof(MenuHostPort), INPUT_NUMERIC );
 static MenuEntry_t ME_NETLISTEN_PORT = MAKE_MENUENTRY( "Port", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_PORT, String );
 static MenuRangeInt32_t MEO_NETLISTEN_DIFFICULTY = MAKE_MENURANGE( &MenuHostRules.difficulty, &MF_Bluefont, 0, 4, 0, 5, DisplayTypeInteger );
@@ -1836,6 +1840,7 @@ static MenuEntry_t ME_NETLISTEN_START = MAKE_MENUENTRY( "Start Game", &MF_Redfon
 
 static MenuEntry_t *MEL_NETLISTEN[] = {
     &ME_NETLISTEN_PLAYERS,
+    &ME_NETLISTEN_MINPLAYERS,
 #ifndef __EMSCRIPTEN__
     &ME_NETLISTEN_PORT,
 #endif
@@ -3007,6 +3012,7 @@ static void Menu_Pre(MenuID_t cm)
     case MENU_NETLISTEN:
     {
         bool const userMap = MenuHostEpisode == MAXVOLUMES;
+        MenuEntry_HideOnCondition(&ME_NETLISTEN_MINPLAYERS, !DUKE);
         MenuEntry_HideOnCondition(&ME_NETLISTEN_LEVEL, userMap);
         MenuEntry_HideOnCondition(&ME_NETLISTEN_USERMAP, !userMap || VOLUMEONE);
         if (!userMap)
@@ -4654,7 +4660,7 @@ static void Menu_StartListenGame()
         rules.timeLimit = MenuHostTimeLimits[MenuHostTimeLimitIndex];
         std::string const map = MenuHostEpisode == MAXVOLUMES ? MenuHostMap
             : "E" + std::to_string(MenuHostEpisode + 1) + "L" + std::to_string(MenuHostLevel + 1);
-        if (rnet::startListen(map, MenuHostPlayers, port, MenuHostPassword, rules, MenuHostError))
+        if (rnet::startListen(map, MenuHostPlayers, MenuHostMinPlayers, port, MenuHostPassword, rules, MenuHostError))
             return;
     }
     I_ClearAllInput();
@@ -5290,7 +5296,13 @@ static void Menu_Custom2ColScreen(/*MenuEntry_t *entry*/)
 
 static int32_t Menu_EntryRangeInt32Modify(MenuEntry_t *entry, int32_t newValue)
 {
-    if (entry == &ME_SCREENSETUP_SCREENSIZE)
+    if (entry == &ME_NETLISTEN_PLAYERS)
+    {
+        MenuHostMinPlayers = std::min(MenuHostMinPlayers, newValue);
+        MEO_NETLISTEN_MINPLAYERS.max = newValue;
+        MEO_NETLISTEN_MINPLAYERS.steps = newValue + 1;
+    }
+    else if (entry == &ME_SCREENSETUP_SCREENSIZE)
         G_SetViewportShrink((newValue - vpsize) * 4);
     else if (entry == &ME_SCREENSETUP_SBARSIZE)
         G_SetStatusBarScale(newValue);
