@@ -512,18 +512,12 @@ void drawMatchOverlay(bool showScores)
     }
     else
     {
-        int scale = std::max(1, std::min(xdim / 320, ydim / 200));
+        int const scale = std::max(1, std::min(xdim / 320, ydim / 200));
         int const margin = 4 * scale;
         int const right = xdim - margin;
         int const miniHudBottom = ud.screen_size == 4 && ud.althud && ud.hudontop ? sbarsc(::scale(42, ydim, 200)) : 0;
         int const hudBottom = std::max({::scale(ydim, fragbarheight(), 200), miniHudBottom, G_FpsDisplayBottom()});
         int const y = std::max(12 * scale, hudBottom + margin);
-#ifdef __EMSCRIPTEN__
-        std::string const publicLine = listenEndpoint ? std::string("Public UDP ") + listenEndpoint : "";
-        std::string const localLine = localEndpoint ? std::string("Local UDP ") + localEndpoint : "";
-        int const lineWidth = 4 * int(std::max(publicLine.size(), localLine.size()));
-        scale = std::max(scale, std::min(scale * 2, (xdim - 2 * margin) / (lineWidth + 1)));
-#endif
         auto drawAddress = [right, scale](const std::string& message, int lineY, uint32_t color)
         {
             int const x = right - 4 * int(message.size()) * scale;
@@ -534,8 +528,9 @@ void drawMatchOverlay(bool showScores)
         };
 #ifdef __EMSCRIPTEN__
         int const lineSpacing = 12 * scale;
-        if (listenEndpoint) drawAddress(publicLine, y, portColor);
-        if (localEndpoint) drawAddress(localLine, y + (listenEndpoint ? lineSpacing : 0), colors[0]);
+        if (listenEndpoint) drawAddress(std::string("Public UDP ") + listenEndpoint, y, portColor);
+        if (localEndpoint)
+            drawAddress(std::string("Local UDP ") + localEndpoint, y + (listenEndpoint ? lineSpacing : 0), colors[0]);
 #else
         drawAddress(std::string("Listening at ") + listenEndpoint, y, portColor);
 #endif
