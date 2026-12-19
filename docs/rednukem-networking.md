@@ -59,14 +59,17 @@ From the main menu, choose **Multiplayer → Host a Game** to start a graphical
 host. Set the player limit, UDP port, game mode, episode and map, friendly fire,
 and weapon behavior. Editions with custom map support offer **User Map** under
 Episode. **More Rules** includes monster behavior, difficulty, item and inventory
-respawns, keys, **Auto Aim**, **Spawn protection**, and **Time Limit Minutes**
-(0, 5, 10, 15, 20, 30, or 60). **Spawn protection** grants 0–30 seconds of
-invulnerability after respawning in any game type. The default is 0.
-A protected player's sprite is drawn at half opacity while protection lasts.
-Co-op offers **Number of Lives** (0–99, default 3). Competitive modes offer
-**Score Limit** (0, 10, 25, 50, or 100). A limit of 0 is unlimited. Set a password
-if needed, then select **Start Game**. Use **End Game** to stop hosting and
-return to the title menu.
+respawns, keys, **Auto Aim**, and **Spawn protection**. **Spawn protection** grants
+0–30 seconds of invulnerability after respawning in any game type. The default
+is 0. A protected player's sprite is drawn at half opacity while protection lasts.
+
+In Duke Nukem 3D, open **More Rules → Round Rules** for round settings.
+**Time Limit Minutes** offers 0, 5, 10, 15, 20, 30, or 60 minutes. Co-op offers
+**Number of Lives** (0–99, default 3). Competitive modes offer **Score Limit**
+(0, 10, 25, 50, or 100). A time or score limit of 0 is unlimited. Duke's
+**Level Exit** defaults to **Off**. Turn it on to allow map exit triggers in
+Deathmatch and Teams. Set a password if needed, then select **Start Game**.
+Use **End Game** to stop hosting and return to the title menu.
 
 Graphical hosts can choose **Off** (default), **On**, **Hitscan Only**, or
 **Unset** under **More Rules → Auto Aim**. Both graphical and dedicated servers
@@ -126,6 +129,7 @@ of case for words.
 | `-friendlyfire on\|off` | Permit players to damage teammates in co-op and teams. Default `off`. |
 | `-scorelimit N`, `-fraglimit N` | 0–65535 for deathmatch and teams. Default `0` means unlimited. |
 | `-timelimit MINUTES` | 0–10080 minutes. Default `0` means unlimited. |
+| `-exitlevel` | Enable map exit triggers in Duke Nukem 3D Deathmatch and Teams. Off by default. |
 | `-difficulty N`, `-s N`, `-sN` | Difficulty 0–4. Default `2`. |
 | `-autoaim MODE` | `unset` (dedicated default) lets each player choose their own mode. `off` (graphical host default), `on`, and `hitscan` (Hitscan Only) set one mode for all players. |
 | `-instanthitscan` | Enable **Instant Hitscan Weapons** on a dedicated Duke Nukem 3D server. Off by default. |
@@ -163,8 +167,9 @@ rotation entry if configured, or the selected episode and level. The last
 256 entries, each at most 240 bytes and free of `..`. It wraps after the last
 entry. If the starting map is in the rotation, the next map follows it. A
 starting map outside the rotation is followed by the first entry. Without a
-rotation, co-op advances to the next available episode map and competitive
-modes reload the current map.
+rotation, co-op advances through the episode. Competitive score and time limits
+reload the current map. An enabled **Level Exit** follows the map's exit
+destination.
 
 ### Game data and configuration
 

@@ -40,6 +40,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "sectorfx.h"
 #include "globals.h"
 #include "netlagcomp.h"
+#include "netserver.h"
 #include "endgame.h"
 #include "weapon.h"
 #include "mmulti.h"
@@ -7100,6 +7101,7 @@ void seqSpawnerOffSameTx(XSPRITE* pXSource) {
 // it allows to set custom next level instead of taking it from INI file.
 void levelEndLevelCustom(int nLevel) {
 
+    if (!netServerAllowsLevelExit()) return;
     gGameOptions.uGameFlags |= kGameFlagContinuing;
 
     if (!rngok(nLevel, 0, kMaxLevels))

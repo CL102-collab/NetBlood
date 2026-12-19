@@ -2058,9 +2058,13 @@ GAMEEXEC_STATIC void VM_Execute(native_t loop)
 
             case CON_ENDOFGAME:
                 insptr++;
-                pPlayer->timebeforeexit  = *insptr++;
-                pPlayer->customexitsound = -1;
-                ud.eog                   = 1;
+                if (rnet::rules::canExitLevel())
+                {
+                    pPlayer->timebeforeexit  = *insptr;
+                    pPlayer->customexitsound = -1;
+                    ud.eog                   = 1;
+                }
+                insptr++;
                 continue;
 
             case CON_ISDRUNK:

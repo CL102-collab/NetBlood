@@ -1404,6 +1404,9 @@ int P_ActivateSwitch(int playerNum, int wallOrSprite, int switchType)
         nSwitchPal    = wall[wallOrSprite].pal;
     }
 
+    if ((uint16_t)lotag == UINT16_MAX && !rnet::rules::canExitLevel())
+        return 1;
+
     //    initprintf("P_ActivateSwitch called picnum=%i switchissprite=%i\n",picnum,switchissprite);
 
     int basePicnum   = G_GetBaseSwitch(nSwitchPicnum);
@@ -4899,6 +4902,7 @@ void P_CheckSectors(int playerNum)
                 return;
 
             case UINT16_MAX:
+                if (!rnet::rules::canExitLevel()) break;
                 // if (REALITY && ud.multimode > 1 && ud.coop == 0 && dukematch_mode != 1)
                 //     break;
                 pSector->lotag = 0;
@@ -4925,6 +4929,7 @@ void P_CheckSectors(int playerNum)
                 return;
 
             case UINT16_MAX-1:
+                if (!rnet::rules::canExitLevel()) break;
                 // if (REALITY && ud.multimode > 1 && ud.coop == 0 && dukematch_mode != 1)
                 //     break;
                 pSector->lotag           = 0;
@@ -5223,6 +5228,7 @@ void P_CheckSectors(int playerNum)
             case NUKEBUTTON__STATIC:
             {
                 if (RR) break;
+                if (!rnet::rules::canExitLevel()) return;
                 int wallNum;
 
                 P_FindWall(pPlayer, &wallNum);
@@ -5231,7 +5237,7 @@ void P_CheckSectors(int playerNum)
                 {
                     if (actor[nearSprite].t_data[0] == 0)
                     {
-                        if (ud.noexits && (g_netServer || ud.multimode > 1))
+                        if (!rnet::active() && ud.noexits && (g_netServer || ud.multimode > 1))
                         {
                             // NUKEBUTTON frags the player
                             actor[pPlayer->i].picnum = NUKEBUTTON;

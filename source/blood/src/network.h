@@ -146,7 +146,7 @@ void netGetInput(void);
 void netPlayerQuit(int nPlayer);
 void netUpdate(void);
 void netDeinitialize(void);
-void netBroadcastNewGame(int coopLives, int autoAim, int spawnProtectionSeconds);
+void netBroadcastNewGame(int coopLives, int autoAim, int spawnProtectionSeconds, bool exitLevel);
 
 // Authoritative protocol lifecycle; offline FIFO/demo behavior is unchanged.
 extern int gNetPacketCopies;

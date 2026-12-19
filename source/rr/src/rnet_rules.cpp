@@ -28,6 +28,7 @@ struct Settings
     int keys = 0, holster = 0, chase = 0, lifeLimit = 4;
     bool instantHitscan = false;
     int spawnProtection = 0;
+    bool exitLevel = false;
 } settings;
 bool autoAimSpecified = false;
 std::array<int, MAXPLAYERS> playerAutoAimPreferences;
@@ -62,6 +63,10 @@ bool monstersSet = false;
 std::array<int, 16> originalOptions;
 
 bool validPlayer(int n) { return unsigned(n) < MAXPLAYERS && g_player[n].ps; }
+bool mapExitPending()
+{
+    return validPlayer(myconnectindex) && (g_player[myconnectindex].ps->gm & MODE_EOL);
+}
 void clearSpawnProtection(int n)
 {
     spawnProtectionTicks[n] = 0;
@@ -222,11 +227,11 @@ void completeCinema()
         if (connected(i) && cinemaPending[i]) return;
     watching = false;
     state();
-    if (levelExit) { levelExit=false; nextMap(); }
+    if (levelExit) nextMap();
 }
-std::string episodeNext()
+std::string episodeNext(bool restartEpisode)
 {
-    int volume = ud.volume_number, level = ud.level_number;
+    int volume = ud.volume_number, level = restartEpisode ? 0 : ud.level_number;
     // The native exit has already selected the next level. If no exit did,
     // advance here (time limits can also end co-op maps).
     const std::string current = mapName();
@@ -236,7 +241,7 @@ std::string episodeNext()
         if (filename && *filename)
         {
             char name[32]; Bsnprintf(name,sizeof(name),"E%dL%d",volume+1,level+1);
-            if (current != name && current != filename) return name;
+            if (restartEpisode || (current != name && current != filename)) return name;
         }
     }
     for (int tries=0; tries<MAXVOLUMES*MAXLEVELS; ++tries)
@@ -327,6 +332,11 @@ bool spectating(int n) { return finiteLives() && validPlayer(n) && life[n].state
 unsigned giveUpProgress(int n) { return validPlayer(n) ? std::min(100u,life[n].hold*100u/(3u*TickRate)) : 0; }
 bool canHolster() { return !active() || coop() || teams() || (!dedicated() && !client() && !playback()) || settings.holster; }
 bool canChase() { return !active() || coop() || teams() || (!dedicated() && !client() && !playback()) || settings.chase; }
+bool canExitLevel()
+{
+    if (!active() || !DUKE) return true;
+    return server() && (coop() || settings.exitLevel) && !frozen() && !mapExitPending();
+}
 int localAutoAim()
 {
     if (!active()) return ud.config.AutoAim;
@@ -394,10 +404,12 @@ void setHostSettings(const HostSettings& host)
     settings.lifeLimit = clamp(host.lifeLimit, 0, 255);
     settings.instantHitscan = host.instantHitscan != 0;
     settings.spawnProtection = clamp(host.spawnProtection, 0, MaxSpawnProtection);
+    settings.exitLevel = host.exitLevel != 0;
     mapIndex = maps.empty() ? 0 : maps.size() - 1;
 }
 
 void setInstantHitscan(bool enabled) { settings.instantHitscan = enabled; }
+void setExitLevel(bool enabled) { settings.exitLevel = enabled; }
 
 void applySettings()
 {
@@ -474,6 +486,7 @@ void shutdown()
     settings.autoAim = 0;
     settings.instantHitscan = false;
     settings.spawnProtection = 0;
+    settings.exitLevel = false;
     if (active())
         for (int i=0;i<MAXPLAYERS;++i) clearSpawnProtection(i);
     autoAimSpecified = false;
@@ -578,9 +591,16 @@ void beginIntermission(bool restart)
 void nextMap()
 {
     if (!server()) return;
+    bool const mapExit = levelExit;
     ending=watching=levelExit=false;
-    if (!maps.empty()) { mapIndex=(mapIndex+1)%maps.size(); queueMap(maps[mapIndex]); }
-    else if (coop()) queueMap(episodeNext());
+    if (!maps.empty())
+    {
+        if (DUKE && !coop()) ud.from_bonus = 0;
+        mapIndex = (mapIndex + 1) % maps.size();
+        queueMap(maps[mapIndex]);
+    }
+    // Duke's native competitive ending starts the episode again after a finale.
+    else if (coop() || mapExit) queueMap(episodeNext(mapExit && !coop() && ud.eog));
     else queueMap(mapName(),true);
 }
 void shuffleRotation()
@@ -620,9 +640,11 @@ void cutsceneDone()
 }
 bool cutsceneWaiting() { return active() && watching; }
 bool cinematicPlaying() { return cinemaRunning; }
-void levelEnded()
+void levelEnded(bool mapExit)
 {
     if (!server() || ending || watching) return;
+    if (mapExit && DUKE && !coop() && !settings.exitLevel) return;
+    levelExit = mapExit && DUKE;
     if (coop() && (ud.eog || RRRA) && !ud.from_bonus) { levelExit=true; cutsceneBegin(); }
     else beginIntermission();
 }
@@ -653,6 +675,8 @@ void tick()
     }
     if (watching) { completeCinema(); return; }
     if (!inGame()) return;
+    // Let the game loop handle a completed map exit before checking match limits.
+    if (DUKE && mapExitPending()) return;
     if (introPending)
     {
         bool any=false, ready=true;
@@ -925,10 +949,11 @@ void status()
     unsigned viewers=0;
     for (int n=0;n<MAXPLAYERS;++n) viewers+=watching && connected(n) && cinemaPending[n];
     std::string const protection = server() ? " spawn_protection=" + std::to_string(settings.spawnProtection) : "";
-    OSD_Printf("NET rules gametype=%s friendly_fire=%d scorelimit=%d timelimit=%d difficulty=%d autoaim=%s weapon_mode=%d item_mode=%d monster_mode=%d keepkeys=%d holster_weapon=%d chase_view=%d instant_hitscan=%d inventory_respawn=%d%s\n",
+    std::string const exitRule = server() && DUKE ? " level_exit=" + std::to_string(coop() || settings.exitLevel) : "";
+    OSD_Printf("NET rules gametype=%s friendly_fire=%d scorelimit=%d timelimit=%d difficulty=%d autoaim=%s weapon_mode=%d item_mode=%d monster_mode=%d keepkeys=%d holster_weapon=%d chase_view=%d instant_hitscan=%d inventory_respawn=%d%s%s\n",
         coop()?"coop":teams()?"teams":"deathmatch",settings.friendlyFire,settings.fragLimit,settings.timeLimit,settings.difficulty,
         settings.autoAim == UnsetAutoAim ? "unset" : std::to_string(settings.autoAim).c_str(),
-        settings.weaponStay,settings.items,settings.monsters,settings.keys,canHolster(),canChase(),instantHitscan(),ud.respawn_inventory,protection.c_str());
+        settings.weaponStay,settings.items,settings.monsters,settings.keys,canHolster(),canChase(),instantHitscan(),ud.respawn_inventory,protection.c_str(),exitRule.c_str());
     OSD_Printf("NET intermission active=%d remaining_seconds=%u cinematic=%d level_ticks=%d viewers=%u\n",intermission(),remainingSeconds(),watching,
         validPlayer(connecthead)?g_player[connecthead].ps->player_par:0,viewers);
     for (int n=0;n<MAXPLAYERS;++n) if (connected(n))

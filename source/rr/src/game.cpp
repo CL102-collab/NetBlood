@@ -9359,7 +9359,7 @@ MAIN_LOOP_RESTART:
         if (!rnet::active() && !rnet::dedicated()) G_DoCheats();
 
         if (rnet::server() && (g_player[myconnectindex].ps->gm & (MODE_EOL|MODE_RESTART))) {
-            rnet::rules::levelEnded();
+            rnet::rules::levelEnded((g_player[myconnectindex].ps->gm & MODE_EOL) != 0);
             for (int p = 0; p < MAXPLAYERS; ++p) g_player[p].ps->gm &= ~(MODE_EOL|MODE_RESTART);
         }
         if (!rnet::active() && !rnet::dedicated() && (g_player[myconnectindex].ps->gm & (MODE_EOL|MODE_RESTART)))

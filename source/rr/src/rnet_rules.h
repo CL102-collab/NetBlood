@@ -17,10 +17,12 @@ struct HostSettings
     int lifeLimit = 3;
     int instantHitscan = 0;
     int spawnProtection = 0;
+    int exitLevel = 0;
 };
 
 void setHostSettings(const HostSettings& host);
 void setInstantHitscan(bool enabled);
+void setExitLevel(bool enabled);
 bool instantHitscan();
 void startup();
 void shutdown();
@@ -59,12 +61,13 @@ bool spawnProtected(int player);
 bool damageAllowed(int victim, int attacker);
 bool canHolster();
 bool canChase();
+bool canExitLevel();
 bool keepKeys();
 bool respawnSprite(int spriteNum);
 bool respawnMarker(int spriteNum);
 void status();
 void beginIntermission(bool restart = false);
-void levelEnded();
+void levelEnded(bool mapExit);
 void nextMap();
 void shuffleRotation();
 const std::vector<std::string>& rotation();

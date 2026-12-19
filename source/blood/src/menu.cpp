@@ -85,7 +85,7 @@ void ResetKeysClassic(CGameMenuItemChain *);
 void SetMessages(CGameMenuItemZBool *);
 void LoadGame(CGameMenuItemZEditBitmap *, CGameMenuEvent *);
 void SetupNetLevels(CGameMenuItemZCycle *);
-static void UpdateNetStartLives(CGameMenuItemZCycle *);
+static void UpdateNetStartModeRules(CGameMenuItemZCycle *);
 void StartNetGame(CGameMenuItemChain *);
 void SetParentalLock(CGameMenuItemZBool *);
 void TenProcess(CGameMenuItem7EA1C *);
@@ -394,7 +394,7 @@ CGameMenuItemTitle itemNetStartUserMapTitle("USER MAP", 1, 160, 20, 2038);
 CGameMenuFileSelect menuMultiUserMap("", 3, 0, 0, 0, "./", "*.map", zUserMapName);
 
 CGameMenuItemMultiplayerTitle itemNetStartTitle("MULTIPLAYER", 1, 160, 20, 2038);
-CGameMenuItemZCycle itemNetStart1("GAME:", 3, 66, 40, 180, 0, UpdateNetStartLives, zNetGameTypes, 3, 0);
+CGameMenuItemZCycle itemNetStart1("GAME:", 3, 66, 40, 180, 0, UpdateNetStartModeRules, zNetGameTypes, 3, 0);
 CGameMenuItemZCycle itemNetStart2("EPISODE:", 3, 66, 50, 180, 0, SetupNetLevels, NULL, 0, 0);
 CGameMenuItemZCycle itemNetStart3("LEVEL:", 3, 66, 60, 180, 0, ClearUserMapNameOnLevelChange, NULL, 0, 0);
 CGameMenuItemZCycle itemNetStart4("DIFFICULTY:", 3, 66, 70, 180, 0, 0, zDiffStrings, 5, 0);
@@ -403,6 +403,7 @@ CGameMenuItemZCycle itemNetStart6("WEAPONS:", 3, 66, 90, 180, 0, 0, zWeaponStrin
 CGameMenuItemZCycle itemNetStart7("ITEMS:", 3, 66, 100, 180, 0, 0, zItemStrings, 3, 0);
 CGameMenuItemZBool itemNetStart8("FRIENDLY FIRE:", 3, 66, 110, 180, true, 0, NULL, NULL);
 static CGameMenuItemSlider itemNetStartLives("NUMBER OF LIVES:", 3, 66, 120, 180, 3, 0, 99, 1, NULL, -1, -1, kMenuSliderValue);
+static CGameMenuItemZBool itemNetStartExitLevel("LEVEL EXIT:", 3, 66, 120, 180, false, nullptr, nullptr, nullptr);
 CGameMenuItemZCycle itemNetStart9("PLAYER KEYS:", 3, 66, 130, 180, 0, 0, zPlayerKeysStrings, 3, 0);
 CGameMenuItemZBool itemNetStart10("V1.0x WEAPONS BALANCE:", 3, 66, 140, 180, false, 0, NULL, NULL);
 static const char* zNetAutoAimStrings[] = { "OFF", "ON", "HITSCAN ONLY", "UNSET" };
@@ -1445,6 +1446,7 @@ void SetupNetStartMenu(void)
     menuNetStart.Add(&itemNetStart7, false);
     menuNetStart.Add(&itemNetStart8, false);
     menuNetStart.Add(&itemNetStartLives, false);
+    menuNetStart.Add(&itemNetStartExitLevel, false);
     menuNetStart.Add(&itemNetStart9, false);
     menuNetStart.Add(&itemNetStart10, false);
     menuNetStart.Add(&itemNetStartAutoAim, false);
@@ -1454,6 +1456,7 @@ void SetupNetStartMenu(void)
     menuMultiUserMaps.Add(&itemNetStartUserMapTitle, true);
     menuMultiUserMaps.Add(&menuMultiUserMap, true);
     itemNetStart1.SetTextIndex(1);
+    UpdateNetStartModeRules(&itemNetStart1);
     itemNetStart4.SetTextIndex(2);
     itemNetStart5.SetTextIndex(0);
     itemNetStart6.SetTextIndex(1);
@@ -2063,7 +2066,7 @@ void UpdateNetworkMenus(void)
         &itemNetStartAutoAim, &itemNetStartSpawnProtection, &itemNetStart11, &itemNetStart12 };
     for (auto *item : serverSettings)
         item->bEnable = !client;
-    UpdateNetStartLives(&itemNetStart1);
+    UpdateNetStartModeRules(&itemNetStart1);
     itemOptionsGameCycleAutoAim.bEnable = !netIsLive() || netCanSetLocalAutoAim();
     itemOptionsGameCycleAutoAim.m_nFocus = netLocalAutoAim();
     itemOptionsGameBoolWeaponsV10X.bEnable = itemOptionsGameBoolVanillaMode.bEnable = !netIsLive();
@@ -3260,6 +3263,7 @@ void NetworkHostGame(CGameMenuItemChain *pItem)
     UpdateNetworkMenus();
     gGameMenuMgr.Deactivate();
     itemNetStartAutoAim.SetTextIndex(0);
+    itemNetStartExitLevel.at20 = false;
     gGameMenuMgr.Push(&menuNetStart, 1);
 }
 
@@ -3515,9 +3519,13 @@ void SetupNetLevels(CGameMenuItemZCycle *pItem)
     SetupLevelMenuItem(pItem->m_nFocus);
 }
 
-static void UpdateNetStartLives(CGameMenuItemZCycle *pItem)
+static void UpdateNetStartModeRules(CGameMenuItemZCycle *pItem)
 {
-    itemNetStartLives.bEnable = !netIsClient() && pItem->m_nFocus + 1 == kGameTypeCoop;
+    bool const coop = pItem->m_nFocus + 1 == kGameTypeCoop;
+    itemNetStartLives.bEnable = !netIsClient() && coop;
+    itemNetStartLives.bNoDraw = !coop;
+    itemNetStartExitLevel.bEnable = !netIsClient() && !coop;
+    itemNetStartExitLevel.bNoDraw = coop;
 }
 
 void StartNetGame(CGameMenuItemChain *pItem)
@@ -3548,7 +3556,7 @@ void StartNetGame(CGameMenuItemChain *pItem)
     gGameOptions.uGameFlags = kGameFlagNone;
     int const autoAim = itemNetStartAutoAim.m_nFocus == kNetStartUnsetAutoAim
         ? kNetAutoAimUnset : itemNetStartAutoAim.m_nFocus;
-    netBroadcastNewGame(itemNetStartLives.nValue, autoAim, itemNetStartSpawnProtection.nValue);
+    netBroadcastNewGame(itemNetStartLives.nValue, autoAim, itemNetStartSpawnProtection.nValue, itemNetStartExitLevel.at20);
     gStartNewGame = 1;
     gGameMenuMgr.Deactivate();
 }

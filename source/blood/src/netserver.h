@@ -19,6 +19,7 @@ struct NetServerSettings
     bool friendlyFire = false;
     bool holsterWeapon = false; // Bloodbath only.
     bool chaseView = false; // Bloodbath only.
+    bool exitLevel = false; // Competitive games only; co-op always allows exits.
     bool mapVoteEnabled = true;
     int timeLimitMinutes = 0;
     int scoreLimit = 0;
@@ -58,6 +59,8 @@ void netServerCheckLimits();
 void netServerUpdateIntermission();
 // Clear a deferred limit transition when an administrator changes maps or the session ends.
 void netServerCancelIntermission();
+void netServerSetListenExitLevel(bool enabled);
+bool netServerAllowsLevelExit();
 bool netServerHandleLevelExit(int exitType);
 void netServerAdvanceMap();
 void netServerRestartLevel();

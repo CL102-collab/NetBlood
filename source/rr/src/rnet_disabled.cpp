@@ -70,6 +70,7 @@ bool argument(int, const char* const* argv, int& index)
     const char* arg = argv[index];
     if (!Bstrcasecmp(arg,"-dedicated") || !Bstrcasecmp(arg,"-server") ||
         !Bstrcasecmp(arg,"-recordserverdemos") || !Bstrcasecmp(arg,"-instanthitscan") ||
+        !Bstrcasecmp(arg,"-exitlevel") ||
         !Bstrcasecmp(arg,"-client") || !Bstrcasecmp(arg,"-connect") ||
         !Bstrcasecmp(arg,"-port") || !Bstrcasecmp(arg,"-password") ||
         !Bstrcasecmp(arg,"-rconpassword") || !Bstrncasecmp(arg,"-rconpassword=",sizeof("-rconpassword=")-1) ||

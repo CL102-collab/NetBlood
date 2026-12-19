@@ -7315,6 +7315,8 @@ void P_PredictWeapon(int playerNum, DukePlayer_t &state, uint32_t inputBits, uin
 
 void P_EndLevel(void)
 {
+    if (!rnet::rules::canExitLevel()) return;
+
     // if (REALITY)
     // {
     //     if (ud.multimode != 1 && ud.coop != 1 && dukematch_mode != 1)
@@ -7351,6 +7353,9 @@ static int P_DoFist(DukePlayer_t *pPlayer)
 
     if (pPlayer->fist_incs > 42)
     {
+        pPlayer->fist_incs = 0;
+        if (!rnet::rules::canExitLevel()) return 1;
+
         if (REALITY)
             pPlayer->timebeforeexit = 17;
         else if (pPlayer->buttonpalette && ud.from_bonus == 0)
@@ -7367,8 +7372,6 @@ static int P_DoFist(DukePlayer_t *pPlayer)
         }
         else
             P_EndLevel();
-
-        pPlayer->fist_incs = 0;
 
         return 1;
     }
@@ -8453,6 +8456,7 @@ check_enemy_sprite:
         }
         else if (pPlayer->timebeforeexit == 1)
         {
+            if (!rnet::rules::canExitLevel()) return;
             if (REALITY)
             {
                 FX_StopAllSounds();
