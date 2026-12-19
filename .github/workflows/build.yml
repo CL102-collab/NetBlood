@@ -376,9 +376,28 @@ jobs:
           path: dist/*-netbsd-i386-nosse2.tar.xz
           if-no-files-found: error
 
+  browser:
+    name: Package the threaded browser games
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build threaded browser games
+        run: bash platform/ci/build-browser.sh "$RUNNER_TEMP/emsdk"
+      - name: Create the browser ZIP
+        run: |
+          python3 platform/ci/browser-package.py zip --destination dist/netblood-browser.zip \
+            --emscripten "$RUNNER_TEMP/emsdk/upstream/emscripten"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: package-browser
+          path: dist/netblood-browser.zip
+          if-no-files-found: error
+
   packages-complete:
     name: Verify both games' package sets
-    needs: [validate-standalone, windows, linux, macos, freebsd, netbsd]
+    needs: [validate-standalone, windows, linux, macos, freebsd, netbsd, browser]
     if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-24.04
     steps:
