@@ -7,6 +7,8 @@
 #include "input.h"
 #include "rnet_presence.h"
 #include "rnet_rules.h"
+#include "sbar.h"
+#include "screens.h"
 #include "osd.h"
 #include "timer.h"
 #include "../../blood/src/netcountry.h"
@@ -511,18 +513,24 @@ void drawMatchOverlay(bool showScores)
     else
     {
         int scale = std::max(1, std::min(xdim / 320, ydim / 200));
-        int const x = 4 * scale;
-        int const y = std::max(12 * scale, ::scale(ydim, fragbarheight(), 200) + 4 * scale);
+        int const margin = 4 * scale;
+        int const right = xdim - margin;
+        int const miniHudBottom = ud.screen_size == 4 && ud.althud && ud.hudontop ? sbarsc(::scale(42, ydim, 200)) : 0;
+        int const hudBottom = std::max({::scale(ydim, fragbarheight(), 200), miniHudBottom, G_FpsDisplayBottom()});
+        int const y = std::max(12 * scale, hudBottom + margin);
 #ifdef __EMSCRIPTEN__
         std::string const publicLine = listenEndpoint ? std::string("Public UDP ") + listenEndpoint : "";
         std::string const localLine = localEndpoint ? std::string("Local UDP ") + localEndpoint : "";
         int const lineWidth = 4 * int(std::max(publicLine.size(), localLine.size()));
-        scale = std::max(scale, std::min(scale * 2, (xdim - 2 * x) / (lineWidth + 1)));
+        scale = std::max(scale, std::min(scale * 2, (xdim - 2 * margin) / (lineWidth + 1)));
 #endif
-        auto drawAddress = [x, scale](const std::string& message, int lineY, uint32_t color)
+        auto drawAddress = [right, scale](const std::string& message, int lineY, uint32_t color)
         {
+            int const x = right - 4 * int(message.size()) * scale;
             text(x + scale, lineY + scale, scale, message, 0x101010);
             endpointText(x, lineY, scale, message, color);
+            // A reduced viewport can leave the address on the frame border.
+            if (x < windowxy1.x || right + scale > windowxy2.x + 1 || lineY < windowxy1.y) pub = pus = NUMPAGES;
         };
 #ifdef __EMSCRIPTEN__
         int const lineSpacing = 12 * scale;
@@ -531,8 +539,6 @@ void drawMatchOverlay(bool showScores)
 #else
         drawAddress(std::string("Listening at ") + listenEndpoint, y, portColor);
 #endif
-        // A reduced viewport can leave the address on the frame border.
-        if (x < windowxy1.x || y < windowxy1.y) pub = pus = NUMPAGES;
     }
     wx1 = oldWx1; wy1 = oldWy1; wx2 = oldWx2; wy2 = oldWy2;
     startumost = oldUpper; startdmost = oldLower;

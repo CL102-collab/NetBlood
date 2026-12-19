@@ -1980,6 +1980,8 @@ constexpr uint32_t endpointPortColors[kNetStunEndpointColors] = {
     0xffdf75, 0x8ab7ff, 0x9de875, 0xff8585, 0xd5a2ff, 0x77eddf, 0xffad6b, 0xff89dc,
 };
 
+int viewFpsDisplayBottom();
+
 void scoreboardEndpointText(const char *message, int x, int y, int scale, uint32_t portColor, bool small, bool right = false)
 {
     // The final colon is the separator even when the address is IPv6.
@@ -2005,14 +2007,14 @@ void viewDrawListenStunEndpoint()
     if (!endpoint) return;
 #endif
     int const scale = std::max(1, std::min(xdim / 320, ydim / 200));
-    int const x = 4 * scale;
-    int const y = std::max(12 * scale, playerHudHeight + 4 * scale);
-    auto drawLine = [x, scale](const char *label, const char *address, int lineY, uint32_t color)
+    int const right = xdim - 4 * scale;
+    int const y = std::max(12 * scale, std::max(playerHudHeight, viewFpsDisplayBottom()) + 4 * scale);
+    auto drawLine = [right, scale](const char *label, const char *address, int lineY, uint32_t color)
     {
         char message[96];
         Bsnprintf(message, sizeof(message), "%s %s", label, address);
-        scoreboardText(message, x + scale, lineY + scale, scale, 0x000000);
-        scoreboardEndpointText(message, x, lineY, scale, color, true);
+        scoreboardText(message, right + scale, lineY + scale, scale, 0x000000, true, true);
+        scoreboardEndpointText(message, right, lineY, scale, color, true, true);
     };
     scoreboardCanvasBegin();
 #ifdef __EMSCRIPTEN__
@@ -5540,6 +5542,16 @@ void viewResetCrosshairToDefault(void)
 #define FPS_COLOR(x) ((x) ? COLOR_RED : COLOR_WHITE)
 
 int32_t gShowFps, gFramePeriod;
+
+namespace
+{
+int viewFpsDisplayBottom()
+{
+    if (!gShowFps) return 0;
+    int const rows = gShowFps > 2 ? 6 : gShowFps > 1 ? 3 : 1;
+    return windowxy1.y + FPS_YOFFSET + 10 * rows;
+}
+}
 
 void viewPrintFPS(void)
 {

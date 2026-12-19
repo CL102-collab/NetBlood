@@ -795,6 +795,13 @@ static void G_ShowCacheLocks(void)
 
 #define FPS_COLOR(x) ((x) ? COLOR_RED : COLOR_WHITE)
 
+int G_FpsDisplayBottom()
+{
+    if (!ud.showfps) return 0;
+    int const rows = ud.showfps > 2 ? 7 : ud.showfps > 1 ? 3 : 1;
+    return windowxy1.y + FPS_YOFFSET + 10 * std::max(rows, g_netClientPeer ? 4 : 0);
+}
+
 static void G_PrintFPS(void)
 {
     static int32_t frameCount;
