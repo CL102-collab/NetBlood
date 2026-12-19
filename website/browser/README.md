@@ -28,11 +28,30 @@ The launcher uses a scoped service worker to enable cross-origin isolation for
 WebAssembly threads. Players choose their own writable game-data folder.
 
 Pages clients read compatible native server addresses from
-[`server-list.json`](server-list.json). To maintain the list independently of
-Pages deployments, set `directoryURL` in [`site-config.js`](site-config.js) to
-an HTTPS directory endpoint. The launcher and in-game browser both use the
-configured directory and fall back to the static file if it is unavailable.
-The Python service can run as a directory alone. See the [directory setup](server/README.md#publish-a-browser-server-directory).
+[`browser/server-list.json`](server-list.json) on the deployed site. To refresh
+it automatically, set the repository Actions variable `BROWSER_DIRECTORY_URL`
+to the full HTTPS directory endpoint, such as
+`https://directory.example/net/servers`. The endpoint must return a `servers`
+array for both `game=blood` and `game=duke`. The Python service can run as a
+directory alone. See the [directory setup](server/README.md#publish-a-browser-server-directory).
+
+Put the **Refresh browser server list** workflow on the repository's default
+branch (`main` in this repository) to enable the schedule. It checks out
+`browser` and dispatches **Publish website** from that branch. Allow `browser`
+to deploy to the `github-pages` environment. The workflow checks the directory
+once an hour at minute 17 UTC. Run **Refresh browser server list** manually to
+check on demand.
+
+When the list changes, **Publish website** stages it at
+`browser/server-list.json` and deploys the complete site. The workflow reuses
+the staged site if one exists for the exact source revision and builds it
+otherwise. A failed refresh leaves the last deployed list in place. GitHub may
+delay scheduled runs and Pages deployments, so allow for gaps between updates.
+
+To read a directory independently of Pages deployments, set `directoryURL` in
+[`site-config.js`](site-config.js) to an HTTPS directory endpoint. The launcher
+and in-game browser try that endpoint first and fall back to the deployed JSON
+if it is unavailable.
 
 Pages clients can also join by entering a server address and port directly.
 The server list and invitation links provide discovery. Gameplay goes directly
