@@ -374,6 +374,13 @@ std::string mapPath(const std::string& requested) {
         return g_mapInfo[(episode-1)*MAXLEVELS + mapLevel-1].filename;
     return requested;
 }
+int stockMapIndex(const std::string& path)
+{
+    int index = G_FindLevelByFile(path.c_str());
+    if (index >= MAXLEVELS * MAXVOLUMES && !path.empty() && path.front() != '/' && path.front() != '\\')
+        index = G_FindLevelByFile(("/" + path).c_str());
+    return index;
+}
 bool load(const std::string& requested, bool reset, int volume = -1, int level = -1, int skill = -1) {
     if (requested.empty() || requested.size() >= BMAX_PATH) { fail("Invalid multiplayer map name"); return false; }
     audio::reset();
@@ -393,9 +400,7 @@ bool load(const std::string& requested, bool reset, int volume = -1, int level =
             return false;
         }
     }
-    int index = G_FindLevelByFile(path.c_str());
-    if (index >= MAXLEVELS * MAXVOLUMES && !path.empty() && path.front() != '/' && path.front() != '\\')
-        index = G_FindLevelByFile(("/" + path).c_str());
+    int const index = stockMapIndex(path);
     if (index < MAXLEVELS * MAXVOLUMES) {
         volume = index / MAXLEVELS; level = index % MAXLEVELS;
         boardfilename[0] = 0;
@@ -846,22 +851,43 @@ void reconcileBots() {
 }
 
 #ifdef NETBOT_BENCHMARK
+bool benchmarkUserMap = false;
+
 [[noreturn]] void botBenchmarkError(const char* reason)
 {
     std::fprintf(stderr, "Duke bot benchmark failed: %s\n", reason);
     Bexit(EXIT_FAILURE);
 }
 
-void traceBotBenchmark(int baselineSlot)
+struct BenchmarkFrags
+{
+    explicit BenchmarkFrags(const DukePlayer_t& player)
+        : previousKills(player.frag), previousSelfFrags(player.fraggedself) {}
+
+    void update(const DukePlayer_t& player)
+    {
+        kills += uint8_t(player.frag - previousKills);
+        selfFrags += uint8_t(player.fraggedself - previousSelfFrags);
+        previousKills = player.frag;
+        previousSelfFrags = player.fraggedself;
+    }
+
+    uint64_t kills = 0, selfFrags = 0;
+    uint8_t previousKills, previousSelfFrags;
+};
+
+void traceBotBenchmark(int baselineSlot, const std::array<BenchmarkFrags, 2>& frags)
 {
     for (int p = 0; p < 2; ++p) {
         auto const& player = *g_player[p].ps;
         int const weapon = player.curr_weapon;
         int const ammo = unsigned(weapon) < MAX_WEAPONS ? player.ammo_amount[weapon] : 0;
         std::printf("BOT_BENCHMARK_TRACE game=rednukem tick=%" PRIu32 " slot=%d role=%s "
-                    "x=%d y=%d z=%d sector=%d health=%d weapon=%d ammo=%d score=%" PRId32 "\n",
+                    "x=%d y=%d z=%d sector=%d health=%d weapon=%d ammo=%d score=%" PRId32
+                    " kills=%" PRIu64 " self_frags=%" PRIu64 "\n",
                     serverTick, p, p == baselineSlot ? "baseline" : "candidate", player.pos.x,
-                    player.pos.y, player.pos.z, player.cursectnum, sprite[player.i].extra, weapon, ammo, rules::score(p));
+                    player.pos.y, player.pos.z, player.cursectnum, sprite[player.i].extra, weapon, ammo,
+                    rules::score(p), frags[p].kills, frags[p].selfFrags);
     }
 }
 
@@ -870,8 +896,16 @@ void traceBotBenchmark(int baselineSlot)
     if (!supportedGame() || !DUKE || RR)
         botBenchmarkError("Duke Nukem 3D game data is required");
 
-    constexpr char arena[] = "E1L7.MAP";
     auto const& options = netbotbenchmark::options();
+    std::string const arena = options.arena.empty() ? "E1L7.MAP" : options.arena + ".MAP";
+    std::string const path = benchmarkUserMap ? "maps/" + arena : arena;
+    if (benchmarkUserMap) {
+        std::string error;
+        if (!content::validateMapForLoad(path.c_str(), error))
+            botBenchmarkError(error.c_str());
+    } else if (stockMapIndex(arena) >= MAXLEVELS * MAXVOLUMES) {
+        botBenchmarkError("requested stock map was not found");
+    }
     rules::HostSettings settings;
     settings.mode = 1; // Deathmatch.
     rules::setHostSettings(settings);
@@ -884,7 +918,7 @@ void traceBotBenchmark(int baselineSlot)
     minimumPlayers = capacity = 2;
     bots::reset();
     baselinebots::reset();
-    if (!load(arena, true))
+    if (!load(path, true))
         botBenchmarkError(pendingError.c_str());
     // Level setup resets the engine RNG. Seed the spawn and match draws here.
     randomseed = static_cast<int32_t>(options.seed);
@@ -902,9 +936,10 @@ void traceBotBenchmark(int baselineSlot)
     auto const candidateMask = 1u << candidateSlot;
     char const* trace = std::getenv("NETBOT_BENCHMARK_TRACE");
     bool const tracing = trace && *trace;
+    std::array<BenchmarkFrags, 2> frags{{ BenchmarkFrags(*g_player[0].ps), BenchmarkFrags(*g_player[1].ps) }};
     std::printf("BOT_BENCHMARK_START game=rednukem map=%s map_crc=%08" PRIx32 " seed=%" PRIu32
-                " baseline_slot=%d ticks=%d\n", arena, loadedMapCrc, options.seed, baselineSlot, options.ticks);
-    if (tracing) traceBotBenchmark(baselineSlot);
+                " baseline_slot=%d ticks=%d\n", arena.c_str(), loadedMapCrc, options.seed, baselineSlot, options.ticks);
+    if (tracing) traceBotBenchmark(baselineSlot, frags);
 
     totalclock = ototalclock = lockclock = 0;
     for (int step = 0; step < options.ticks; ++step) {
@@ -918,15 +953,19 @@ void traceBotBenchmark(int baselineSlot)
         ud.pause_on = 0;
         G_DoMoveThings();
         rules::tick();
+        for (int p = 0; p < 2; ++p) frags[p].update(*g_player[p].ps);
         ototalclock = totalclock;
         if (!pendingError.empty()) botBenchmarkError(pendingError.c_str());
         if (tracing && (serverTick % (5 * TickRate) == 0 || step == options.ticks - 1))
-            traceBotBenchmark(baselineSlot);
+            traceBotBenchmark(baselineSlot, frags);
     }
 
     std::printf("BOT_BENCHMARK_RESULT game=rednukem map=%s seed=%" PRIu32 " baseline_slot=%d"
-                " ticks=%" PRIu32 " baseline=%" PRId32 " candidate=%" PRId32 "\n",
-                arena, options.seed, baselineSlot, serverTick, rules::score(baselineSlot), rules::score(candidateSlot));
+                " ticks=%" PRIu32 " baseline=%" PRId32 " candidate=%" PRId32
+                " baseline_kills=%" PRIu64 " candidate_kills=%" PRIu64
+                " baseline_self_frags=%" PRIu64 " candidate_self_frags=%" PRIu64 "\n",
+                arena.c_str(), options.seed, baselineSlot, serverTick, rules::score(baselineSlot), rules::score(candidateSlot),
+                frags[baselineSlot].kills, frags[candidateSlot].kills, frags[baselineSlot].selfFrags, frags[candidateSlot].selfFrags);
     baselinebots::stop();
     G_GameExit(" ");
 }
@@ -1882,6 +1921,14 @@ bool argument(int argc, const char* const* argv, int& i) {
     if (rules::parseArgument(argc, argv, i)) { ++i; return true; }
     const char* arg = argv[i]; if (arg[0] != '-') return false;
 #ifdef NETBOT_BENCHMARK
+    bool const userMap = !Bstrcasecmp(arg, "-botbenchmarkusermap");
+    if (userMap || !Bstrcasecmp(arg, "-botbenchmarkmap")) {
+        if (++i >= argc || !netbotbenchmark::selectArena(argv[i]))
+            botBenchmarkError("the benchmark map selector requires a map filename");
+        benchmarkUserMap = userMap;
+        ++i;
+        return true;
+    }
     if (!Bstrcasecmp(arg, "-botbenchmark")) {
         if (argc - i < 4 || netbotbenchmark::active() || !netbotbenchmark::parse(argv[i + 1], argv[i + 2], argv[i + 3])) {
             std::fprintf(stderr, "Usage: -botbenchmark SEED BASELINE_SLOT TICKS\n");
@@ -1987,6 +2034,8 @@ bool argument(int argc, const char* const* argv, int& i) {
 void validateArguments()
 {
 #ifdef NETBOT_BENCHMARK
+    if (!netbotbenchmark::options().arena.empty() && !netbotbenchmark::active())
+        botBenchmarkError("the benchmark map selector requires -botbenchmark");
     if (netbotbenchmark::active() && !pendingConnect.empty())
         botBenchmarkError("cannot connect to another server");
 #endif

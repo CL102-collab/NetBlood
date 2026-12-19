@@ -1426,6 +1426,7 @@ SWITCH switches[] = {
     { "minplayers", 74, 1 },
 #ifdef NETBOT_BENCHMARK
     { "botbenchmark", 75, 3 },
+    { "botbenchmarkmap", 76, 1 },
 #endif
     { NULL, 0, 0 }
 };
@@ -1493,6 +1494,7 @@ void PrintHelp(void)
         "-mapvote on|off\tAllow map, restart and team-shuffle votes; Default:on\n"
 #ifdef NETBOT_BENCHMARK
         "-botbenchmark SEED BASELINE_SLOT TICKS\tRun a headless match on Bodies\n"
+        "-botbenchmarkmap MAP\tChoose a stock map for the Bloodbath benchmark\n"
 #endif
 #ifdef STARTUP_SETUP_WINDOW
         "-setup/nosetup\tEnable or disable startup window\n"
@@ -1909,14 +1911,20 @@ void ParseOptions(void)
             if (OptArgc != 3 || !netbotbenchmark::parse(OptArgv[0], OptArgv[1], OptArgv[2]))
                 ThrowError("Usage: -botbenchmark SEED BASELINE_SLOT TICKS (baseline slot 0 or 1)");
             break;
+        case 76:
+            if (OptArgc != 1 || !netbotbenchmark::selectArena(OptArgv[0]))
+                ThrowError("-botbenchmarkmap requires a stock map filename");
+            break;
 #endif
         }
     }
 #ifdef NETBOT_BENCHMARK
+    if (!netbotbenchmark::options().arena.empty() && !netbotbenchmark::active())
+        ThrowError("-botbenchmarkmap requires -botbenchmark");
     if (netbotbenchmark::active())
     {
         if (bAddUserMap || gRecordServerDemos)
-            ThrowError("-botbenchmark selects Bodies and does not record packet demos");
+            ThrowError("-botbenchmark uses a stock arena and does not record packet demos");
         gDedicated = true;
         bNoAutoLoad = true;
         gRequestedGameType = kGameTypeBloodBath;

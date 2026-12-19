@@ -7,13 +7,16 @@
 #include "db.h"
 #include "gameutil.h"
 #include "globals.h"
+#include "mirrors.h"
 #include "mmulti.h"
 #include "netbot.h"
 #include "netbotaim.h"
 #include "netbotworker.h"
 #include "network.h"
 #include "player.h"
+#include "tile.h"
 #include "trig.h"
+#include "triggers.h"
 
 #include <algorithm>
 #include <array>
@@ -30,8 +33,10 @@ constexpr int DecisionInterval = 2 * kTicsPerFrame;
 constexpr int FullHealth = 100 << 4;
 constexpr int TrapClearance = 1728;
 constexpr int TrapHeight = 96 << 8;
-constexpr int MaxNormalJump = 12032;
+constexpr int MaxNormalJump = 14848;
 constexpr int MaxBootJump = 46080;
+constexpr int DangerousDrop = 65536;
+constexpr int NapalmClearance = 2800;
 constexpr int64_t Unreachable = std::numeric_limits<int64_t>::max();
 constexpr int DoorUseInterval = kTicsPerFrame * 12;
 constexpr double RadiansPerAngle = 3.14159265358979323846 / 1024;
@@ -73,12 +78,15 @@ struct Passage
     Point midpoint, exit;
     int step = 0, clearance = 0;
     unsigned key = 0;
-    bool closed = false, usable = false, hazardous = false, link = false;
+    bool closed = false, usable = false, hazardous = false, link = false, moving = false, swimLink = false;
 };
 
 struct Room
 {
     size_t firstPassage = 0, endPassage = 0;
+    int clearance = 0;
+    bool hazardous = false, moving = false, waterLanding = false, hasMirror = false, submerged = false;
+    bool horizontalMover = false;
 };
 
 struct Pickup
@@ -95,7 +103,7 @@ struct Target
     int sprite = -1, player = -1, team = -1;
     int vx = 0, vy = 0, vz = 0;
     unsigned visible = 0;
-    bool downed = false;
+    bool downed = false, reflectsShots = false;
 };
 
 struct Mine
@@ -105,26 +113,47 @@ struct Mine
     unsigned visible = 0;
 };
 
+struct DoorRetreat
+{
+    int bearing = 0, duration = 0;
+};
+
+struct DoorAction
+{
+    DoorRetreat retreat;
+    int clock = 0;
+};
+
 struct Memory
 {
     Point anchor;
     int clock = 0, goal = -1, avoidGoal = -1, avoidUntil = 0;
     int escapeUntil = 0, lastTrap = -15 * kTicRate, trapAmmo = 0;
     int lastSector = -1, previousSector = -1, repeatedCrossings = 0;
+    int roomEntered = 0;
     int recoverySector = -1, recoveryUntil = 0;
+    int lastHealth = 0, underFireUntil = 0;
+    int approachFrom = -1, approachTo = -1, approachRange = 0, approachClock = 0;
+    int blockedFrom = -1, blockedTo = -1, blockedUntil = 0;
 };
 
 struct Bot
 {
     Point position;
     int sprite = -1, team = -1, health = 0, angle = 0, zWeapon = 0;
-    int height = 0, weapon = 0, trapAmmo = 0;
+    int height = 0, feetOffset = 0, weapon = 0, nextWeapon = 0, trapAmmo = 0;
+    int usableDoorBearing = -1;
+    DoorRetreat retreatAfterUse;
+    DoorAction recentDoorAction;
     unsigned weapons = 0, keys = 0;
     std::array<int, 12> ammo = {};
     std::array<int, 3> armor = {};
     std::array<int, kPackMax> packs = {};
     std::array<int, DirectionCount> mobility = {};
+    std::array<int, DirectionCount> mobilitySector = {};
+    std::array<bool, DirectionCount> hazardousMobility = {};
     bool underwater = false, shrink = false, spectator = false;
+    bool nearSolidMover = false;
     Memory memory;
 };
 
@@ -144,8 +173,11 @@ struct Snapshot
 struct Decision
 {
     int sprite = -1, move = 0, face = 0, look = 0, weapon = 0, target = -1;
+    int targetSector = -1;
+    int probeDoorBearing = -1;
+    DoorRetreat retreatAfterUse;
     bool jump = false, boots = false, crouch = false, action = false, medkit = false;
-    bool fire = false, dropMine = false, revive = false;
+    bool fire = false, defensiveFire = false, recoveryFire = false, doubleBarrel = false, dropMine = false, revive = false;
     Memory memory;
 };
 
@@ -179,27 +211,49 @@ int weaponPreference(int weapon)
     }
 }
 
-int attackWeapon(const Bot &bot, int range)
+bool reflectedWeapon(int weapon)
+{
+    return weapon == kWeaponShotgun || weapon == kWeaponTommy;
+}
+
+int attackWeapon(const Bot &bot, int range, bool reflectsShots = false)
 {
     std::array<int, 7> const preference = range < 6000
         ? std::array<int, 7>{{kWeaponShotgun, kWeaponTommy, kWeaponTesla, kWeaponLifeLeech, kWeaponFlare, kWeaponSprayCan, kWeaponNapalm}}
         : std::array<int, 7>{{kWeaponNapalm, kWeaponTesla, kWeaponTommy, kWeaponLifeLeech, kWeaponFlare, kWeaponShotgun, kWeaponSprayCan}};
     for (int const weapon : preference)
-        if (hasWeapon(bot, weapon) && (weapon != kWeaponNapalm || range > 2304)
+        if (hasWeapon(bot, weapon) && (!reflectsShots || !reflectedWeapon(weapon))
+            && (weapon != kWeaponNapalm || range > NapalmClearance)
             && (weapon != kWeaponSprayCan || range < 2800))
             return weapon;
     return kWeaponNone;
+}
+
+int combatWeapon(const Bot &bot, int range, bool reflectsShots)
+{
+    // Let a useful gun finish raising, and keep it through small range changes.
+    for (int const weapon : {bot.nextWeapon, bot.weapon})
+        if (((!reflectsShots && weapon == kWeaponShotgun && range < 7100) || (weapon == kWeaponNapalm && range > 5000))
+            && hasWeapon(bot, weapon))
+            return weapon;
+    return attackWeapon(bot, range, reflectsShots);
 }
 
 int pickupPriority(const Snapshot &world, const Bot &bot, const Pickup &item, bool armed)
 {
     if (item.type == kItemHealthDoctorBag)
         return bot.packs[kPackMedKit] < 100 ? (bot.health < FullHealth ? 115 : 34) : 0;
+    if (item.type == kItemHealthLifeSeed && item.limit > FullHealth && bot.health < item.limit)
+    {
+        // Overhealing keeps a combatant above full health through chip damage.
+        int const gain = std::min(item.amount, (item.limit - bot.health + 15) >> 4);
+        return (bot.health < FullHealth ? 90 : 54) + gain;
+    }
     if (item.type >= kItemHealthMedPouch && item.type <= kItemHealthRedPotion)
     {
         if (bot.health < FullHealth && bot.health < item.limit)
             return 82 + std::min(item.amount, 55);
-        return item.type == kItemHealthLifeSeed && bot.health < item.limit ? 44 : 0;
+        return 0;
     }
     if (item.type >= kItemArmorBasic && item.type <= kItemArmorSuper)
     {
@@ -269,14 +323,26 @@ struct Route
     Point entry;
 };
 
-bool passable(const Bot &bot, const Passage &passage)
+int requiredJump(const Bot &bot, const Passage &passage)
+{
+    // A ceiling link transfers once the actor's origin, rather than its feet, reaches the seam.
+    return passage.link ? passage.step - bot.feetOffset : passage.step;
+}
+
+bool passable(const Bot &bot, const Passage &passage, bool swimming)
 {
     if (passage.closed && (!passage.usable || (passage.key && !(bot.keys & (1u << passage.key)))))
         return false;
-    if (passage.link || passage.closed || bot.underwater)
+    if (passage.swimLink || passage.closed || (swimming && !passage.link))
         return true;
     int const jump = bot.packs[kPackJumpBoots] ? MaxBootJump : MaxNormalJump;
-    return passage.step <= jump && passage.clearance >= std::min(bot.height, 9216) / 2;
+    return requiredJump(bot, passage) <= jump && passage.clearance >= std::min(bot.height, 9216) / 2;
+}
+
+bool recentlyBlocked(const Snapshot &world, const Bot &bot, int from, int to)
+{
+    auto const &memory = bot.memory;
+    return world.clock < memory.blockedUntil && from == memory.blockedFrom && to == memory.blockedTo;
 }
 
 std::vector<Route> buildRoutes(const Snapshot &world, const Bot &bot, unsigned playerBit)
@@ -298,12 +364,13 @@ std::vector<Route> buildRoutes(const Snapshot &world, const Bot &bot, unsigned p
         for (size_t id = world.rooms[room].firstPassage; id < world.rooms[room].endPassage; ++id)
         {
             auto const &passage = world.passages[id];
-            if (!passable(bot, passage))
+            if (recentlyBlocked(world, bot, room, passage.exit.sector)
+                || !passable(bot, passage, room == start ? bot.underwater : world.rooms[room].submerged))
                 continue;
             int64_t cost = route.cost + 512 + distance(route.entry, passage.midpoint);
             if (passage.closed) cost += 2048;
             if (passage.hazardous) cost += 18000;
-            if (passage.step > MaxNormalJump) cost += 3072;
+            if (requiredJump(bot, passage) > MaxNormalJump) cost += 3072;
             for (auto const &mine : world.mines)
                 if ((mine.position.sector == room || mine.position.sector == passage.exit.sector
                         || (room == start && (mine.visible & playerBit)))
@@ -335,6 +402,7 @@ int recoveryDestination(const Snapshot &world, const Bot &bot, const std::vector
         memory.repeatedCrossings = room == memory.previousSector ? memory.repeatedCrossings + 1 : 0;
         memory.previousSector = memory.lastSector;
         memory.lastSector = room;
+        memory.roomEntered = world.clock;
     }
     if (ready || memory.recoverySector == room || world.clock >= memory.recoveryUntil
         || (memory.recoverySector >= 0 && routes[memory.recoverySector].firstPassage < 0))
@@ -368,7 +436,7 @@ int recoveryDestination(const Snapshot &world, const Bot &bot, const std::vector
             if (int(s) == room || int(s) == back || route.firstPassage < 0)
                 continue;
             auto const &first = world.passages[route.firstPassage];
-            if (first.hazardous || (!first.link && first.step < -65536))
+            if (first.hazardous)
                 continue;
             // Favor a room across a different corridor over the next doorway.
             int64_t const cost = std::abs(route.cost - 9000);
@@ -441,8 +509,10 @@ void aimAt(const Snapshot &world, const Bot &bot, const Target &enemy, unsigned 
     // Blood's aim slope uses a 16:1 world Z scale and a 100/128 horizon basis.
     decision.look = int(std::lround(std::atan2(-dz, std::max(1., 12.5 * std::hypot(dx, dy))) / RadiansPerAngle));
     decision.target = enemy.sprite;
-    decision.fire = true;
+    decision.targetSector = enemy.position.sector;
     Point const aimPoint {bot.position.x + int(dx), bot.position.y + int(dy), bot.zWeapon + int(dz), enemy.position.sector};
+    // A closing target can pull the calculated impact inside the blast radius.
+    decision.fire = decision.weapon != kWeaponNapalm || distance(bot.position, aimPoint) > NapalmClearance;
     for (auto const &target : world.targets)
     {
         if (target.sprite == bot.sprite || target.player < 0 || !(target.visible & playerBit)
@@ -451,13 +521,13 @@ void aimAt(const Snapshot &world, const Bot &bot, const Target &enemy, unsigned 
         if (distance(bot.position, target.position) < distance(bot.position, aimPoint)
             && segmentDistance(bot.position, aimPoint, target.position) < 400)
             decision.fire = false;
-        if (decision.weapon == kWeaponNapalm && distance(aimPoint, target.position) < 1900
+        if (decision.weapon == kWeaponNapalm && distance(aimPoint, target.position) < NapalmClearance
             && std::abs(aimPoint.z - target.position.z) < 12288)
             decision.fire = false;
     }
 }
 
-int chooseDirection(const Snapshot &world, const Bot &bot, int desired, unsigned playerBit)
+int chooseDirection(const Snapshot &world, const Bot &bot, int desired, unsigned playerBit, int plannedSector)
 {
     int best = desired, high = std::numeric_limits<int>::min();
     for (int i = 0; i < DirectionCount; ++i)
@@ -466,6 +536,10 @@ int chooseDirection(const Snapshot &world, const Bot &bot, int desired, unsigned
         int const progress = bot.mobility[i];
         int score = progress - std::abs(angleDelta(desired, direction)) * 2;
         if (progress < 160) score -= 1900;
+        if (bot.hazardousMobility[i]) score -= 7200;
+        bool const wrongPortal = plannedSector >= 0 && bot.mobilitySector[i] != bot.position.sector
+            && bot.mobilitySector[i] != plannedSector;
+        if (wrongPortal) score -= 3600;
         double const radians = direction * RadiansPerAngle;
         Point const endpoint {bot.position.x + int(progress * std::cos(radians)),
             bot.position.y + int(progress * std::sin(radians)), bot.position.z, bot.position.sector};
@@ -480,10 +554,22 @@ int chooseDirection(const Snapshot &world, const Bot &bot, int desired, unsigned
         if (score > high)
         {
             high = score;
-            best = std::abs(angleDelta(desired, direction)) < 64 ? desired : direction;
+            best = plannedSector < 0 && !world.rooms[bot.position.sector].hasMirror && !bot.nearSolidMover
+                && !bot.hazardousMobility[i] && std::abs(angleDelta(desired, direction)) < 64
+                ? desired : direction;
         }
     }
     return best;
+}
+
+bool retreatBlocked(const Bot &bot, const Target &enemy)
+{
+    int const away = angle(bot.position.x - enemy.position.x, bot.position.y - enemy.position.y);
+    for (int i = 0; i < DirectionCount; ++i)
+        if (std::abs(angleDelta(away, i * 2048 / DirectionCount)) <= 384
+            && bot.mobility[i] >= ProbeDistance * 2 / 3)
+            return false;
+    return true;
 }
 
 Decision decideBot(const Snapshot &world, int slot)
@@ -510,6 +596,8 @@ Decision decideBot(const Snapshot &world, int slot)
     auto const enemy = selectEnemy(world, bot, slot, routes, false);
     auto const visibleEnemy = selectEnemy(world, bot, slot, routes, true);
     auto const reviveTarget = selectReviveTarget(world, bot, routes);
+    if (bot.health < memory.lastHealth) memory.underFireUntil = world.clock + kTicRate;
+    memory.lastHealth = bot.health;
 
     if (memory.anchor.sector < 0 || distance(bot.position, memory.anchor) > 1024)
     {
@@ -553,29 +641,39 @@ Decision decideBot(const Snapshot &world, int slot)
 
     Point destination;
     int const enemyRange = visibleEnemy ? distance(bot.position, visibleEnemy->position) : 0;
-    int const enemyWeapon = visibleEnemy ? attackWeapon(bot, enemyRange) : kWeaponNone;
+    int const enemyWeapon = visibleEnemy ? combatWeapon(bot, enemyRange, visibleEnemy->reflectsShots) : kWeaponNone;
+    bool const avoidingReflection = visibleEnemy && visibleEnemy->reflectsShots && enemyWeapon == kWeaponNone;
     bool const fighting = ready && enemyWeapon != kWeaponNone;
-    if (fighting)
+    bool const contestingLifeSeed = fighting && goalItem && goalItem->type == kItemHealthLifeSeed
+        && goalItem->position.sector == bot.position.sector && distance(bot.position, goalItem->position) < 2800
+        && enemyRange > 1800;
+    if (contestingLifeSeed)
+        destination = goalItem->position;
+    else if (fighting)
         destination = visibleEnemy->position;
     else if (reviveTarget && !visibleEnemy)
     {
         destination = reviveTarget->position;
         decision.revive = (reviveTarget->visible & playerBit) && distance(bot.position, destination) < 900;
     }
-    else if (goalItem && (!ready || !enemy || goalItem->type == kItemArmorSuper
+    else if (goalItem && (!ready || !enemy || avoidingReflection || goalItem->type == kItemArmorSuper
               || bestPriority > 60. / (3500.0 + routeCost(routes, enemy->position))))
         destination = goalItem->position;
-    else if (ready && enemy)
+    else if (ready && enemy && !avoidingReflection)
         destination = enemy->position;
     else if (goalItem)
         destination = goalItem->position;
+    bool const selectedHealth = goalItem && goalItem->type >= kItemHealthDoctorBag && goalItem->type <= kItemHealthRedPotion
+        && destination.x == goalItem->position.x && destination.y == goalItem->position.y;
+    bool const committingToHealth = selectedHealth && bot.health <= FullHealth / 4
+        && world.clock - memory.roomEntered > 6 * kTicRate && world.clock - memory.underFireUntil > 4 * kTicRate;
     if (recoverySector >= 0 && routes[recoverySector].firstPassage >= 0)
         destination = routes[recoverySector].entry;
 
     int const phase = world.clock / (2 * kTicRate) + slot;
     int const strafe = phase & 1 ? -1 : 1;
     int desired = (bot.angle + strafe * (64 + ((world.clock / kTicRate + slot * 3) & 3) * 32)) & 2047;
-    int passageIndex = -1;
+    int passageIndex = -1, waypointBearing = -1;
     if (destination.sector >= 0)
     {
         passageIndex = routes[destination.sector].firstPassage;
@@ -584,13 +682,14 @@ Decision decideBot(const Snapshot &world, int slot)
             auto const &passage = world.passages[passageIndex];
             int const range = distance(bot.position, passage.midpoint);
             destination = range > 1100 || passage.closed || passage.link ? passage.midpoint : passage.exit;
-            decision.action = passage.closed && range < 1100;
+            decision.action = passage.closed && !passage.moving && range < 1100;
             decision.jump = range < 1550 && (passage.step > 2048 || (passage.link && passage.step > 0));
-            decision.boots = decision.jump && passage.step > MaxNormalJump && bot.packs[kPackJumpBoots] > 0;
+            decision.boots = decision.jump && !passage.swimLink && requiredJump(bot, passage) > MaxNormalJump
+                && bot.packs[kPackJumpBoots] > 0;
             decision.crouch = !passage.closed && range < 1200 && passage.clearance < bot.height;
         }
         if (distance(bot.position, destination) > 64)
-            desired = angle(destination.x - bot.position.x, destination.y - bot.position.y);
+            desired = waypointBearing = angle(destination.x - bot.position.x, destination.y - bot.position.y);
         if (bot.underwater)
         {
             decision.jump = destination.z < bot.position.z - 512;
@@ -614,7 +713,8 @@ Decision decideBot(const Snapshot &world, int slot)
         {
             size_t const index = room.firstPassage + (i + phase) % count;
             auto const &passage = world.passages[index];
-            if (!passable(bot, passage) || passage.hazardous)
+            if (recentlyBlocked(world, bot, bot.position.sector, passage.exit.sector)
+                || !passable(bot, passage, bot.underwater) || passage.hazardous)
                 continue;
             auto const &waypoint = distance(bot.position, passage.midpoint) > 1024 ? passage.midpoint : passage.exit;
             desired = angle(waypoint.x - bot.position.x, waypoint.y - bot.position.y);
@@ -622,23 +722,38 @@ Decision decideBot(const Snapshot &world, int slot)
         }
     }
 
-    if (fighting)
+    bool const viableCounterattack = bot.health >= FullHealth / 2 &&
+        (enemyWeapon == kWeaponNapalm ? enemyRange < 9000
+            : (enemyWeapon == kWeaponShotgun || enemyWeapon == kWeaponTommy || enemyWeapon == kWeaponTesla) && enemyRange < 6500);
+    bool const defending = !ready && enemyWeapon != kWeaponNone && !decision.action && !decision.revive
+        && (enemyRange < 2400 || (enemyRange < 9600 && world.clock < memory.underFireUntil)
+            || viableCounterattack || (enemyRange < 6000 && retreatBlocked(bot, *visibleEnemy)));
+    if (fighting || defending)
     {
         decision.weapon = enemyWeapon;
         aimAt(world, bot, *visibleEnemy, playerBit, decision);
-        if (enemyRange < 1600 || (enemyWeapon == kWeaponNapalm && enemyRange < 5000))
-            desired = (decision.face + strafe * 800) & 2047;
-        else if (enemyRange < 5000 || (enemyWeapon == kWeaponNapalm && enemyRange < 14000))
-            desired = (decision.face + strafe * 512) & 2047;
+        decision.defensiveFire = defending;
+        decision.doubleBarrel = enemyWeapon == kWeaponShotgun && enemyRange < 2300;
+        if (fighting && !contestingLifeSeed)
+        {
+            if (enemyRange < 1600 || (enemyWeapon == kWeaponNapalm && enemyRange < 5000))
+                desired = (decision.face + strafe * 800) & 2047;
+            else if (enemyRange < 5000 || (enemyWeapon == kWeaponNapalm && enemyRange < 14000))
+                desired = (decision.face + strafe * 512) & 2047;
+        }
     }
-    else if (!ready && visibleEnemy && enemyRange < (recoverySector < 0 ? 5200 : 1800))
+    if (ready && visibleEnemy && !enemyWeapon && enemyRange <= (avoidingReflection ? 5300 : NapalmClearance))
+        desired = (angle(bot.position.x - visibleEnemy->position.x, bot.position.y - visibleEnemy->position.y)
+            + strafe * 192) & 2047;
+    else if (!ready && visibleEnemy && enemyRange < (recoverySector < 0 ? 5200 : 1800)
+             && (!committingToHealth || enemyRange < 1800 || world.clock < memory.underFireUntil))
     {
         int const away = angle(bot.position.x - visibleEnemy->position.x, bot.position.y - visibleEnemy->position.y);
         if (std::abs(angleDelta(away, desired)) > 512 || destination.sector < 0)
             desired = (away + strafe * 192) & 2047;
     }
 
-    if (!fighting && (bot.weapon <= kWeaponPitchfork || !hasWeapon(bot, bot.weapon)))
+    if (!fighting && !defending && (bot.weapon <= kWeaponPitchfork || !hasWeapon(bot, bot.weapon)))
     {
         decision.weapon = attackWeapon(bot, 3600);
         if (!decision.weapon) decision.weapon = attackWeapon(bot, 8000);
@@ -661,7 +776,7 @@ Decision decideBot(const Snapshot &world, int slot)
         memory.escapeUntil = world.clock + kTicRate;
         memory.trapAmmo = 0;
     }
-    bool const settingTrap = !fighting && hasWeapon(bot, kWeaponProxyTNT)
+    bool const settingTrap = !fighting && !defending && hasWeapon(bot, kWeaponProxyTNT)
         && world.clock - memory.lastTrap < 2 * kTicRate && memory.trapAmmo > 0;
     bool haveNearbyMine = false;
     for (auto const &mine : world.mines)
@@ -685,9 +800,91 @@ Decision decideBot(const Snapshot &world, int slot)
         desired = (bot.angle + strafe * 448) & 2047;
         decision.jump = true;
     }
-    decision.move = chooseDirection(world, bot, desired, playerBit);
-    if (!fighting)
+    if (!visibleEnemy && !decision.revive && passageIndex >= 0)
+    {
+        int const from = bot.position.sector;
+        auto const &passage = world.passages[passageIndex];
+        int const to = passage.exit.sector, range = distance(bot.position, passage.midpoint);
+        bool const newApproach = memory.approachFrom != from || memory.approachTo != to || range + 256 < memory.approachRange;
+        if (newApproach || passage.moving || range > 2500 || decision.action)
+        {
+            memory.approachFrom = from;
+            memory.approachTo = to;
+            memory.approachRange = range;
+            memory.approachClock = world.clock;
+        }
+        else if (world.clock - memory.approachClock > 4 * kTicRate)
+        {
+            auto const &room = world.rooms[from];
+            for (size_t i = room.firstPassage; i < room.endPassage; ++i)
+            {
+                auto const &alternative = world.passages[i];
+                if (alternative.exit.sector == to || alternative.hazardous || !passable(bot, alternative, bot.underwater))
+                    continue;
+                // There is another exit. Replan without this approach for long enough to leave the bottleneck.
+                memory.blockedFrom = from;
+                memory.blockedTo = to;
+                memory.blockedUntil = world.clock + 10 * kTicRate;
+                break;
+            }
+            memory.approachClock = world.clock;
+        }
+    }
+    else
+        memory.approachFrom = -1;
+    if (!fighting && !defending && passageIndex >= 0 && desired == waypointBearing)
+    {
+        auto const &passage = world.passages[passageIndex];
+        int const probe = ((desired + 64) & 2047) / (2048 / DirectionCount);
+        bool const blockedOpening = !passage.closed && !passage.link && bot.mobility[probe] < 720;
+        if ((decision.action || blockedOpening) && distance(bot.position, passage.midpoint) < 1260)
+        {
+            // A thin door just beyond an open portal can block the actor before it reaches its own sector.
+            decision.probeDoorBearing = desired;
+            if (bot.usableDoorBearing >= 0 && std::abs(angleDelta(desired, bot.usableDoorBearing)) < 64)
+            {
+                decision.action = true;
+                decision.retreatAfterUse = bot.retreatAfterUse;
+            }
+        }
+    }
+    if (world.clock < bot.recentDoorAction.clock + bot.recentDoorAction.retreat.duration)
+    {
+        desired = bot.recentDoorAction.retreat.bearing;
+        decision.action = false;
+        decision.jump = false;
+        decision.boots = false;
+    }
+    int plannedSector = -1;
+    if (!ready && passageIndex >= 0 && desired == waypointBearing)
+    {
+        auto const &passage = world.passages[passageIndex];
+        if (distance(bot.position, passage.midpoint) > 1600) plannedSector = passage.exit.sector;
+    }
+    decision.move = chooseDirection(world, bot, desired, playerBit, plannedSector);
+    if (!fighting && !defending)
         decision.face = decision.action ? desired : decision.move;
+    if (!ready && !defending && selectedHealth && recoverySector < 0 && waypointBearing == desired
+        && !decision.action && !decision.revive && decision.probeDoorBearing < 0 && !decision.dropMine
+        && visibleEnemy && enemyRange < 6500 && memory.underFireUntil > 0 && world.clock < memory.underFireUntil + kTicRate
+        && hasWeapon(bot, bot.weapon) && (bot.weapon == kWeaponTesla || (bot.weapon == kWeaponTommy && !visibleEnemy->reflectsShots)))
+    {
+        int const probe = ((decision.move + 64) & 2047) / (2048 / DirectionCount);
+        int const away = angle(bot.position.x - visibleEnemy->position.x, bot.position.y - visibleEnemy->position.y);
+        if (std::abs(angleDelta(decision.move, waypointBearing)) <= 256 && std::abs(angleDelta(decision.move, away)) <= 512
+            && bot.mobility[probe] >= 320 && !bot.hazardousMobility[probe])
+        {
+            // Hold the existing retreat and use the gun already in hand as the attacker falls behind.
+            auto counterattack = decision;
+            counterattack.weapon = bot.weapon;
+            aimAt(world, bot, *visibleEnemy, playerBit, counterattack);
+            if (counterattack.fire)
+            {
+                counterattack.defensiveFire = counterattack.recoveryFire = true;
+                decision = counterattack;
+            }
+        }
+    }
     return decision;
 }
 
@@ -702,8 +899,56 @@ Decisions decide(const Snapshot &world)
 
 NetBotWorker<Snapshot, Decisions> worker(decide);
 Decisions lastDecisions;
+std::array<DoorAction, kMaxPlayers> recentDoorActions;
 uint16_t activeMask = 0;
 int nextDecisionClock = 0;
+
+bool isMirrorBoundary(const walltype &edge)
+{
+    int const mirrorTile = edge.type == kWallStack ? edge.overpicnum : edge.picnum;
+    return (edge.cstat & CSTAT_WALL_1WAY) && mirrorTile >= mirrorPicStart && mirrorTile < mirrorPicEnd;
+}
+
+bool solidMoverFor(const Room &room, const Bot &bot)
+{
+    // A rotating or translating panel remains an obstruction when its opening is smaller than the actor.
+    return room.horizontalMover && room.clearance < bot.height;
+}
+
+bool sharesOpening(int wallId, int next)
+{
+    if (unsigned(wallId) >= unsigned(numwalls)) return false;
+    auto const &edge = wall[wallId];
+    return edge.nextsector == next && !(edge.cstat & CSTAT_WALL_BLOCK) && !isMirrorBoundary(edge);
+}
+
+int openingWidth(int wallId, int next, int width)
+{
+    constexpr int MinimumWidth = 256;
+    if (width >= MinimumWidth || !sharesOpening(wallId, next)) return width;
+    // Map editors may split an open curve into individual segments narrower than an actor.
+    int edge = wall[wallId].point2;
+    for (int count = 0; count < 16 && edge != wallId && sharesOpening(edge, next) && width < MinimumWidth; ++count)
+    {
+        auto const &start = wall[edge];
+        if (unsigned(start.point2) >= unsigned(numwalls)) break;
+        auto const &end = wall[start.point2];
+        width += distance(end.x - start.x, end.y - start.y);
+        edge = start.point2;
+    }
+    if (edge == wallId || width >= MinimumWidth) return width;
+    int const forwardLimit = edge;
+    edge = lastwall(wallId);
+    for (int count = 0; count < 16 && edge != wallId && edge != forwardLimit && sharesOpening(edge, next) && width < MinimumWidth; ++count)
+    {
+        auto const &start = wall[edge];
+        if (unsigned(start.point2) >= unsigned(numwalls)) break;
+        auto const &end = wall[start.point2];
+        width += distance(end.x - start.x, end.y - start.y);
+        edge = lastwall(edge);
+    }
+    return width;
+}
 
 void addPassage(Snapshot &world, int sectorId, int wallId)
 {
@@ -711,17 +956,22 @@ void addPassage(Snapshot &world, int sectorId, int wallId)
     int const next = edge.nextsector;
     if (unsigned(next) >= unsigned(numsectors) || unsigned(edge.point2) >= unsigned(numwalls))
         return;
+    if (isMirrorBoundary(edge))
+    {
+        world.rooms[sectorId].hasMirror = true;
+        return;
+    }
     auto const &end = wall[edge.point2];
     int const dx = end.x - edge.x, dy = end.y - edge.y;
     int const width = distance(dx, dy);
-    if (width < 256)
+    if (!width || openingWidth(wallId, next, width) < 256)
         return;
     int const x = edge.x + dx / 2, y = edge.y + dy / 2;
     int const hereFloor = getflorzofslope(sectorId, x, y);
     int const thereFloor = getflorzofslope(next, x, y);
     int const ceiling = std::max(getceilzofslope(sectorId, x, y), getceilzofslope(next, x, y));
     int const clearance = std::min(hereFloor, thereFloor) - ceiling;
-    int const offset = std::min(400, width / 4);
+    int const offset = width < 256 ? 128 : std::min(400, width / 4);
     int exitX = x + dy * offset / width, exitY = y - dx * offset / width;
     if (inside(exitX, exitY, next) != 1)
     {
@@ -739,24 +989,34 @@ void addPassage(Snapshot &world, int sectorId, int wallId)
     passage.step = hereFloor - thereFloor;
     passage.clearance = clearance;
     passage.closed = (edge.cstat & CSTAT_WALL_BLOCK) || clearance < 2304;
-    passage.hazardous = sector[next].type == kSectorDamage;
+    passage.hazardous = world.rooms[next].hazardous
+        || (!world.rooms[next].waterLanding && passage.step < -DangerousDrop);
+    bool wallOperator = false;
     if (edge.extra > 0 && edge.extra < kMaxXWalls)
     {
         auto const &trigger = xwall[edge.extra];
-        passage.usable = trigger.triggerPush && !trigger.locked;
-        passage.key = trigger.key;
+        if (trigger.triggerPush)
+        {
+            wallOperator = true;
+            passage.usable = !trigger.locked;
+            passage.key = trigger.key;
+        }
     }
-    for (int const side : {sectorId, next})
+    // Use checks the wall, then the sector across it, then the current sector.
+    for (int const side : {next, sectorId})
     {
+        if (wallOperator) break;
         int const extra = sector[side].extra;
         if (extra <= 0 || extra >= kMaxXSectors)
             continue;
         auto const &trigger = xsector[extra];
-        if (!passage.usable && (trigger.Push || trigger.Wallpush) && !trigger.locked)
-        {
-            passage.usable = true;
-            passage.key = trigger.Key;
-        }
+        if (!(side == sectorId ? trigger.Push : trigger.Wallpush)) continue;
+        passage.usable = !trigger.locked;
+        passage.key = trigger.Key;
+        passage.moving = world.rooms[side].moving;
+        if (passage.usable && sector[side].type == kSectorZMotion && passage.step > MaxNormalJump)
+            passage.closed = true;
+        break;
     }
     if (passage.usable && passage.step > MaxBootJump)
         passage.closed = true;
@@ -778,8 +1038,16 @@ void addSectorLink(Snapshot &world, int sectorId, int marker, bool up)
     passage.midpoint = location(link);
     passage.exit = location(exit);
     passage.clearance = MaxBootJump;
-    passage.step = up ? 4096 : -4096;
+    passage.step = -4096;
+    if (up)
+    {
+        int const seam = link.type == kMarkerLowLink ? link.z : getceilzofslope(sectorId, link.x, link.y);
+        passage.midpoint.z = seam;
+        passage.step = std::max(1, getflorzofslope(sectorId, link.x, link.y) - seam);
+        passage.swimLink = world.rooms[sectorId].submerged || link.type == kMarkerLowWater || link.type == kMarkerLowGoo;
+    }
     passage.link = true;
+    passage.hazardous = world.rooms[exit.sectnum].hazardous;
     world.passages.push_back(passage);
 }
 
@@ -787,6 +1055,33 @@ void captureMap(Snapshot &world)
 {
     world.rooms.resize(numsectors);
     world.passages.reserve(numwalls / 2);
+    for (int i = 0; i < gBusyCount; ++i)
+    {
+        auto const &motion = gBusy[i];
+        int const s = motion.at0;
+        if (unsigned(s) >= unsigned(numsectors) || !motion.at4) continue;
+        int const extra = sector[s].extra;
+        if (world.modern && extra > 0 && extra < kMaxXSectors && xsector[extra].unused1) continue;
+        world.rooms[s].moving = true;
+    }
+    for (int s = 0; s < numsectors; ++s)
+    {
+        int const extra = sector[s].extra;
+        auto &room = world.rooms[s];
+        room.hazardous = tileGetSurfType(s, 0x4000) == kSurfLava;
+        room.horizontalMover = sector[s].type >= kSectorPath && sector[s].type <= kSectorRotate;
+        room.clearance = sector[s].floorz - sector[s].ceilingz;
+        int const link = gUpperLink[s];
+        room.waterLanding = unsigned(link) < kMaxSprites
+            && (sprite[link].type == kMarkerUpWater || sprite[link].type == kMarkerUpGoo);
+        if (extra <= 0 || extra >= kMaxXSectors) continue;
+        auto const &properties = xsector[extra];
+        bool const damage = sector[s].type == kSectorDamage || properties.damageType > 0;
+        bool const disabled = world.modern && sector[s].type == kSectorDamage && !properties.state;
+        room.hazardous |= damage && !disabled;
+        room.submerged = properties.Underwater;
+        room.waterLanding |= room.submerged;
+    }
     for (int s = 0; s < numsectors; ++s)
     {
         auto &room = world.rooms[s];
@@ -841,24 +1136,115 @@ void capturePickup(Snapshot &world, int index, bool respawning)
     world.pickups.push_back(pickup);
 }
 
-void captureMobility(Bot &bot, spritetype &actor, int top, int bottom)
+bool crossesMirror(const spritetype &actor, int x, int y)
+{
+    auto const &room = sector[actor.sectnum];
+    double const dx = double(x) - actor.x, dy = double(y) - actor.y;
+    for (int w = room.wallptr, end = w + room.wallnum; w < end; ++w)
+    {
+        auto const &edge = wall[w];
+        if (!isMirrorBoundary(edge) || unsigned(edge.point2) >= unsigned(numwalls)) continue;
+        auto const &other = wall[edge.point2];
+        double const wx = double(other.x) - edge.x, wy = double(other.y) - edge.y;
+        double const denom = dx * wy - dy * wx;
+        if (!denom) continue;
+        double const ax = double(edge.x) - actor.x, ay = double(edge.y) - actor.y;
+        double const alongMove = (ax * wy - ay * wx) / denom;
+        double const alongWall = (ax * dy - ay * dx) / denom;
+        if (alongMove >= 0 && alongMove <= 1 && alongWall >= 0 && alongWall <= 1) return true;
+    }
+    return false;
+}
+
+void captureMobility(const Snapshot &world, Bot &bot, spritetype &actor, int top, int bottom)
 {
     auto const cstat = actor.cstat;
     actor.cstat &= ~(CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_BLOCK_HITSCAN);
+    int const floor = getflorzofslope(actor.sectnum, actor.x, actor.y);
+    auto const &currentRoom = world.rooms[actor.sectnum];
+    bool const roomHasMirror = currentRoom.hasMirror;
+    for (size_t i = currentRoom.firstPassage; i < currentRoom.endPassage; ++i)
+    {
+        auto const &passage = world.passages[i];
+        bot.nearSolidMover |= solidMoverFor(world.rooms[passage.exit.sector], bot) && distance(bot.position, passage.midpoint) < 2250;
+    }
+    int const clipWidth = actor.clipdist << 2, ceilingSpace = (actor.z - top) / 4, floorSpace = (bottom - actor.z) / 4;
     for (int i = 0; i < DirectionCount; ++i)
     {
         int const direction = i * 2048 / DirectionCount;
         int const dx = mulscale30(ProbeDistance, Cos(direction));
         int const dy = mulscale30(ProbeDistance, Sin(direction));
         int x = actor.x, y = actor.y, z = actor.z, sect = actor.sectnum;
-        ClipMove(&x, &y, &z, &sect, dx, dy, actor.clipdist << 2,
-                 (actor.z - top) / 4, (bottom - actor.z) / 4, CLIPMASK0);
+        ClipMove(&x, &y, &z, &sect, dx, dy, clipWidth, ceilingSpace, floorSpace, CLIPMASK0);
         bot.mobility[i] = std::max(0, ((x - actor.x) * dx + (y - actor.y) * dy) / ProbeDistance);
+        bot.mobilitySector[i] = sect;
+        if (unsigned(sect) < world.rooms.size())
+        {
+            auto const &room = world.rooms[sect];
+            bool const dryDrop = sect != actor.sectnum && !room.waterLanding && getflorzofslope(sect, x, y) - floor > DangerousDrop;
+            bot.hazardousMobility[i] = room.hazardous || dryDrop || (roomHasMirror && crossesMirror(actor, x, y));
+        }
+        if (!bot.nearSolidMover || bot.hazardousMobility[i]) continue;
+        // The native player applies a second clearance check even in an ordinary room.
+        // Sample along the step near a solid mover so a long ray cannot overstep a pinch point.
+        for (int const step : {160, 320, 640, ProbeDistance})
+        {
+            int sampleX = actor.x, sampleY = actor.y, sampleZ = actor.z, sampleSector = actor.sectnum;
+            ClipMove(&sampleX, &sampleY, &sampleZ, &sampleSector, dx * step / ProbeDistance, dy * step / ProbeDistance,
+                clipWidth, ceilingSpace, floorSpace, CLIPMASK0);
+            int16_t pushedSector = sampleSector;
+            if (sampleSector < 0 || pushmove_old(&sampleX, &sampleY, &sampleZ, &pushedSector, clipWidth,
+                                                   ceilingSpace, floorSpace, CLIPMASK0) == -1)
+            {
+                bot.hazardousMobility[i] = true;
+                break;
+            }
+        }
     }
     actor.cstat = cstat;
 }
 
-void captureBot(Bot &bot, int slot)
+bool usableDoorAhead(const Snapshot &world, const PLAYER &player, const Bot &bot, int bearing, DoorRetreat &retreat)
+{
+    // Sample the same wall and sector operators as the ordinary use ray. Executing ActionScan
+    // here could push another actor, so leave the actual interaction to normal player input.
+    HITINFO const saved = gHitInfo;
+    int const result = HitScan(player.pSprite, player.zView, Cos(bearing) >> 16, Sin(bearing) >> 16,
+                               player.slope, 0x10000040, 0);
+    HITINFO const hit = gHitInfo;
+    gHitInfo = saved;
+    if ((result != 0 && result != 4) || unsigned(hit.hitwall) >= unsigned(numwalls)
+        || distance(bot.position.x - hit.hitx, bot.position.y - hit.hity) >= 1024)
+        return false;
+    auto const &edge = wall[hit.hitwall];
+    if (edge.extra > 0 && edge.extra < kMaxXWalls && xwall[edge.extra].triggerPush)
+    {
+        auto const &control = xwall[edge.extra];
+        return !control.locked && !control.isTriggered && (!control.key || (bot.keys & (1u << control.key)));
+    }
+    int const next = edge.nextsector;
+    if (unsigned(next) >= world.rooms.size() || world.rooms[next].moving)
+        return false;
+    int const extra = sector[next].extra;
+    if (extra <= 0 || extra >= kMaxXSectors)
+        return false;
+    auto const &control = xsector[extra];
+    if (!control.Wallpush || control.locked || control.isTriggered || (control.Key && !(bot.keys & (1u << control.Key))))
+        return false;
+    if (solidMoverFor(world.rooms[next], bot) && unsigned(edge.point2) < unsigned(numwalls))
+    {
+        auto const &end = wall[edge.point2];
+        int const dx = end.x - edge.x, dy = end.y - edge.y;
+        int64_t const side = int64_t(dx) * (bot.position.y - edge.y) - int64_t(dy) * (bot.position.x - edge.x);
+        // Back away across the panel's normal so in-plane motion cannot take the player into its hinge.
+        retreat.bearing = side > 0 ? angle(-dy, dx) : side < 0 ? angle(dy, -dx) : (bearing + 1024) & 2047;
+        int const tenths = control.state ? control.busyTimeB : control.busyTimeA;
+        retreat.duration = std::max(3, std::min(12, tenths)) * kTicRate / 10 + kTicsPerFrame * 2;
+    }
+    return true;
+}
+
+void captureBot(const Snapshot &world, Bot &bot, int slot)
 {
     auto const &player = gPlayer[slot];
     if (!player.pSprite || !player.pXSprite || unsigned(player.nSprite) >= kMaxSprites
@@ -873,10 +1259,12 @@ void captureBot(Bot &bot, int slot)
         return;
     bot.team = player.teamId & 3;
     bot.weapon = player.curWeapon;
+    bot.nextWeapon = player.nextWeapon;
     bot.angle = actor.ang;
     bot.zWeapon = player.zWeapon;
     bot.underwater = player.isUnderwater;
     bot.shrink = player.lifeMode == kModeHumanShrink;
+    bot.recentDoorAction = recentDoorActions[slot];
     std::copy(std::begin(player.armor), std::end(player.armor), bot.armor.begin());
     std::copy(std::begin(player.ammoCount), std::end(player.ammoCount), bot.ammo.begin());
     if (gInfiniteAmmo) bot.ammo.fill(1000);
@@ -887,12 +1275,18 @@ void captureBot(Bot &bot, int slot)
     for (size_t i = 0; i < ARRAY_SIZE(player.hasKey); ++i)
         if (player.hasKey[i]) bot.keys |= 1u << i;
     bot.trapAmmo = player.ammoCount[WeaponAmmo[kWeaponProxyTNT]];
-    if (lastDecisions.bots[slot].sprite == bot.sprite)
-        bot.memory = lastDecisions.bots[slot].memory;
     int top, bottom;
     GetSpriteExtents(&actor, &top, &bottom);
     bot.height = bottom - top;
-    captureMobility(bot, actor, top, bottom);
+    bot.feetOffset = bottom - actor.z;
+    auto const &previous = lastDecisions.bots[slot];
+    if (previous.sprite == bot.sprite)
+    {
+        bot.memory = previous.memory;
+        if (previous.probeDoorBearing >= 0 && usableDoorAhead(world, player, bot, previous.probeDoorBearing, bot.retreatAfterUse))
+            bot.usableDoorBearing = previous.probeDoorBearing;
+    }
+    captureMobility(world, bot, actor, top, bottom);
 }
 
 unsigned captureVisibility(const Snapshot &world, const Point &position, int spriteId)
@@ -934,6 +1328,7 @@ void captureTargets(Snapshot &world)
         target.player = slot;
         target.team = slot >= 0 ? gPlayer[slot].teamId & 3 : -1;
         target.downed = downed;
+        target.reflectsShots = slot >= 0 && powerupCheck(&gPlayer[slot], kPwUpReflectShots);
         target.vx = xvel[index] >> 12;
         target.vy = yvel[index] >> 12;
         target.vz = zvel[index] >> 8;
@@ -968,7 +1363,7 @@ Snapshot captureWorld(int clock, uint16_t mask)
     snapshot.projectileSpeeds[kWeaponLifeLeech] = missileInfo[kMissileLifeLeechRegular - kMissileBase].velocity >> 12;
     captureMap(snapshot);
     for (int slot = 0; slot < kMaxPlayers; ++slot)
-        if (mask & (1u << slot)) captureBot(snapshot.bots[slot], slot);
+        if (mask & (1u << slot)) captureBot(snapshot, snapshot.bots[slot], slot);
     for (int index = headspritestat[kStatItem]; index >= 0; index = nextspritestat[index])
         capturePickup(snapshot, index, false);
     for (int index = headspritestat[kStatRespawn]; index >= 0; index = nextspritestat[index])
@@ -985,6 +1380,7 @@ void netBotUpdate(uint16_t botMask)
     {
         worker.reset();
         lastDecisions = {};
+        recentDoorActions = {};
         nextDecisionClock = 0;
         activeMask = botMask;
     }
@@ -1007,6 +1403,7 @@ GINPUT netBotInput(int slot)
         return input;
     if (player.pXSprite->health <= 0 || netCoopPlayerIsDowned(slot))
     {
+        recentDoorActions[slot] = {};
         input.keyFlags.action = true;
         return input;
     }
@@ -1014,18 +1411,49 @@ GINPUT netBotInput(int slot)
     if (decision.sprite != player.nSprite || int(gFrameClock) - lastDecisions.clock > kTicRate / 2)
         return input;
 
+    int face = decision.face, look = decision.look;
+    bool const targetStillPresent = unsigned(decision.target) < kMaxSprites && sprite[decision.target].statnum == kStatDude;
+    if (decision.fire && targetStillPresent && decision.weapon == player.curWeapon
+        && (decision.weapon == kWeaponShotgun || decision.weapon == kWeaponTommy))
+    {
+        auto const &target = sprite[decision.target];
+        int const dx = target.x - player.pSprite->x, dy = target.y - player.pSprite->y;
+        int const range = distance(dx, dy);
+        int const liveAimRange = decision.weapon == kWeaponTommy ? 12000 : 6900;
+        if (target.sectnum == decision.targetSector && range < liveAimRange)
+        {
+            int top, bottom;
+            GetSpriteExtents(&target, &top, &bottom);
+            int const targetZ = top + (bottom - top) / 2;
+            // Keep the worker's target and weapon. At medium range, refresh aim only along a live sight line.
+            if (range < 5200 || cansee(player.pSprite->x, player.pSprite->y, player.zWeapon, player.pSprite->sectnum,
+                                      target.x, target.y, targetZ, target.sectnum))
+            {
+                face = angle(dx, dy);
+                look = int(std::lround(std::atan2(player.zWeapon - targetZ, std::max(1., 12.5 * std::hypot(dx, dy))) / RadiansPerAngle));
+            }
+        }
+    }
     // Convert world-space steering to ordinary input using the current pose.
-    int const relative = angleDelta(decision.move, player.pSprite->ang);
+    int const turn = angleDelta(face, player.pSprite->ang);
+    input.q16turn = fix16_from_int(std::max(-120, std::min(120, turn)));
+    fix16_t const lookDelta = fix16_from_int(look) - player.q16look;
+    input.q16mlook = std::max(-F16(24), std::min(F16(24), lookDelta / 8));
+
+    int const clock = int(gFrameClock);
+    auto &doorAction = recentDoorActions[slot];
+    bool const useDoor = decision.action && std::abs(turn) < 96 && clock >= doorAction.clock + doorAction.retreat.duration
+        && (clock + slot * kTicsPerFrame) % DoorUseInterval == 0;
+    input.keyFlags.action = decision.revive || useDoor;
+    if (useDoor && decision.retreatAfterUse.duration)
+        doorAction = {decision.retreatAfterUse, clock};
+    // Start the requested backoff on the Use frame while the worker is receiving the action.
+    bool const startingRetreat = clock < doorAction.clock + doorAction.retreat.duration && lastDecisions.clock <= doorAction.clock;
+    int const move = startingRetreat ? doorAction.retreat.bearing : decision.move;
+    int const relative = angleDelta(move, player.pSprite->ang);
     input.forward = mulscale30(2048, Cos(relative));
     input.strafe = -mulscale30(2048, Sin(relative));
     input.syncFlags.run = true;
-    int const turn = angleDelta(decision.face, player.pSprite->ang);
-    input.q16turn = fix16_from_int(std::max(-120, std::min(120, turn)));
-    fix16_t const lookDelta = fix16_from_int(decision.look) - player.q16look;
-    input.q16mlook = std::max(-F16(24), std::min(F16(24), lookDelta / 8));
-
-    input.keyFlags.action = decision.revive || (decision.action && std::abs(turn) < 96
-        && (int(gFrameClock) + slot * kTicsPerFrame) % DoorUseInterval == 0);
     input.useFlags.useJumpBoots = decision.boots && !player.packSlots[kPackJumpBoots].isActive;
     input.buttonFlags.jump = decision.jump && !input.useFlags.useJumpBoots && (!player.cantJump || player.isUnderwater);
     input.buttonFlags.crouch = decision.crouch;
@@ -1033,10 +1461,32 @@ GINPUT netBotInput(int slot)
     if (decision.weapon && decision.weapon != player.curWeapon && decision.weapon != player.nextWeapon)
         input.newWeapon = decision.weapon;
     bool const aligned = std::abs(turn) <= 24 && std::abs(lookDelta) < F16(22);
-    if (decision.fire && aligned && decision.weapon == player.curWeapon && player.pXSprite->health >= FullHealth
-        && unsigned(decision.target) < kMaxSprites && sprite[decision.target].statnum == kStatDude)
-        input.buttonFlags.shoot = true;
-    input.buttonFlags.shoot2 = decision.dropMine && player.curWeapon == kWeaponProxyTNT
+    if (decision.fire && aligned && decision.weapon == player.curWeapon
+        && (player.pXSprite->health >= FullHealth || decision.defensiveFire)
+        && targetStillPresent)
+    {
+        if (decision.recoveryFire)
+        {
+            auto const &actor = *player.pSprite;
+            auto const &target = sprite[decision.target];
+            if (unsigned(target.sectnum) >= unsigned(numsectors) || target.extra <= 0
+                || target.extra >= kMaxXSprites || xsprite[target.extra].health <= 0)
+                return input;
+            int top, bottom;
+            GetSpriteExtents(&target, &top, &bottom);
+            if (!cansee(actor.x, actor.y, player.zWeapon, actor.sectnum,
+                        target.x, target.y, top + (bottom - top) / 2, target.sectnum))
+                return input;
+        }
+        int const targetPlayer = playerSlotFromSpriteType(sprite[decision.target].type);
+        if (reflectedWeapon(decision.weapon) && targetPlayer >= 0 && powerupCheck(&gPlayer[targetPlayer], kPwUpReflectShots))
+            return input;
+        // A loaded sawed-off can use armor-piercing double-barrel fire up close.
+        bool const loadedDouble = decision.doubleBarrel && (player.weaponState == 3 || player.weaponState == 7);
+        input.buttonFlags.shoot = !loadedDouble;
+        input.buttonFlags.shoot2 = loadedDouble;
+    }
+    input.buttonFlags.shoot2 |= decision.dropMine && player.curWeapon == kWeaponProxyTNT
         && player.ammoCount[WeaponAmmo[kWeaponProxyTNT]] >= decision.memory.trapAmmo;
     return input;
 }
@@ -1045,6 +1495,7 @@ void netBotReset()
 {
     worker.reset();
     lastDecisions = {};
+    recentDoorActions = {};
     activeMask = 0;
     nextDecisionClock = 0;
 }

@@ -457,21 +457,22 @@ void netServerInitializeSettings()
 #ifdef NETBOT_BENCHMARK
     if (netbotbenchmark::active())
     {
+        const auto& requested = netbotbenchmark::options().arena;
+        const std::string arena = requested.empty() ? "BB3" : requested;
         for (int episode = 0; episode < gEpisodeCount; ++episode)
         {
             const auto& info = gEpisodeInfo[episode];
-            if (!info.bloodbath) continue;
             for (int level = 0; level < info.nLevels; ++level)
             {
                 const char* const name = info.levelsInfo[level].Filename;
-                if (canonical(name) != "BB3") continue;
+                if (canonical(name) != arena) continue;
                 checkMap(name, "-botbenchmark");
                 levelSetupOptions(episode, level);
                 netPrepareCurrentMapSettings();
                 return;
             }
         }
-        ThrowError("-botbenchmark requires the stock Bloodbath map Bodies (BB3.MAP)");
+        ThrowError("-botbenchmark could not find stock map %s.MAP", arena.c_str());
     }
 #endif
     netServerCancelIntermission();

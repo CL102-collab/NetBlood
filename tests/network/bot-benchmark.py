@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare current and champion bot AI in paired stock-map matches."""
+"""Compare current and champion bot AI in paired headless matches."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,8 +24,34 @@ INITIAL_CHAMPION = '520cfd9941b3edce1d5632ce8e5e276cff8a4e6a'
 SHARED_AIM = 'source/build/include/netbotaim.h'
 MATCH_TICKS = 10 * 60 * 30
 GAMES = {
-    'nblood': ('BB3.MAP', 'Bodies', 'source/blood/src/netbot.cpp', 'a964adff'),
-    'rednukem': ('E1L7.MAP', 'Faces of Death', 'source/rr/src/rnet_bot.cpp', '9608519b'),
+    'nblood': 'source/blood/src/netbot.cpp',
+    'rednukem': 'source/rr/src/rnet_bot.cpp',
+}
+ARENAS = {
+    'nblood': {
+        'BB3.MAP': ('Bodies', 'a964adff'),
+        'BB1.MAP': ('The Stronghold', '42a3417f'),
+        'BB2.MAP': ('Winter Wonderland', 'f524aca4'),
+        'BB7.MAP': ('Midgard', 'feda2517'),
+        'BB8.MAP': ('Fun With Heads', '2fe9526a'),
+        'DM3.MAP': ('Area 15', 'ebeccafa'),
+        'DM2.MAP': ('Power!', '05a4041b'),
+        'DM1.MAP': ('Monolith Building 11', 'b88d91c5'),
+        'BB5.MAP': ('Click!', '1bd7d03a'),
+        'E1M1.MAP': ('Cradle to Grave', '76937196'),
+    },
+    'rednukem': {
+        'E1L7.MAP': ('Faces of Death', '9608519b'),
+        'E1L1.MAP': ('Hollywood Holocaust', '371b3e95'),
+        'E1L2.MAP': ('Red Light District', 'ef093850'),
+        'E3L4.MAP': ('L.A. Rumble', 'f509d69b'),
+        'E1L6.MAP': ('Launch Facility', 'cf2ea5a0'),
+        'E2L10.MAP': ('Spin Cycle', '71a339ab'),
+        'E2L11.MAP': ('Lunatic Fringe', 'd07eb88b'),
+        'E3L9.MAP': ('Stadium', '1a597ecb'),
+        'E3L8.MAP': ('Hotel Hell', 'b9fec71a'),
+        'E4L2.MAP': ('Duke-Burger', '568403cd'),
+    },
 }
 
 
@@ -38,7 +65,7 @@ def snapshot_policy(game, revision=None):
             return (ROOT / path).read_bytes()
         return subprocess.check_output(['git', 'show', f'{revision}:{path}'], cwd=ROOT)
 
-    return {f'{game}_policy.inc': read(GAMES[game][2]), 'netbotaim.h': read(SHARED_AIM)}
+    return {f'{game}_policy.inc': read(GAMES[game]), 'netbotaim.h': read(SHARED_AIM)}
 
 
 def policy_info(files):
@@ -141,10 +168,10 @@ def tagged_fields(log, marker):
     return dict(re.findall(r'(\w+)=([^\s]+)', matches[0]))
 
 
-def parse_result(log, game, seed, baseline_slot, ticks):
+def parse_result(log, game, seed, baseline_slot, ticks, arena=None):
     start = tagged_fields(log, 'BOT_BENCHMARK_START')
     fields = tagged_fields(log, 'BOT_BENCHMARK_RESULT')
-    expected = {'game': game, 'map': GAMES[game][0], 'seed': str(seed),
+    expected = {'game': game, 'map': arena or next(iter(ARENAS[game])), 'seed': str(seed),
                 'baseline_slot': str(baseline_slot), 'ticks': str(ticks)}
     for row in (start, fields):
         for name, value in expected.items():
@@ -158,12 +185,20 @@ def parse_result(log, game, seed, baseline_slot, ticks):
             'map_crc': crc, 'engine_result': fields}
 
 
-def run_match(args, binary, asset_options, run_dir, seed, baseline_slot):
-    match_dir = run_dir / f'seed-{seed}-baseline-{baseline_slot}'
-    match_dir.mkdir()
+def run_match(args, binary, asset_options, run_dir, arena, seed, baseline_slot):
+    arena_dir = run_dir / arena.removesuffix('.MAP').lower() if len(args.arenas) > 1 else run_dir
+    match_dir = arena_dir / f'seed-{seed}-baseline-{baseline_slot}'
+    match_dir.mkdir(parents=True)
     log_path = match_dir / 'console.log'
     diagnostics_path = match_dir / 'stderr.log'
     command = [str(binary), *asset_options, '-botbenchmark', str(seed), str(baseline_slot), str(args.ticks)]
+    if arena in args.map_files:
+        maps = match_dir / 'maps'
+        maps.mkdir()
+        shutil.copyfile(run_dir / 'maps' / arena, maps / arena)
+        command.extend(('-botbenchmarkusermap', arena))
+    elif arena != next(iter(ARENAS[args.game])):
+        command.extend(('-botbenchmarkmap', arena))
     environment = os.environ.copy()
     for name in ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY'):
         environment.pop(name, None)
@@ -173,33 +208,39 @@ def run_match(args, binary, asset_options, run_dir, seed, baseline_slot):
     with log_path.open('wb') as log, diagnostics_path.open('wb') as diagnostics:
         subprocess.run(command, cwd=match_dir, env=environment, stdin=subprocess.DEVNULL,
                        stdout=log, stderr=diagnostics, timeout=args.timeout, check=True)
-    result = parse_result(log_path.read_text(errors='replace'), args.game, seed, baseline_slot, args.ticks)
+    result = parse_result(log_path.read_text(errors='replace'), args.game, seed, baseline_slot, args.ticks, arena)
     return {**result, 'seed': seed, 'baseline_slot': baseline_slot, 'command': command,
             'elapsed_seconds': round(time.monotonic() - start, 3), 'log': str(log_path.relative_to(run_dir)),
             'stderr': str(diagnostics_path.relative_to(run_dir))}
 
 
 def count_outcomes(results):
-    return {value: sum(result['outcome'] == value for result in results) for value in ('win', 'loss', 'draw')}
+    totals = dict.fromkeys(('win', 'loss', 'draw'), 0)
+    for result in results:
+        totals[result['outcome']] += 1
+    return totals
 
 
 def run_matches(args, binary, asset_options, run_dir, report):
+    arena, seeds = report['map'], report['seeds']
     start = time.monotonic()
-    with ThreadPoolExecutor(max_workers=min(args.jobs, 2 * len(args.seeds))) as workers:
+    with ThreadPoolExecutor(max_workers=min(args.jobs, 2 * len(seeds))) as workers:
         scheduled = {
-            (seed, slot): workers.submit(run_match, args, binary, asset_options, run_dir, seed, slot)
-            for seed in args.seeds for slot in (0, 1)
+            (seed, slot): workers.submit(run_match, args, binary, asset_options, run_dir, arena, seed, slot)
+            for seed in seeds for slot in (0, 1)
         }
         try:
-            for seed in args.seeds:
+            for seed in seeds:
                 paired = []
                 for slot in (0, 1):
                     match = scheduled[seed, slot].result()
+                    if arena in args.map_files and match['map_crc'] != report['reference_map_crc']:
+                        raise ValueError(f'The engine did not load the supplied bytes for {arena}')
                     if match['map_crc'] != report.setdefault('map_crc', match['map_crc']):
                         raise ValueError('Different map checksums were reported within the comparison')
                     report['matches'].append(match)
                     paired.append(match)
-                    print(f'Seed {seed}, baseline slot {slot}: {match["baseline_score"]}–{match["candidate_score"]} '
+                    print(f'{arena} seed {seed}, baseline slot {slot}: {match["baseline_score"]}–{match["candidate_score"]} '
                           f'({match["outcome"]} for candidate)', flush=True)
                 old_score = sum(match['baseline_score'] for match in paired)
                 new_score = sum(match['candidate_score'] for match in paired)
@@ -210,15 +251,47 @@ def run_matches(args, binary, asset_options, run_dir, report):
                 future.cancel()
 
     report['match_wall_seconds'] = round(time.monotonic() - start, 3)
-    print(f'Completed {len(report["matches"])} matches in {report["match_wall_seconds"]:.2f} seconds.', flush=True)
+    print(f'{arena}: completed {len(report["matches"])} matches in {report["match_wall_seconds"]:.2f} seconds.', flush=True)
+
+
+def arena_report(arena, seeds):
+    return {'map': arena, 'seeds': seeds, 'matches': [], 'pairs': []}
+
+
+def archive_arenas(args, stages, run_dir, assets):
+    for stage in stages:
+        arena = stage['map']
+        if arena in args.map_files:
+            path = args.map_files[arena]
+            data = path.read_bytes()
+            archive = run_dir / 'maps' / arena
+            archive.parent.mkdir(exist_ok=True)
+            archive.write_bytes(data)
+            assets[str(path)] = sha256(data)
+            stage.update(map_title=arena, reference_map_crc=f'{zlib.crc32(data):08x}',
+                         map_file=str(path), map_archive=str(archive.relative_to(run_dir)))
+        else:
+            stage['map_title'], stage['reference_map_crc'] = ARENAS[args.game][arena]
+
+
+def summarize(report, matches, pairs):
+    report['match_totals'] = count_outcomes(matches)
+    report['pair_totals'] = count_outcomes(pairs)
+    report['score_totals'] = {key: sum(match[f'{key}_score'] for match in matches)
+                             for key in ('baseline', 'candidate')}
 
 
 def compare(args, workspace, run_dir):
-    map_name, map_title, _, crc = GAMES[args.game]
-    report = {'schema': 1, 'game': args.game, 'map': map_name, 'map_title': map_title,
-              'reference_map_crc': crc, 'ticks': args.ticks,
-              'seeds': args.seeds, 'jobs': args.jobs, 'matches': [], 'pairs': [], 'eligible': False, 'promoted': False,
-              'promotion_requested': args.promote}
+    suite = len(args.arenas) > 1
+    report = {'schema': 2 if suite else 1, 'game': args.game, 'ticks': args.ticks, 'jobs': args.jobs,
+              'eligible': False, 'promoted': False, 'promotion_requested': args.promote}
+    if suite:
+        report['arenas'] = {arena: arena_report(arena, seeds) for arena, seeds in args.arenas.items()}
+        stages = report['arenas'].values()
+    else:
+        arena, seeds = next(iter(args.arenas.items()))
+        report.update(arena_report(arena, seeds))
+        stages = (report,)
     report_path = run_dir / 'result.json'
     try:
         baseline, reference = champion_policy(args.game, workspace)
@@ -230,20 +303,31 @@ def compare(args, workspace, run_dir):
         materialize_policy(candidate, run_dir / 'candidate')
         asset_options, assets = engine_assets(args)
         report['assets'] = {str(path): sha256(path.read_bytes()) for path in sorted(assets)}
+        archive_arenas(args, stages, run_dir, report['assets'])
         binary = args.binary or build(args, workspace, run_dir, baseline, candidate, report)
         tested = run_dir / args.game
         shutil.copy2(binary, tested)
         report['binary'] = {'path': str(binary), 'sha256': sha256(tested.read_bytes()), 'built_by_runner': not args.binary}
 
-        run_matches(args, tested, asset_options, run_dir, report)
+        for stage in stages:
+            run_matches(args, tested, asset_options, run_dir, stage)
+            summarize(stage, stage['matches'], stage['pairs'])
 
-        matches = report['match_totals'] = count_outcomes(report['matches'])
-        pairs = report['pair_totals'] = count_outcomes(report['pairs'])
-        scores = report['score_totals'] = {key: sum(match[f'{key}_score'] for match in report['matches'])
-                                           for key in ('baseline', 'candidate')}
-        report['eligible'] = (args.ticks == MATCH_TICKS and len(args.seeds) >= 3 and not args.binary and
-                              pairs['win'] > len(args.seeds) // 2 and scores['candidate'] > scores['baseline'] and
-                              matches['win'] > matches['loss'])
+        arena_gate = True
+        if suite:
+            summarize(report, [match for stage in stages for match in stage['matches']],
+                      [pair for stage in stages for pair in stage['pairs']])
+            report['arena_totals'] = count_outcomes(
+                {'outcome': outcome(stage['score_totals']['baseline'], stage['score_totals']['candidate'])}
+                for stage in stages)
+            report['match_wall_seconds'] = round(sum(stage['match_wall_seconds'] for stage in stages), 3)
+            arena_gate = report['arena_totals']['win'] > report['arena_totals']['loss']
+
+        matches, pairs, scores = (report[key] for key in ('match_totals', 'pair_totals', 'score_totals'))
+        seed_counts = {len(seeds) for seeds in args.arenas.values()}
+        report['eligible'] = (args.ticks == MATCH_TICKS and min(seed_counts) >= 3 and len(seed_counts) == 1
+                              and not args.binary and arena_gate and pairs['win'] > sum(pairs.values()) // 2
+                              and scores['candidate'] > scores['baseline'] and matches['win'] > matches['loss'])
         # Publish the completed comparison before the champion can reference it.
         write_json(report_path, report)
         if args.promote and report['eligible']:
@@ -269,24 +353,78 @@ def compare(args, workspace, run_dir):
     return 0
 
 
+def map_filename(value):
+    return value.upper().removesuffix('.MAP') + '.MAP'
+
+
+def arena_seeds(args, parser):
+    available = ARENAS[args.game]
+    chosen = args.map or ([] if args.map_files else [next(iter(available))])
+    selected = [map_filename(arena) for arena in chosen]
+    if len(set(selected)) != len(selected) or any(arena not in available for arena in selected):
+        parser.error(f'choose distinct {args.game} maps from {", ".join(available)}')
+    if set(selected) & args.map_files.keys():
+        parser.error('stock and custom maps in a suite must have distinct filenames')
+    selected.extend(args.map_files)
+    if args.seed_file:
+        try:
+            values = json.loads(args.seed_file.read_text())
+            if not isinstance(values, dict):
+                raise ValueError('map-to-seeds JSON object required')
+            seeds_by_map = {map_filename(arena): seeds for arena, seeds in values.items()}
+            if len(seeds_by_map) != len(values) or set(seeds_by_map) != set(selected):
+                raise ValueError('seed file must cover each selected map exactly once')
+        except (OSError, ValueError) as error:
+            parser.error(f'invalid --seed-file: {error}')
+    else:
+        seeds_by_map = {arena: args.seeds for arena in selected}
+    for arena, seeds in seeds_by_map.items():
+        if (not isinstance(seeds, list) or not seeds
+                or not all(type(seed) is int and 0 <= seed <= 0xffffffff for seed in seeds)
+                or len(set(seeds)) != len(seeds)):
+            parser.error(f'{arena} seeds must be distinct unsigned 32-bit integers')
+    return {arena: seeds_by_map[arena] for arena in selected}
+
+
+def custom_arenas(args, parser):
+    files = {}
+    for path in args.map_file:
+        if args.game != 'rednukem':
+            parser.error('--map-file is available for rednukem')
+        name = path.name.upper()
+        if not re.fullmatch(r'[A-Z0-9_-]+\.MAP', name) or not path.is_file():
+            parser.error(f'--map-file needs an existing .map file with a name using letters, digits, _ or -: {path}')
+        if name in files:
+            parser.error(f'custom map filenames must be distinct: {name}')
+        files[name] = path.resolve()
+    return files
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('game', choices=GAMES)
+    parser.add_argument('--map', action='append', help='Stock arena filename or ID, repeat to compare on a suite')
+    parser.add_argument('--map-file', type=Path, action='append', default=[],
+                        help='Custom Duke .map file, repeat or combine with --map for a suite')
     parser.add_argument('--assets', type=Path, required=True)
     parser.add_argument('--work-dir', type=Path, required=True)
     parser.add_argument('--binary', type=Path, help='Use an already-built comparison binary without promotion')
-    parser.add_argument('--seeds', type=int, nargs='+', default=[101, 211, 307, 401, 503])
+    seed_options = parser.add_mutually_exclusive_group()
+    seed_options.add_argument('--seeds', type=int, nargs='+', default=[101, 211, 307, 401, 503],
+                              help='Use these seeds on each selected map')
+    seed_options.add_argument('--seed-file', type=Path, help='JSON object with a separate seed list per selected map')
     parser.add_argument('--ticks', type=int, default=MATCH_TICKS, help='Use fewer than 18000 only for smoke checks')
     parser.add_argument('--jobs', type=int, default=2, help='Parallel jobs for the build and matches (default: 2)')
     parser.add_argument('--timeout', type=float, default=300, help='Wall-clock seconds allowed per match')
     parser.add_argument('--promote', action='store_true', help='Save the current source if it meets the promotion criteria')
     args = parser.parse_args()
-    if len(set(args.seeds)) != len(args.seeds) or not all(0 <= seed <= 0xffffffff for seed in args.seeds):
-        parser.error('seeds must be distinct unsigned 32-bit integers')
+    args.map_files = custom_arenas(args, parser)
+    args.arenas = arena_seeds(args, parser)
     if not 1 <= args.ticks <= MATCH_TICKS or args.jobs < 1 or not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error('ticks must be 1–18000 and jobs and timeout must be positive')
-    if args.promote and (args.binary or args.ticks != MATCH_TICKS or len(args.seeds) < 3):
-        parser.error('promotion requires a runner-built binary, 18000 ticks, and at least three paired seeds')
+    seed_counts = {len(seeds) for seeds in args.arenas.values()}
+    if args.promote and (args.binary or args.ticks != MATCH_TICKS or min(seed_counts) < 3 or len(seed_counts) != 1):
+        parser.error('promotion requires a runner-built binary, 18000 ticks, and at least three paired seeds per map with equal counts')
     args.assets = args.assets.resolve()
     if args.binary:
         args.binary = args.binary.resolve()
