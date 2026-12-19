@@ -110,6 +110,8 @@ struct Memory
     Point anchor;
     int clock = 0, goal = -1, avoidGoal = -1, avoidUntil = 0;
     int escapeUntil = 0, lastTrap = -15 * kTicRate, trapAmmo = 0;
+    int lastSector = -1, previousSector = -1, repeatedCrossings = 0;
+    int recoverySector = -1, recoveryUntil = 0;
 };
 
 struct Bot
@@ -324,6 +326,63 @@ int64_t routeCost(const std::vector<Route> &routes, const Point &position)
     return route.cost == Unreachable ? Unreachable : route.cost + distance(route.entry, position);
 }
 
+int recoveryDestination(const Snapshot &world, const Bot &bot, const std::vector<Route> &routes,
+                        bool ready, Memory &memory)
+{
+    int const room = bot.position.sector;
+    if (room != memory.lastSector)
+    {
+        memory.repeatedCrossings = room == memory.previousSector ? memory.repeatedCrossings + 1 : 0;
+        memory.previousSector = memory.lastSector;
+        memory.lastSector = room;
+    }
+    if (ready || memory.recoverySector == room || world.clock >= memory.recoveryUntil
+        || (memory.recoverySector >= 0 && routes[memory.recoverySector].firstPassage < 0))
+        memory.recoverySector = -1;
+    if (ready || memory.recoverySector >= 0 || memory.repeatedCrossings < 4)
+        return memory.recoverySector;
+    memory.repeatedCrossings = 0;
+
+    // Both rooms in a portal loop can look passable to a short collision probe.
+    // Commit to a route beyond the loop so the next update does not reverse it.
+    int const back = memory.previousSector;
+    int64_t best = Unreachable;
+    for (auto const &item : world.pickups)
+    {
+        if (item.position.sector == room || item.position.sector == back || bot.health >= FullHealth
+            || item.type < kItemHealthDoctorBag || item.type > kItemHealthRedPotion
+            || !pickupPriority(world, bot, item, false))
+            continue;
+        int64_t const cost = routeCost(routes, item.position);
+        if (cost < best)
+        {
+            best = cost;
+            memory.recoverySector = item.position.sector;
+        }
+    }
+    if (memory.recoverySector < 0)
+    {
+        for (size_t s = 0; s < routes.size(); ++s)
+        {
+            auto const &route = routes[s];
+            if (int(s) == room || int(s) == back || route.firstPassage < 0)
+                continue;
+            auto const &first = world.passages[route.firstPassage];
+            if (first.hazardous || (!first.link && first.step < -65536))
+                continue;
+            // Favor a room across a different corridor over the next doorway.
+            int64_t const cost = std::abs(route.cost - 9000);
+            if (cost < best)
+            {
+                best = cost;
+                memory.recoverySector = int(s);
+            }
+        }
+    }
+    memory.recoveryUntil = world.clock + 5 * kTicRate;
+    return memory.recoverySector;
+}
+
 const Target *selectEnemy(const Snapshot &world, const Bot &bot, int slot,
                           const std::vector<Route> &routes, bool visibleOnly)
 {
@@ -447,6 +506,7 @@ Decision decideBot(const Snapshot &world, int slot)
     bool const armed = attackWeapon(bot, 3600) != kWeaponNone || attackWeapon(bot, 8000) != kWeaponNone;
     bool const ready = armed && bot.health >= FullHealth;
     auto const routes = buildRoutes(world, bot, playerBit);
+    int const recoverySector = recoveryDestination(world, bot, routes, ready, memory);
     auto const enemy = selectEnemy(world, bot, slot, routes, false);
     auto const visibleEnemy = selectEnemy(world, bot, slot, routes, true);
     auto const reviveTarget = selectReviveTarget(world, bot, routes);
@@ -509,6 +569,8 @@ Decision decideBot(const Snapshot &world, int slot)
         destination = enemy->position;
     else if (goalItem)
         destination = goalItem->position;
+    if (recoverySector >= 0 && routes[recoverySector].firstPassage >= 0)
+        destination = routes[recoverySector].entry;
 
     int const phase = world.clock / (2 * kTicRate) + slot;
     int const strafe = phase & 1 ? -1 : 1;
@@ -569,7 +631,7 @@ Decision decideBot(const Snapshot &world, int slot)
         else if (enemyRange < 5000 || (enemyWeapon == kWeaponNapalm && enemyRange < 14000))
             desired = (decision.face + strafe * 512) & 2047;
     }
-    else if (!ready && visibleEnemy && enemyRange < 5200)
+    else if (!ready && visibleEnemy && enemyRange < (recoverySector < 0 ? 5200 : 1800))
     {
         int const away = angle(bot.position.x - visibleEnemy->position.x, bot.position.y - visibleEnemy->position.y);
         if (std::abs(angleDelta(away, desired)) > 512 || destination.sector < 0)
@@ -618,7 +680,7 @@ Decision decideBot(const Snapshot &world, int slot)
         decision.weapon = kWeaponProxyTNT;
         decision.dropMine = true;
     }
-    if (world.clock < memory.escapeUntil)
+    if (world.clock < memory.escapeUntil && recoverySector < 0)
     {
         desired = (bot.angle + strafe * 448) & 2047;
         decision.jump = true;

@@ -14,6 +14,9 @@
 #include "globals.h"
 #include "levels.h"
 #include "mmulti.h"
+#ifdef NETBOT_BENCHMARK
+#include "netbotbenchmark.h"
+#endif
 #include "netmap.h"
 #include "network.h"
 #include "player.h"
@@ -412,6 +415,17 @@ void netServerParseOption(const char* name, const char* value)
 
 void netServerValidateOptions(int gameType, bool hasUserMap)
 {
+#ifdef NETBOT_BENCHMARK
+    if (netbotbenchmark::active())
+    {
+        settings = {};
+        settings.gameType = kGameTypeBloodBath;
+        settings.maxPlayers = settings.minPlayers = gNetPlayers = 2;
+        settings.itemSettings = 1; // Respawn health, ammo and armor for sustained play.
+        settings.monsterSettings = 0;
+        return;
+    }
+#endif
     if (!gDedicated)
     {
         if (hasDedicatedOptions) ThrowError("Server rule options require -dedicated");
@@ -440,6 +454,26 @@ void netServerValidateOptions(int gameType, bool hasUserMap)
 void netServerInitializeSettings()
 {
     if (!gDedicated) return;
+#ifdef NETBOT_BENCHMARK
+    if (netbotbenchmark::active())
+    {
+        for (int episode = 0; episode < gEpisodeCount; ++episode)
+        {
+            const auto& info = gEpisodeInfo[episode];
+            if (!info.bloodbath) continue;
+            for (int level = 0; level < info.nLevels; ++level)
+            {
+                const char* const name = info.levelsInfo[level].Filename;
+                if (canonical(name) != "BB3") continue;
+                checkMap(name, "-botbenchmark");
+                levelSetupOptions(episode, level);
+                netPrepareCurrentMapSettings();
+                return;
+            }
+        }
+        ThrowError("-botbenchmark requires the stock Bloodbath map Bodies (BB3.MAP)");
+    }
+#endif
     netServerCancelIntermission();
     pendingAdvance = preserveInventory = false;
     for (int e = 0; e < gEpisodeCount; ++e)

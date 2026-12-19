@@ -12,6 +12,10 @@
 #include "demo.h"
 #include "rnet.h"
 #include "rnet_bot.h"
+#ifdef NETBOT_BENCHMARK
+#include "netbotbenchmark.h"
+#include "rnet_bot_baseline.h"
+#endif
 #include "rnet_snapshot.h"
 #include "rnet_prediction.h"
 #include "rnet_content.h"
@@ -841,6 +845,93 @@ void reconcileBots() {
     nextSnapshot = 0;
 }
 
+#ifdef NETBOT_BENCHMARK
+[[noreturn]] void botBenchmarkError(const char* reason)
+{
+    std::fprintf(stderr, "Duke bot benchmark failed: %s\n", reason);
+    Bexit(EXIT_FAILURE);
+}
+
+void traceBotBenchmark(int baselineSlot)
+{
+    for (int p = 0; p < 2; ++p) {
+        auto const& player = *g_player[p].ps;
+        int const weapon = player.curr_weapon;
+        int const ammo = unsigned(weapon) < MAX_WEAPONS ? player.ammo_amount[weapon] : 0;
+        std::printf("BOT_BENCHMARK_TRACE game=rednukem tick=%" PRIu32 " slot=%d role=%s "
+                    "x=%d y=%d z=%d sector=%d health=%d weapon=%d ammo=%d score=%" PRId32 "\n",
+                    serverTick, p, p == baselineSlot ? "baseline" : "candidate", player.pos.x,
+                    player.pos.y, player.pos.z, player.cursectnum, sprite[player.i].extra, weapon, ammo, rules::score(p));
+    }
+}
+
+[[noreturn]] void runBotBenchmark()
+{
+    if (!supportedGame() || !DUKE || RR)
+        botBenchmarkError("Duke Nukem 3D game data is required");
+
+    constexpr char arena[] = "E1L7.MAP";
+    auto const& options = netbotbenchmark::options();
+    rules::HostSettings settings;
+    settings.mode = 1; // Deathmatch.
+    rules::setHostSettings(settings);
+
+    // The engine consults g_netServer while loading and simulating
+    // multiplayer maps. This host has no bound address or serviced peers.
+    g_netServer = enet_host_create(nullptr, 1, 3, 0, 0);
+    if (!g_netServer) botBenchmarkError("could not initialize the multiplayer host");
+    running = true;
+    minimumPlayers = capacity = 2;
+    bots::reset();
+    baselinebots::reset();
+    if (!load(arena, true))
+        botBenchmarkError(pendingError.c_str());
+    // Level setup resets the engine RNG. Seed the spawn and match draws here.
+    randomseed = static_cast<int32_t>(options.seed);
+    wrandomseed = options.seed;
+    std::srand(options.seed);
+    ++generation;
+    rules::mapStart();
+    reconcileBots();
+    if (numplayers != 2 || !bot(0) || !bot(1))
+        botBenchmarkError("could not spawn both bots");
+
+    int const baselineSlot = options.baselineSlot;
+    int const candidateSlot = 1 - baselineSlot;
+    auto const baselineMask = 1u << baselineSlot;
+    auto const candidateMask = 1u << candidateSlot;
+    char const* trace = std::getenv("NETBOT_BENCHMARK_TRACE");
+    bool const tracing = trace && *trace;
+    std::printf("BOT_BENCHMARK_START game=rednukem map=%s map_crc=%08" PRIx32 " seed=%" PRIu32
+                " baseline_slot=%d ticks=%d\n", arena, loadedMapCrc, options.seed, baselineSlot, options.ticks);
+    if (tracing) traceBotBenchmark(baselineSlot);
+
+    totalclock = ototalclock = lockclock = 0;
+    for (int step = 0; step < options.ticks; ++step) {
+        ++serverTick;
+        totalclock += TICSPERFRAME;
+        baselinebots::update(serverTick, baselineMask);
+        bots::update(serverTick, candidateMask);
+        auto& commands = inputfifo[movefifoplc & (MOVEFIFOSIZ - 1)];
+        commands[baselineSlot] = baselinebots::input(baselineSlot);
+        commands[candidateSlot] = bots::input(candidateSlot);
+        ud.pause_on = 0;
+        G_DoMoveThings();
+        rules::tick();
+        ototalclock = totalclock;
+        if (!pendingError.empty()) botBenchmarkError(pendingError.c_str());
+        if (tracing && (serverTick % (5 * TickRate) == 0 || step == options.ticks - 1))
+            traceBotBenchmark(baselineSlot);
+    }
+
+    std::printf("BOT_BENCHMARK_RESULT game=rednukem map=%s seed=%" PRIu32 " baseline_slot=%d"
+                " ticks=%" PRIu32 " baseline=%" PRId32 " candidate=%" PRId32 "\n",
+                arena, options.seed, baselineSlot, serverTick, rules::score(baselineSlot), rules::score(candidateSlot));
+    baselinebots::stop();
+    G_GameExit(" ");
+}
+#endif
+
 netmaster::ServerInfo masterServerInfo()
 {
     netmaster::ServerInfo info;
@@ -1233,7 +1324,11 @@ void contentReady(int p) {
     (void)p;
 }
 void startup() {
-    initialized = true; social::init(); rules::startup(); content::startup(); presence::startup();
+    initialized = true; social::init(); rules::startup();
+#ifdef NETBOT_BENCHMARK
+    if (netbotbenchmark::active()) runBotBenchmark();
+#endif
+    content::startup(); presence::startup();
     if (g_networkMode == NET_SERVER && pendingConnect.empty()) {
         if (!supportedGame()) { G_GameExit("Authoritative multiplayer requires Duke Nukem 3D or Redneck Rampage game data."); return; }
         if (!DUKE && minimumPlayers) { G_GameExit("-minplayers requires Duke Nukem 3D game data."); return; }
@@ -1367,6 +1462,9 @@ static void pumpDemoTool()
 }
 
 void pump() {
+#ifdef NETBOT_BENCHMARK
+    if (netbotbenchmark::active()) return;
+#endif
     if (!initialized || pumping) return;
     pumping = true;
     netrcon::pumpClient();
@@ -1783,6 +1881,19 @@ bool argument(int argc, const char* const* argv, int& i) {
     if (presence::parseArgument(argc, argv, i)) return true;
     if (rules::parseArgument(argc, argv, i)) { ++i; return true; }
     const char* arg = argv[i]; if (arg[0] != '-') return false;
+#ifdef NETBOT_BENCHMARK
+    if (!Bstrcasecmp(arg, "-botbenchmark")) {
+        if (argc - i < 4 || netbotbenchmark::active() || !netbotbenchmark::parse(argv[i + 1], argv[i + 2], argv[i + 3])) {
+            std::fprintf(stderr, "Usage: -botbenchmark SEED BASELINE_SLOT TICKS\n");
+            Bexit(EXIT_FAILURE);
+        }
+        isDedicated = true;
+        g_networkMode = NET_SERVER;
+        g_noSetup = g_noLogo = g_noAutoLoad = true;
+        i += 4;
+        return true;
+    }
+#endif
     if (!Bstrcasecmp(arg, "-dedicated")) {
         isDedicated = true; g_networkMode = NET_SERVER; g_noSetup = g_noLogo = true; ++i; return true;
     }
@@ -1875,6 +1986,10 @@ bool argument(int argc, const char* const* argv, int& i) {
 
 void validateArguments()
 {
+#ifdef NETBOT_BENCHMARK
+    if (netbotbenchmark::active() && !pendingConnect.empty())
+        botBenchmarkError("cannot connect to another server");
+#endif
     if (minPlayersSpecified && (!dedicated() || !pendingConnect.empty()))
     {
         std::fprintf(stderr, "-minplayers requires -dedicated.\n");
