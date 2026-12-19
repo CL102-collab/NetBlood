@@ -143,16 +143,16 @@ def main():
         games.append(item)
         return item
 
-    def expect_fill(server, bots, label):
+    def expect_roster(server, players, bots, label):
         result['phases'][label] = runner.poll_status(server,
-            lambda status: status.get('bots') == str(bots) and status['players'] == '2',
-            f'{bots} bots in the full gameplay roster', args.timeout)
+            lambda status: status.get('bots') == str(bots) and status['players'] == str(players),
+            f'{players} players including {bots} bots', args.timeout)
 
     try:
         server = game('server', dedicated=True, extra_arguments=(
             '-minplayers', '2', '-discord-server-address', f'rednukem://127.0.0.1:{port}'))
         server.wait(lambda text: 'NET server role=dedicated' in text, 'dedicated server', args.timeout)
-        expect_fill(server, 2, 'bots-before-join')
+        expect_roster(server, 0, 0, 'empty-before-join')
         server.command_text(f'discord_server_address ""\ndiscord_appid {discord.APPLICATION_ID}\nnet_stunserver "rednukem://127.0.0.1:{echo.port}"')
         link = f'rednukem://127.0.0.1:{port}'
         server.wait(lambda text: 'NET STUN discovered ' + link in text, 'same-socket STUN mapping', args.timeout)
@@ -180,7 +180,7 @@ def main():
         require(party.startswith('rednukem:'), 'Discord party has wrong game branding')
         require(activity.get('timestamps') == offline.get('timestamps'), 'join reset elapsed presence time')
         result['phases']['discord-join-stun-advertisement'] = activity
-        expect_fill(server, 1, 'bot-with-one-human')
+        expect_roster(server, 2, 1, 'bot-with-one-human')
         mark = peer.mark()
         guest = game('guest', autoexec_extra='discord_enabled 0\n')
         guest.wait(lambda text: 'NET content ready ' in text, 'second player', args.timeout)
@@ -188,13 +188,13 @@ def main():
                              and not discord.secret(value), 'full server hides invite', args.timeout, mark)
         require(full['party']['id'] == party, 'player join replaced session party identity')
         result['phases']['full-server'] = full
-        expect_fill(server, 0, 'all-human-roster')
+        expect_roster(server, 2, 0, 'all-human-roster')
         mark = peer.mark()
         guest.stop()
         result['phases']['invite-after-departure'] = peer.activity(
             lambda value: value and value.get('party', {}).get('size') == [1, 2] and discord.secret(value) == link,
             'invite returns after departure', args.timeout, mark)
-        expect_fill(server, 1, 'bot-refills-on-disconnect')
+        expect_roster(server, 2, 1, 'bot-refills-on-disconnect')
         mark = peer.mark()
         server.command_text('map RNET2.MAP')
         changed = peer.activity(lambda value: value and 'RNET2.MAP' in value.get('details', '').upper()

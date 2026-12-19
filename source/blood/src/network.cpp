@@ -1914,10 +1914,11 @@ int newestBotSlot()
     return result;
 }
 
-void reconcileBotRoster(int joiningPlayers, bool allowSpawns)
+void reconcileBotRoster(int joiningPlayers, bool allowSpawns, bool allowWithoutHumans = false)
 {
     if (!minimumPlayers) return;
-    int const desired = std::max(0, minimumPlayers - netServerHumanPlayerCount() - joiningPlayers);
+    int const humans = netServerHumanPlayerCount() + joiningPlayers;
+    int const desired = gDedicated && !allowWithoutHumans && humans == 0 ? 0 : std::max(0, minimumPlayers - humans);
     int bots = activeBotCount();
     for (; bots > desired; --bots) removePlayer(newestBotSlot());
     if (!allowSpawns) return;
@@ -4850,7 +4851,7 @@ void netOnLevelStarted()
 #ifdef NETBOT_BENCHMARK
         if (netbotbenchmark::active())
         {
-            reconcileBotRoster(0, true);
+            reconcileBotRoster(0, true, /*allowWithoutHumans=*/true);
             return;
         }
 #endif

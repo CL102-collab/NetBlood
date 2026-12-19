@@ -133,15 +133,18 @@ def main():
 
         port = free_port()
         server = launch_server('fill', port, 16)
-        initial = expect(server, 0, 2, 'clamp-to-capacity')
-        result['phases']['movement'] = wait_roster(server, lambda state: counts(state, 0, 2) and
-            state['players'].keys() == initial['players'].keys() and
-            all(moved_horizontally(initial['players'][slot]['position'], player['position'])
-                for slot, player in state['players'].items()), 'both bots move horizontally', args.timeout)
+        result['phases']['minimum-empty-at-startup'] = wait_roster(server,
+            lambda state: counts(state, 0, 0) and int(state['session']['tick']) >= 30,
+            'no bots before a human joins', args.timeout)
 
         first = join('first-client', port)
-        expect(server, 1, 1, 'first-human-replaces-bot')
+        initial = expect(server, 1, 1, 'first-human-triggers-fill-to-capacity')
         expect(first, 1, 1, 'client-sees-bot')
+        bot_slot, bot = next((slot, player) for slot, player in initial['players'].items() if player['bot'])
+        result['phases']['movement'] = wait_roster(server, lambda state: counts(state, 1, 1) and
+            bot_slot in state['players'] and state['players'][bot_slot]['bot'] and
+            moved_horizontally(bot['position'], state['players'][bot_slot]['position']),
+            'bot moves horizontally', args.timeout)
 
         second = join('second-client', port)
         expect(server, 2, 0, 'all-human-roster')
@@ -155,7 +158,10 @@ def main():
             int(state['session']['map_generation']) > generation and
             state['session'].get('state', 'playing') == 'playing', 'bot survives map change', args.timeout)
         first.stop()
-        expect(server, 0, 2, 'refills-with-no-humans')
+        expect(server, 0, 0, 'last-human-leaves-and-bots-are-removed')
+        rejoined = join('rejoined-client', port)
+        expect(server, 1, 1, 'bots-return-on-rejoin')
+        rejoined.stop()
         server.stop()
         require(all(game.process.returncode == 0 and not game.forced for game in games), 'unclean process exit')
         result['passed'] = True

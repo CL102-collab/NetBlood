@@ -139,7 +139,7 @@ uint32_t received = 0, sent = 0;
 
 bool validSlot(int p) { return p >= 0 && p < MAXPLAYERS; }
 void remove(int p);
-void reconcileBots();
+void reconcileBots(bool allowWithoutHumans = false);
 
 int humanPlayers(bool readyOnly = false) {
     return int(std::count_if(slots.begin(), slots.end(), [readyOnly](const Slot& slot) {
@@ -830,7 +830,7 @@ void addBot(int p) {
     roster();
 }
 
-void reconcileBots() {
+void reconcileBots(bool allowWithoutHumans) {
     if (!minimumPlayers || !loaded) return;
     int count = 0, participants = 0, newcomers = 0;
     for (auto const& slot : slots) {
@@ -841,7 +841,8 @@ void reconcileBots() {
             else ++newcomers;
         }
     }
-    int const target = std::min(std::max(0, minimumPlayers - participants), capacity - participants - newcomers);
+    int const target = dedicated() && !allowWithoutHumans && participants == 0
+        ? 0 : std::min(std::max(0, minimumPlayers - participants), capacity - participants - newcomers);
     if (count == target) return;
     for (int p = capacity - 1; p >= 0 && count != target; --p) {
         if (count > target && slots[p].bot) { remove(p); --count; }
@@ -926,7 +927,7 @@ void traceBotBenchmark(int baselineSlot, const std::array<BenchmarkFrags, 2>& fr
     std::srand(options.seed);
     ++generation;
     rules::mapStart();
-    reconcileBots();
+    reconcileBots(/*allowWithoutHumans=*/true);
     if (numplayers != 2 || !bot(0) || !bot(1))
         botBenchmarkError("could not spawn both bots");
 

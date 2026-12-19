@@ -171,8 +171,9 @@ server-full rejection. Add `--listen` to count the graphical host toward the
 rendering area.
 
 Run the bot fill check with either port and its corresponding game assets.
-It checks the default empty roster, capacity clamping, authoritative bot
-movement, human takeover, and client-visible refill across a map change.
+It checks empty dedicated rosters before the first human joins and after the
+last human leaves, as well as capacity clamping, bot movement, human takeover,
+and bot fill across map changes and reconnects.
 
 ```sh
 python3 tests/network/bot-fill.py nblood --assets /path/to/blood-1.21 --output /tmp/nblood-bot-fill

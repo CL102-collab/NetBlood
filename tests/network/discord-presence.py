@@ -281,7 +281,7 @@ def main():
                                       dedicated=True, configure=False)
         server.wait(lambda text: "Dedicated server running:" in text and "NET server_tick=" in text,
                     "dedicated server", args.timeout)
-        expect(server, bot_roster(2), "bots fill the server before anyone joins", args.timeout)
+        expect(server, lambda rows: not rows, "server stays empty before anyone joins", args.timeout)
         client, peer = launch("client-1", ["-map", "E1M1", "-pname", "DiscordAlice"])
         client.wait(lambda text: "> This map" in text, "offline initial map", args.timeout)
         offline = peer.activity(lambda activity: activity and "Single" in activity.get("details", ""),
