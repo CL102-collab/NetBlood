@@ -1407,6 +1407,9 @@ SWITCH switches[] = {
     { "rconpassword", 68, 1 },
     { "spawnprotection", 69, 1 },
     { "exitlevel", 70, 0 },
+    { "telefrag", 71, 1 },
+    { "spawnarea", 72, 1 },
+    { "spawnweapon", 73, 1 },
     { NULL, 0, 0 }
 };
 
@@ -1455,6 +1458,9 @@ void PrintHelp(void)
         "-scorelimit [n]\tFrag/team score limit; 0 means unlimited (default)\n"
         "-exitlevel\tAllow normal and secret level exits in Bloodbath and Teams (default: off)\n"
         "-spawnprotection [sec]\tInvulnerability after respawn; Range:0..30; Default:0\n"
+        "-telefrag on|off\tAllow teleporter kills; Default:on\n"
+        "-spawnarea random|smart|farthest\tChoose player starts in Bloodbath and Teams; Default:random\n"
+        "-spawnweapon default|WEAPON|random|all\tChoose the starting weapon loadout; Default:pitchfork\n"
         "-weaponsstay [mode]\tnorespawn|permanent|respawn|markers; Default:permanent\n"
         "-itemsstay [mode]\tnorespawn|respawn|markers; Default:norespawn\n"
         "-monsters [mode]\tnone|spawn|respawn; Default:spawn in coop, none otherwise\n"
@@ -1860,6 +1866,15 @@ void ParseOptions(void)
         case 70:
             netServerParseOption("exitlevel", nullptr);
             break;
+        case 71: case 72: case 73:
+        {
+            static const char* names[] = { "telefrag", "spawnarea", "spawnweapon" };
+            const char* name = names[option - 71];
+            if (OptArgc < 1)
+                ThrowError("Missing argument for -%s", name);
+            netServerParseOption(name, OptArgv[0]);
+            break;
+        }
         }
     }
     if (gRecordServerDemos && !gDedicated)

@@ -1761,6 +1761,18 @@ static char const *MEOSN_NetListenMonsters[] = { "Mode Default", "None", "Spawn"
 static int32_t MEOSV_NetListenMonsters[] = { -1, 0, 1, 2 };
 static char const *MEOSN_NetListenAutoAim[] = { "Unset", "Off", "On", "Hitscan Only" };
 static int32_t MEOSV_NetListenAutoAim[] = { rnet::rules::UnsetAutoAim, 0, 1, 2 };
+static char const *MEOSN_NetListenSpawnAreas[] = { "Random", "Smart Random", "Farthest From Enemies" };
+static_assert(ARRAY_SIZE(MEOSN_NetListenSpawnAreas) == kNetSpawnAreaCount, "List every spawn area");
+static constexpr struct { const char* name; int32_t weapon; } MenuSpawnWeapons[] = {
+    { "Default", rnet::rules::SpawnWeaponDefault }, { "Pistol", PISTOL_WEAPON__STATIC },
+    { "Shotgun", SHOTGUN_WEAPON__STATIC }, { "Chaingun Cannon", CHAINGUN_WEAPON__STATIC },
+    { "RPG", RPG_WEAPON__STATIC }, { "Pipebomb", HANDBOMB_WEAPON__STATIC }, { "Shrinker", SHRINKER_WEAPON__STATIC },
+    { "Devastator", DEVISTATOR_WEAPON__STATIC }, { "Laser Tripbomb", TRIPBOMB_WEAPON__STATIC },
+    { "Freezethrower", FREEZE_WEAPON__STATIC }, { "Expander", GROW_WEAPON__STATIC },
+    { "Random Weapon", rnet::rules::SpawnWeaponRandom }, { "All Weapons", rnet::rules::SpawnWeaponAll },
+};
+static const char* MEOSN_NetListenSpawnWeapons[ARRAY_SIZE(MenuSpawnWeapons)];
+static int32_t MEOSV_NetListenSpawnWeapons[ARRAY_SIZE(MenuSpawnWeapons)];
 
 static MenuOptionSet_t MEOS_NetListenModes = MAKE_MENUOPTIONSET( MEOSN_NetListenModes, NULL, 0 );
 static MenuOptionSet_t MEOS_NetListenEpisodes = MAKE_MENUOPTIONSET( MEOSN_NetListenEpisodes, MEOSV_NetListenEpisodes, 0 );
@@ -1769,6 +1781,8 @@ static MenuOptionSet_t MEOS_NetListenWeapons = MAKE_MENUOPTIONSET( MEOSN_NetList
 static MenuOptionSet_t MEOS_NetListenItems = MAKE_MENUOPTIONSET( MEOSN_NetListenItems, NULL, 0 );
 static MenuOptionSet_t MEOS_NetListenMonsters = MAKE_MENUOPTIONSET( MEOSN_NetListenMonsters, MEOSV_NetListenMonsters, 0 );
 static MenuOptionSet_t MEOS_NetListenAutoAim = MAKE_MENUOPTIONSET( MEOSN_NetListenAutoAim, MEOSV_NetListenAutoAim, 0 );
+static MenuOptionSet_t MEOS_NetListenSpawnAreas = MAKE_MENUOPTIONSET( MEOSN_NetListenSpawnAreas, nullptr, 0 );
+static MenuOptionSet_t MEOS_NetListenSpawnWeapons = MAKE_MENUOPTIONSETDYN( MEOSN_NetListenSpawnWeapons, MEOSV_NetListenSpawnWeapons, 0, 0 );
 
 #define MAKE_NETLISTEN_OPTION( Name, Label, Format, Options, Value ) \
 static MenuOption_t MEO_NETLISTEN_ ## Name = MAKE_MENUOPTION( &MF_Bluefont, Options, &Value ); \
@@ -1785,6 +1799,9 @@ MAKE_NETLISTEN_OPTION( INVENTORY, "Inventory Respawn", MEF_NetListenRules, &MEOS
 MAKE_NETLISTEN_OPTION( KEYS, "Keep Keys", MEF_NetListenRules, &MEOS_OffOn, MenuHostRules.keys );
 MAKE_NETLISTEN_OPTION( AUTOAIM, "Auto Aim", MEF_NetListenRules, &MEOS_NetListenAutoAim, MenuHostRules.autoAim );
 MAKE_NETLISTEN_OPTION( EXITLEVEL, "Level Exit", MEF_NetListenRules, &MEOS_OffOn, MenuHostRules.exitLevel );
+MAKE_NETLISTEN_OPTION( TELEFRAG, "Telefrag", MEF_NetListenRules, &MEOS_OffOn, MenuHostRules.telefrag );
+MAKE_NETLISTEN_OPTION( SPAWN_AREA, "Spawn Area", MEF_NetListenRules, &MEOS_NetListenSpawnAreas, MenuHostRules.spawnArea );
+MAKE_NETLISTEN_OPTION( SPAWN_WEAPON, "Spawn with Weapon", MEF_NetListenRules, &MEOS_NetListenSpawnWeapons, MenuHostRules.spawnWeapon );
 
 #undef MAKE_NETLISTEN_OPTION
 
@@ -1814,6 +1831,7 @@ static MenuLink_t MEO_NETLISTEN_PASSWORD = { MENU_NETLISTENPASSWORD, MA_None, };
 static MenuEntry_t ME_NETLISTEN_PASSWORD = MAKE_MENUENTRY( "Password (optional)", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NETLISTEN_PASSWORD, Link );
 MAKE_MENU_TOP_ENTRYLINK( "More Rules", MEF_BigOptionsRt, NETLISTEN_RULES, MENU_NETLISTENRULES );
 MAKE_MENU_TOP_ENTRYLINK( "Round Rules", MEF_NetListenRules, NETLISTEN_ROUNDRULES, MENU_NETLISTENROUNDRULES );
+MAKE_MENU_TOP_ENTRYLINK( "Spawn Rules", MEF_NetListenRules, NETLISTEN_SPAWNRULES, MENU_NETLISTENSPAWNRULES );
 static MenuEntry_t ME_NETLISTEN_START = MAKE_MENUENTRY( "Start Game", &MF_Redfont, &MEF_BigOptionsRt, &MEO_NULL, Link );
 
 static MenuEntry_t *MEL_NETLISTEN[] = {
@@ -1838,6 +1856,7 @@ static MenuEntry_t *MEL_NETLISTENRULES[] = {
     &ME_NETLISTEN_ITEMS,
     &ME_NETLISTEN_INVENTORY,
     &ME_NETLISTEN_KEYS,
+    &ME_NETLISTEN_SPAWNRULES,
     &ME_NETLISTEN_SPAWN_PROTECTION,
     &ME_NETLISTEN_INSTANT_HITSCAN,
     &ME_NETLISTEN_AUTOAIM,
@@ -1850,6 +1869,12 @@ static MenuEntry_t *MEL_NETLISTENROUNDRULES[] = {
     &ME_NETLISTEN_LIMIT,
     &ME_NETLISTEN_TIME,
     &ME_NETLISTEN_EXITLEVEL,
+};
+
+static MenuEntry_t *MEL_NETLISTENSPAWNRULES[] = {
+    &ME_NETLISTEN_TELEFRAG,
+    &ME_NETLISTEN_SPAWN_AREA,
+    &ME_NETLISTEN_SPAWN_WEAPON,
 };
 
 static MenuLink_t MEO_DHHUNTING = { MENU_DHWEAPON, MA_Advance, };
@@ -1946,6 +1971,7 @@ static MenuMenu_t M_NETSERVERBROWSER = MAKE_MENUMENU( "Server browser", &MMF_Ser
 static MenuMenu_t M_NETLISTEN = MAKE_MENUMENU( "Host a Game", &MMF_BigOptions, MEL_NETLISTEN );
 static MenuMenu_t M_NETLISTENRULES = MAKE_MENUMENU( "Match Rules", &MMF_NetListenRules, MEL_NETLISTENRULES );
 static MenuMenu_t M_NETLISTENROUNDRULES = MAKE_MENUMENU( "Round Rules", &MMF_NetListenRules, MEL_NETLISTENROUNDRULES );
+static MenuMenu_t M_NETLISTENSPAWNRULES = MAKE_MENUMENU( "Spawn Rules", &MMF_NetListenRules, MEL_NETLISTENSPAWNRULES );
 static MenuMenu_t M_DHHUNTING = MAKE_MENUMENU( NoTitle, &MMF_Top_Episode, MEL_DHHUNTING );
 static MenuMenu_t M_DHTARGET = MAKE_MENUMENU( NoTitle, &MMF_Top_Episode, MEL_DHTARGET );
 static MenuMenu_t M_DHWEAPON = MAKE_MENUMENU( NoTitle, &MMF_Top_Skill, MEL_DHWEAPON );
@@ -2157,6 +2183,7 @@ static Menu_t Menus[] = {
     { &M_NETSERVERBROWSER, MENU_NETSERVERBROWSER, MENU_MULTIPLAYER, MA_Return, Menu },
 #endif
     { &M_NETLISTENROUNDRULES, MENU_NETLISTENROUNDRULES, MENU_NETLISTENRULES, MA_Return, Menu },
+    { &M_NETLISTENSPAWNRULES, MENU_NETLISTENSPAWNRULES, MENU_NETLISTENRULES, MA_Return, Menu },
     { &M_DHHUNTING, MENU_DHHUNTING, MENU_MAIN, MA_Return, Menu },
     { &M_DHTARGET, MENU_DHTARGET, MENU_MAIN, MA_Return, Menu },
     { &M_DHWEAPON, MENU_DHWEAPON, MENU_PREVIOUS, MA_Return, Menu },
@@ -2703,12 +2730,26 @@ void Menu_Init(void)
     MF_NetListenRuleLabel = MF_Redfont;
     MF_NetListenRuleLabel.zoom = scale(MF_Redfont.zoom, 5, 6);
     MenuEntry_HideOnCondition(&ME_NETLISTEN_ROUNDRULES, !DUKE);
+    MenuEntry_HideOnCondition(&ME_NETLISTEN_SPAWNRULES, !DUKE || !rnet::canHost());
     // Duke's round limits move to the third page with Level Exit.
     M_NETLISTENRULES.numEntries = ARRAY_SSIZE(MEL_NETLISTENRULES) - (DUKE ? 2 : 0);
     for (auto *entry : MEL_NETLISTENRULES)
         entry->font = &MF_NetListenRuleLabel;
     for (auto *entry : MEL_NETLISTENROUNDRULES)
         entry->font = &MF_NetListenRuleLabel;
+    for (auto *entry : MEL_NETLISTENSPAWNRULES)
+        entry->font = &MF_NetListenRuleLabel;
+
+    MEOS_NetListenSpawnWeapons.numOptions = 0;
+    if (DUKE)
+        for (auto const& option : MenuSpawnWeapons)
+        {
+            if (!rnet::rules::spawnWeaponAvailable(option.weapon))
+                continue;
+            int const index = MEOS_NetListenSpawnWeapons.numOptions++;
+            MEOSN_NetListenSpawnWeapons[index] = option.name;
+            MEOSV_NetListenSpawnWeapons[index] = option.weapon;
+        }
 }
 
 static void Menu_Run(Menu_t *cm, vec2_t origin);
@@ -2982,6 +3023,11 @@ static void Menu_Pre(MenuID_t cm)
         MenuEntry_HideOnCondition(&ME_NETLISTEN_EXITLEVEL, coop || !DUKE);
         ME_NETLISTEN_LIMIT.name = coop ? "Number of Lives" : "Score Limit";
         ME_NETLISTEN_LIMIT.entry = coop ? &MEO_NETLISTEN_LIVES : &MEO_NETLISTEN_SCORE;
+        break;
+    }
+    case MENU_NETLISTENSPAWNRULES:
+    {
+        MenuEntry_DisableOnCondition(&ME_NETLISTEN_SPAWN_AREA, MenuHostRules.mode == 0);
         break;
     }
 

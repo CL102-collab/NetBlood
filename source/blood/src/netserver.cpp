@@ -359,6 +359,23 @@ void netServerParseOption(const char* name, const char* value)
     else if (!std::strcmp(name, "timelimit")) settings.timeLimitMinutes = number(name, value, 0, 10080);
     else if (!std::strcmp(name, "scorelimit")) settings.scoreLimit = number(name, value, 0, INT_MAX);
     else if (!std::strcmp(name, "spawnprotection")) settings.spawnProtectionSeconds = number(name, value, 0, kNetMaxSpawnProtectionSeconds);
+    else if (!std::strcmp(name, "telefrag")) settings.spawn.telefrag = toggle(name, value);
+    else if (!std::strcmp(name, "spawnarea"))
+    {
+        static const char* const names[] = { "random", "smart", "farthest" };
+        static_assert(ARRAY_SIZE(names) == kNetSpawnAreaCount, "Name every spawn area");
+        settings.spawn.area = mode(name, value, names, ARRAY_SIZE(names), "random, smart or farthest");
+    }
+    else if (!std::strcmp(name, "spawnweapon"))
+    {
+        static const char* const names[] = { "pitchfork", "flare", "sawedoff", "tommygun", "napalm", "dynamite", "spraycan",
+            "tesla", "lifeleech", "voodoo", "proximity", "remote", "random", "all" };
+        static_assert(ARRAY_SIZE(names) == kBloodSpawnAllWeapons + 1, "Name every Blood spawn weapon");
+        if (value && !Bstrcasecmp(value, "default"))
+            value = "pitchfork";
+        settings.spawn.weapon = mode(name, value, names, ARRAY_SIZE(names), "default, pitchfork, flare, sawedoff, tommygun, "
+            "napalm, dynamite, spraycan, tesla, lifeleech, voodoo, proximity, remote, random or all");
+    }
     else if (!std::strcmp(name, "weaponsstay"))
     {
         static const char* const names[] = { "norespawn", "permanent", "respawn", "markers" };
@@ -463,6 +480,13 @@ void netServerInitializeSettings()
 
 void netServerApplySettings()
 {
+    if (gDedicated || netIsServer())
+    {
+        if (settings.spawn.telefrag)
+            gGameOptions.uNetGameFlags &= ~kNetGameFlagNoTeleFrag;
+        else
+            gGameOptions.uNetGameFlags |= kNetGameFlagNoTeleFrag;
+    }
     if (!gDedicated) return;
     gGameOptions.nGameType = settings.gameType;
     gGameOptions.nDifficulty = gGameOptions.nDifficultyQuantity = gGameOptions.nDifficultyHealth = settings.difficulty;
@@ -538,6 +562,12 @@ void netServerCancelIntermission()
 void netServerSetListenExitLevel(bool enabled)
 {
     listenExitLevel = enabled;
+}
+
+void netServerSetListenSpawnRules(const BloodSpawnRules& spawn)
+{
+    if (!gDedicated)
+        settings.spawn = spawn;
 }
 
 bool netServerAllowsLevelExit()

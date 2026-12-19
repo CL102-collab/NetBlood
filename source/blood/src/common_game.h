@@ -141,6 +141,8 @@ kGameFlagPlayOutro              =  1 << 3,
 kGameFlagPlayScene              =  1 << 4,
 };
 
+constexpr int kNetGameFlagNoTeleFrag = 1 << 1; // Legacy Blood 1.21 multiplayer flag.
+
 // MEDIUM /////////////////////////////////////////////////////
 enum {
 kMediumNormal                   = 0,

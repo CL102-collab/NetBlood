@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "netspawn.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -8,6 +9,9 @@
 namespace rnet { namespace rules {
 constexpr int UnsetAutoAim = -1;
 constexpr int MaxSpawnProtection = 30;
+constexpr int SpawnWeaponDefault = 0;
+constexpr int SpawnWeaponRandom = 12;
+constexpr int SpawnWeaponAll = 13;
 
 struct HostSettings
 {
@@ -18,6 +22,9 @@ struct HostSettings
     int instantHitscan = 0;
     int spawnProtection = 0;
     int exitLevel = 0;
+    int telefrag = 1;
+    int spawnArea = kNetSpawnRandom;
+    int spawnWeapon = SpawnWeaponDefault;
 };
 
 void setHostSettings(const HostSettings& host);
@@ -59,6 +66,9 @@ bool allowRespawn(int player);
 void respawned(int player, bool afterDeath);
 bool spawnProtected(int player);
 bool damageAllowed(int victim, int attacker);
+bool canTelefrag(int victim);
+NetSpawnArea spawnArea();
+bool spawnWeaponAvailable(int weapon);
 bool canHolster();
 bool canChase();
 bool canExitLevel();

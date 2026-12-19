@@ -63,6 +63,17 @@ respawns, keys, **Auto Aim**, and **Spawn protection**. **Spawn protection** gra
 0–30 seconds of invulnerability after respawning in any game type. The default
 is 0. A protected player's sprite is drawn at half opacity while protection lasts.
 
+In Duke Nukem 3D, open **More Rules → Spawn Rules** to configure **Telefrag**,
+**Spawn Area**, and **Spawn with Weapon**. Telefrags are on by default. In
+Deathmatch and Teams, **Smart Random** prefers starts away from enemies and
+out of their sight. **Farthest From Enemies** maximizes the distance to the
+nearest enemy. Co-op uses its usual starts.
+
+**Spawn with Weapon** applies on entry and after death. You can choose a
+specific weapon, a random weapon, or **All Weapons** with maximum ammo for
+the weapons available in the loaded edition. The default loadout includes
+the pistol. Living co-op players carry their inventory to the next map as usual.
+
 In Duke Nukem 3D, open **More Rules → Round Rules** for round settings.
 **Time Limit Minutes** offers 0, 5, 10, 15, 20, 30, or 60 minutes. Co-op offers
 **Number of Lives** (0–99, default 3). Competitive modes offer **Score Limit**
@@ -134,6 +145,9 @@ of case for words.
 | `-autoaim MODE` | `unset` (dedicated default) lets each player choose their own mode. `off` (graphical host default), `on`, and `hitscan` (Hitscan Only) set one mode for all players. |
 | `-instanthitscan` | Enable **Instant Hitscan Weapons** on a dedicated Duke Nukem 3D server. Off by default. |
 | `-spawnprotection SECONDS` | 0–30 seconds of invulnerability after respawning in any game type. Default `0` disables protection. |
+| `-telefrag on\|off` | Allow teleporter kills in Duke Nukem 3D. Default `on`. |
+| `-spawnarea MODE` | `random` (default), `smart`, or `farthest`. Applies in Duke Nukem 3D Deathmatch and Teams. |
+| `-spawnweapon LOADOUT` | Duke Nukem 3D only. `default` (pistol), `pistol`, `shotgun`, `chaingun`, `rpg`, `pipebomb`, `shrinker`, `devastator`, `tripbomb`, `freezethrower`, `expander`, `random`, or `all`. `all` supplies maximum ammo for the weapons available in the loaded edition. |
 | `-weaponsstay MODE` | `norespawn`, `permanent` (default), `respawn`, or `markers`. |
 | `-weaponstay on\|off` | Older form for `-weaponsstay permanent` (`on`) or `norespawn` (`off`). |
 | `-itemsstay MODE` | `norespawn` (default), `respawn`, or `markers`. Both respawn modes also restore inventory pickups. |

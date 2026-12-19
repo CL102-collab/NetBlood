@@ -773,17 +773,76 @@ void G_UpdateScreenArea(void)
     pus = NUMPAGES;
 }
 
-void P_RandomSpawnPoint(int playerNum)
+static int P_ChooseNetworkSpawnPoint(int playerNum, int fallback, NetSpawnArea area, bool afterDeath)
+{
+    auto const* player = g_player[playerNum].ps;
+    bool const smart = area == kNetSpawnSmartRandom;
+    // NotBlood's proximity checks use horizontal coordinates scaled down by 16.
+    constexpr int closeRange = 320 * 16;
+    constexpr int visibleRange = 640 * 16;
+    int candidates[MAXPLAYERS];
+    unsigned count = 0;
+    int bestDistance = -1;
+
+    for (int i = 0; i < g_playerSpawnCnt; ++i)
+    {
+        auto const& spot = g_playerSpawnPoints[i];
+        if (unsigned(spot.sect) >= unsigned(numsectors)) continue;
+
+        int nearest = INT32_MAX;
+        bool safe = true;
+        for (int n = 0; n < MAXPLAYERS; ++n)
+        {
+            if (!rnet::playing(n)) continue;
+            auto const* other = g_player[n].ps;
+            if (!other || unsigned(other->cursectnum) >= unsigned(numsectors)
+                || unsigned(other->i) >= MAXSPRITES) continue;
+            if (n == playerNum ? !afterDeath :
+                (sprite[other->i].statnum != STAT_PLAYER || sprite[other->i].extra <= 0
+                    || (rnet::rules::teams() && other->team == player->team))) continue;
+
+            int const dx = spot.pos.x - other->pos.x;
+            int const dy = spot.pos.y - other->pos.y;
+            if (!smart)
+                nearest = min(nearest, FindDistance2D(dx, dy));
+            else
+            {
+                int const distance = FindDistance3D(dx, dy, spot.pos.z - other->pos.z);
+                if (distance < closeRange || (distance < visibleRange
+                    && cansee(spot.pos.x, spot.pos.y, spot.pos.z, spot.sect,
+                        other->pos.x, other->pos.y, other->pos.z, other->cursectnum)))
+                {
+                    safe = false;
+                    break;
+                }
+            }
+        }
+
+        if (!safe || (!smart && nearest < bestDistance)) continue;
+        if (!smart && nearest > bestDistance)
+        {
+            bestDistance = nearest;
+            count = 0;
+        }
+        candidates[count++] = i;
+    }
+    return count ? candidates[krand2() % count] : fallback;
+}
+
+void P_RandomSpawnPoint(int playerNum, bool afterDeath)
 {
     DukePlayer_t *const pPlayer = g_player[playerNum].ps;
 
     int32_t i = playerNum;
 
-    if ((g_netServer || ud.multimode > 1) && !(g_gametypeFlags[ud.coop] & GAMETYPE_FIXEDRESPAWN))
+    if (g_playerSpawnCnt > 0 && (g_netServer || ud.multimode > 1) && !(g_gametypeFlags[ud.coop] & GAMETYPE_FIXEDRESPAWN))
     {
         i = krand2() % g_playerSpawnCnt;
 
-        if (g_gametypeFlags[ud.coop] & GAMETYPE_TDMSPAWN)
+        NetSpawnArea const area = rnet::rules::spawnArea();
+        if (area != kNetSpawnRandom)
+            i = P_ChooseNetworkSpawnPoint(playerNum, i, area, afterDeath);
+        else if (g_gametypeFlags[ud.coop] & GAMETYPE_TDMSPAWN)
         {
             uint32_t pdist = -1;
             for (bssize_t j=0; j<ud.multimode; j++)
@@ -832,7 +891,16 @@ void P_ResetPlayer(int playerNum, bool respawning)
 
     tmpvect.z += PHEIGHT;
 
-    P_RandomSpawnPoint(playerNum);
+    P_RandomSpawnPoint(playerNum, afterDeath);
+
+    if (rnet::rules::spawnArea() != kNetSpawnRandom && !rnet::rules::coop())
+    {
+        // Move the body to the selected spawn before the next simulation tick.
+        tmpvect = pPlayer->pos;
+        tmpvect.z += PHEIGHT;
+        if (unsigned(pPlayer->cursectnum) < unsigned(numsectors))
+            changespritesect(pPlayer->i, pPlayer->cursectnum);
+    }
 
     pPlayer->opos          = pPlayer->pos;
     pPlayer->bobpos        = *(vec2_t *)&pPlayer->pos;

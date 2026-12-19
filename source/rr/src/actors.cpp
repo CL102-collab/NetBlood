@@ -3491,7 +3491,7 @@ ACTOR_STATIC void G_MoveTransports(void)
                                 for (int TRAVERSE_CONNECT(otherPlayer))
                                 {
                                     if (g_player[otherPlayer].ps->cursectnum == sprite[OW(spriteNum)].sectnum
-                                        && !rnet::rules::spawnProtected(otherPlayer))
+                                        && rnet::rules::canTelefrag(otherPlayer))
                                     {
                                         g_player[otherPlayer].ps->frag_ps         = playerNum;
                                         sprite[g_player[otherPlayer].ps->i].extra = 0;

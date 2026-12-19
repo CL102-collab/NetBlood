@@ -495,7 +495,7 @@ bool netAddonRestartRequest(std::vector<std::string> const& resourceArguments,
             "pname", "art", "snd", "rff", "maxalloc", "server", "client", "cachesize", "g", "grp", "game_dir", "cfg",
             "port", "h", "mh", "j", "c", "conf", "s", "gametype", "maxplayers", "timelimit", "scorelimit", "autoaim",
             "weaponsstay", "maplist", "episode", "difficulty", "losekeys", "mapvote", "friendlyfire", "holsterweapon",
-            "chaseview", "lives", "stunserver", "password", "spawnprotection"}))
+            "chaseview", "lives", "stunserver", "password", "spawnprotection", "telefrag", "spawnarea", "spawnweapon"}))
         {
             std::string value;
             if (!optionValue(startupArguments, i, value)) return fail(error, "Cannot preserve a local startup option for addon activation.");
