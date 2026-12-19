@@ -412,7 +412,7 @@ ifeq (0,$(USE_WEBNET))
 else
     engine_deps += mbedtls picotls quicly
     webnet_objects := $(patsubst $(engine_src)/%.cpp,$(engine_obj)/%.$o,$(wildcard $(engine_src)/webnet*.cpp))
-    $(webnet_objects): private CUSTOMOPT += -DPTLS_HAVE_LOG=0 $(webnet_compat_inc) -I$(mbedtls_inc) -I$(quicly_inc) -I$(picotls_inc)
+    $(webnet_objects): private engine_cflags += -DPTLS_HAVE_LOG=0 $(webnet_compat_inc) -I$(mbedtls_inc) -I$(quicly_inc) -I$(picotls_inc)
 endif
 
 ifeq (0,$(USE_VULKAN))
