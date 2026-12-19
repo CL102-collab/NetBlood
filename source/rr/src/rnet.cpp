@@ -728,6 +728,10 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
         uint32_t const tickSpan = time - presentationTick;
         double const interval = presentationTime > 0 && tickSpan <= TickRate ? tickSpan * 1000.0 / TickRate : 0;
         bool const interpolatePresentation = interval > 0 && !demoControl.state.seeking;
+        bool const smoothAutomap = !cinematic && ud.overhead_on && !ud.scrollmode && screenpeek == local
+            && canPredictMovement(local) && !ud.pause_on && g_player[local].ps->on_crane < 0;
+        double const mapViewTime = smoothAutomap ? timerGetFractionalTicks() : 0;
+        auto const previousMapView = smoothAutomap ? predictedAutomapView(mapViewTime) : AutomapView{};
         if (!(cinematic ? validate(canonical, error) : apply(canonical, local, interpolatePresentation, error))) {
             fail("Invalid server snapshot: " + error);
             return;
@@ -760,6 +764,7 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
                 predict(cmd.input, true);
                 if (!missingWeaponInput) predictWeapon(cmd.input, cmd.sequence, true);
             }
+            if (smoothAutomap) reconcileAutomapView(previousMapView, mapViewTime);
         }
         netwire::Writer ack; ack.u32(seq); send(-1, SnapshotAck, ack.data);
         social::snapshot(seq, unsigned(localCommands.size()));

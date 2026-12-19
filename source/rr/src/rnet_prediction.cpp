@@ -11,6 +11,29 @@ namespace rnet
 namespace
 {
 double localCommandTime = -1;
+constexpr double AutomapCorrectionMs = 3 * 1000.0 / TickRate;
+AutomapView automapCorrection{};
+double automapCorrectionTime = 0;
+
+int predictionFraction(double now)
+{
+    if (localCommandTime < 0) return 65536;
+    double const elapsed = (now - localCommandTime) * TickRate / 1000.0;
+    return int(clamp(elapsed, 0.0, 1.0) * 65536);
+}
+
+fix16_t angleDelta(fix16_t from, fix16_t to)
+{
+    return ((to + F16(1024) - from) & 0x7ffffff) - F16(1024);
+}
+
+AutomapView rawAutomapView(double now)
+{
+    int const ratio = predictionFraction(now);
+    return { { omypos.x + mulscale16(mypos.x - omypos.x, ratio),
+               omypos.y + mulscale16(mypos.y - omypos.y, ratio) },
+             omyang + mulscale16(angleDelta(omyang, myang), ratio) };
+}
 
 struct WeaponPrediction
 {
@@ -48,9 +71,27 @@ bool canPredictMovement(int player)
 
 int predictionInterpolationFraction()
 {
-    if (localCommandTime < 0) return 65536;
-    double const elapsed = (timerGetFractionalTicks() - localCommandTime) * TickRate / 1000.0;
-    return int(clamp(elapsed, 0.0, 1.0) * 65536);
+    return predictionFraction(timerGetFractionalTicks());
+}
+
+AutomapView predictedAutomapView(double now)
+{
+    auto view = rawAutomapView(now);
+    int const remaining = int(65536 * clamp(1.0 - (now - automapCorrectionTime) / AutomapCorrectionMs, 0.0, 1.0));
+    view.position.x += mulscale16(automapCorrection.position.x, remaining);
+    view.position.y += mulscale16(automapCorrection.position.y, remaining);
+    view.angle += mulscale16(automapCorrection.angle, remaining);
+    return view;
+}
+
+void reconcileAutomapView(AutomapView const& previous, double now)
+{
+    // A noncontinuous prediction reset clears the correction and the input clock.
+    if (localCommandTime < 0) return;
+    auto const current = rawAutomapView(now);
+    automapCorrection = { { previous.position.x - current.position.x, previous.position.y - current.position.y },
+                          angleDelta(current.angle, previous.angle) };
+    automapCorrectionTime = now;
 }
 
 void resetPrediction(bool preserveInterpolation)
@@ -73,6 +114,7 @@ void resetPrediction(bool preserveInterpolation)
     {
         omypos = mypos; omyang = myang; omyhoriz = myhoriz; omyhorizoff = myhorizoff;
         localCommandTime = -1;
+        automapCorrection = {};
     }
 }
 

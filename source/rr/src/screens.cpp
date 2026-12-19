@@ -1105,8 +1105,7 @@ void G_DisplayRest(int32_t smoothratio)
             smoothratio = calc_smoothratio(totalclock, ototalclock);
             G_DoInterpolations(smoothratio);
             bool const packetPlayback = rnet::playback();
-            bool const liveClient = rnet::client();
-            bool const snapshotView = liveClient || packetPlayback;
+            bool const snapshotView = rnet::client() || packetPlayback;
             int const snapshotRatio = rnet::snapshotInterpolationFraction();
             rnet::WorldInterpolation world(snapshotRatio, g_interpolationLock == 1 && snapshotView && rnet::inGame());
             auto &zoom = demoPlayer::automapZoom(pp->zoom);
@@ -1115,14 +1114,18 @@ void G_DisplayRest(int32_t smoothratio)
             {
                 if (pp->newowner == -1 && !ud.pause_on)
                 {
-                    // Listen hosts simulate their own player, just as in the 3D view.
-                    if (screenpeek == myconnectindex && (liveClient || (!rnet::active() && numplayers > 1)))
+                    if (rnet::canPredictMovement(screenpeek) && pp->on_crane < 0)
                     {
-                        int const followRatio = liveClient && pp->on_crane < 0
-                            ? rnet::predictionInterpolationFraction() : smoothratio;
-                        cposx = omypos.x + mulscale16(mypos.x-omypos.x, followRatio);
-                        cposy = omypos.y + mulscale16(mypos.y-omypos.y, followRatio);
-                        cang = fix16_to_int(omyang) + mulscale16((fix16_to_int(myang+F16(1024)-omyang)&2047)-1024, followRatio);
+                        auto const view = rnet::predictedAutomapView(timerGetFractionalTicks());
+                        cposx = view.position.x;
+                        cposy = view.position.y;
+                        cang = fix16_to_int(view.angle);
+                    }
+                    else if (!rnet::active() && screenpeek == myconnectindex && numplayers > 1)
+                    {
+                        cposx = omypos.x + mulscale16(mypos.x-omypos.x, smoothratio);
+                        cposy = omypos.y + mulscale16(mypos.y-omypos.y, smoothratio);
+                        cang = fix16_to_int(omyang) + mulscale16((fix16_to_int(myang+F16(1024)-omyang)&2047)-1024, smoothratio);
                     }
                     else
                     {
