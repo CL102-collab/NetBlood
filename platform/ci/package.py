@@ -36,6 +36,7 @@ COMMON_PACKAGE_SUFFIXES = (
 )
 PACKAGE_SUFFIXES = (*COMMON_PACKAGE_SUFFIXES, "netbsd-i386-nosse2.tar.xz")
 PACKAGE_SETS = ("common", "full")
+BROWSER_PACKAGE = "netblood-browser.zip"
 
 
 def checked_version(version):
@@ -58,6 +59,7 @@ def release_packages(version, package_set="full"):
     for game in GAMES:
         packages.extend(f"{game}-{suffix}" for suffix in suffixes)
         packages.extend(appimage_name(game, version, arch) for arch, _, _ in appimage_targets(package_set))
+    packages.append(BROWSER_PACKAGE)
     return packages
 
 

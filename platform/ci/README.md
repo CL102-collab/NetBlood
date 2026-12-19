@@ -123,11 +123,11 @@ sharing reports.
 
 ## Package matrix
 
-Releases and manual builds with **Build uncommon** checked produce 24 packages.
-Pull requests and default manual builds produce the Windows, Linux x86-64,
-macOS, and FreeBSD packages. Each selected target produces one `netblood-` and one
-`rednukem-` package and records its source revision. Players supply their own
-Blood or Duke Nukem 3D game data.
+Releases and manual builds with **Build uncommon** checked produce 25 packages.
+Pull requests and default manual builds produce 15 packages covering Windows,
+Linux x86-64, macOS, FreeBSD, and the browser. Each selected native target
+produces one `netblood-` and one `rednukem-` package and records its source
+revision. Players supply their own Blood or Duke Nukem 3D game data.
 
 | Package filename suffix | Target and baseline | Build host |
 | --- | --- | --- |
@@ -143,6 +143,13 @@ Blood or Duke Nukem 3D game data.
 | `macos-universal.zip` | macOS 11+, Intel and Apple Silicon | Ubuntu, macOS cross compiler |
 | `freebsd-amd64.tar.xz` | FreeBSD 14.5+, amd64 | FreeBSD VM on Ubuntu |
 | `netbsd-i386-nosse2.tar.xz` | NetBSD 10.1, i386/Pentium III, no SSE2 | NetBSD amd64 VM, i386 cross compiler |
+
+Both package sets include `netblood-browser.zip` with NBlood and Rednukem as
+threaded WebAssembly. Download it from the release assets or from the
+`package-browser` artifact on a successful **Build** run. Extract the ZIP and use
+the included launcher for your operating system with desktop Chrome or Edge.
+The ZIP bundles CPython for Windows x64. Linux and macOS require Python 3.7 or
+later on `PATH`. See the [browser launcher instructions](../../website/browser/README.md#play-locally).
 
 The no-SSE2 packages provide software rendering and Polymost; Vulkan is disabled
 for these legacy CPU targets. XP networking is IPv4-only because XP cannot create
@@ -242,7 +249,7 @@ and enter a new version such as `1.0.0`. The required input is exactly three
 numeric components in `x.y.z` format. GitHub requires the workflow file to be
 present on the default branch before it accepts manual dispatches.
 
-The workflow builds and tests the commit selected at dispatch. When all 24
+The workflow builds and tests the commit selected at dispatch. When all 25
 packages have passed verification, it creates the tag `v1.0.0` at that commit,
 uploads the packages and `SHA256SUMS` to a draft, and publishes the draft after
 checking the asset set and tag. An existing tag stops publication. A failure

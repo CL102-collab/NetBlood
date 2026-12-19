@@ -59,6 +59,9 @@ to the native host's UDP game port.
 
 ## Play locally
 
+Download `netblood-browser.zip` from the Assets section of a GitHub release or
+from the `package-browser` artifact in a successful **Build** run.
+
 Use desktop Chrome or Edge. The downloadable ZIP includes the official x64
 Windows embeddable Python runtime in `python/`. Linux and macOS use Python
 3.7 or later from `PATH`. On Windows, the launcher uses installed Python 3.7

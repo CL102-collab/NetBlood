@@ -16,6 +16,7 @@ import yaml
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 GAMES = {"netblood", "rednukem"}
+BROWSER_PACKAGE = "netblood-browser.zip"
 LINUX_TARGETS = {
     ("x86_64", "linux/amd64", "standard"), ("i686", "linux/386", "standard"),
     ("i686-nosse2", "linux/386", "nosse2"), ("armhf", "linux/arm/v7", "standard"),
@@ -25,7 +26,7 @@ COMMON_LINUX_TARGETS = {("x86_64", "linux/amd64", "standard")}
 TARGETS = {
     "windows-x86_64", "windows-i686", "windows-xp-i686-nosse2", "windows-arm64",
     *(f"linux-{arch}-appimage" for arch, _, _ in LINUX_TARGETS),
-    "macos-universal", "freebsd-amd64", "netbsd-i386-nosse2",
+    "macos-universal", "freebsd-amd64", "netbsd-i386-nosse2", "browser",
 }
 CHECKOUT_REVISION = "${{ github.sha }}"
 PREPARED_VERSION = "${{ needs.prepare.outputs.version }}"
@@ -70,6 +71,14 @@ def check_workflows(build, publish):
     }, "package selection outputs are missing"
     assert jobs["netbsd"]["if"] == "needs.validate-standalone.outputs.package_set == 'full'", (
         "NetBSD must only be packaged in full builds")
+    assert "browser" in jobs, "missing browser package job"
+    browser = jobs["browser"]
+    assert not browser.get("if") and not browser.get("strategy", {}).get("matrix"), (
+        "both package sets must build a single browser archive")
+    browser_paths = [step["with"].get("path") for step in browser["steps"]
+                     if step.get("uses", "").startswith("actions/upload-artifact@")
+                     and step.get("with", {}).get("name") == "package-browser"]
+    assert browser_paths == [f"dist/{BROWSER_PACKAGE}"], "wrong browser package artifact"
 
     def ancestors(name, visiting=()):
         assert name not in visiting, "cyclic job dependency"
@@ -123,7 +132,8 @@ def check_workflows(build, publish):
     local_suites = set(runner.SUITES) - set(runner.ASSET_FREE_SUITES)
     assert not any(f"--suite {suite}" in commands for suite in local_suites), "game-data test in standalone validation"
 
-    assert {"windows", "linux", "macos", "freebsd", "netbsd"} <= ancestors("packages-complete"), "incomplete package gate"
+    assert {"windows", "linux", "macos", "freebsd", "netbsd", "browser"} <= ancestors("packages-complete"), (
+        "incomplete package gate")
     assert jobs["macos"]["runs-on"] == "ubuntu-latest", "macOS packaging must cross-build on the default Ubuntu runner"
     assert not jobs["packages-complete"].get("continue-on-error"), "complete-package gate permits failure"
     assert jobs["packages-complete"]["if"] == "${{ !cancelled() && !failure() }}", (
@@ -209,9 +219,17 @@ class PipelineTests(unittest.TestCase):
         check_workflows(self.build, self.publish)
 
     def test_missing_gate_is_rejected(self):
+        for job in ("windows", "browser"):
+            with self.subTest(job=job):
+                broken = copy.deepcopy(self.build)
+                broken["jobs"][job].pop("needs")
+                with self.assertRaisesRegex(AssertionError, f"ungated package job: {job}"):
+                    check_workflows(broken, self.publish)
+
+    def test_browser_package_must_gate_completion(self):
         broken = copy.deepcopy(self.build)
-        broken["jobs"]["windows"].pop("needs")
-        with self.assertRaises(AssertionError):
+        broken["jobs"]["packages-complete"]["needs"].remove("browser")
+        with self.assertRaisesRegex(AssertionError, "incomplete package gate"):
             check_workflows(broken, self.publish)
 
     def test_missing_target_is_rejected(self):
@@ -238,26 +256,35 @@ class PipelineTests(unittest.TestCase):
                     self.assertEqual(len(targets), len(expected))
                     self.assertEqual({(item["arch"], item["platform"], item["baseline"]) for item in targets}, expected)
 
-    def test_verify_common_packages(self):
-        suffixes = ("windows-x86_64.zip", "windows-i686.zip", "windows-xp-i686-nosse2.zip", "windows-arm64.zip",
-                    "0.0.0-x86_64.AppImage", "macos-universal.zip", "freebsd-amd64.tar.xz")
-        expected = {f"{game}-{suffix}" for game in GAMES for suffix in suffixes}
+    def test_verify_package_sets(self):
+        common_suffixes = ("windows-x86_64.zip", "windows-i686.zip", "windows-xp-i686-nosse2.zip", "windows-arm64.zip",
+                           "0.0.0-x86_64.AppImage", "macos-universal.zip", "freebsd-amd64.tar.xz")
+        full_suffixes = (*common_suffixes, "netbsd-i386-nosse2.tar.xz",
+                         *(f"0.0.0-{arch}.AppImage" for arch, _, _ in LINUX_TARGETS - COMMON_LINUX_TARGETS))
         with tempfile.TemporaryDirectory(prefix="netblood-package-verification-") as directory:
             dist = Path(directory)
-            for name in expected:
-                (dist / name).write_bytes(b"mock package" * 100)
             command = [sys.executable, str(ROOT / "platform/ci/package.py"), "verify-release", "--directory", directory]
-            common_command = [*command, "--package-set", "common"]
-            subprocess.run(common_command, check=True, capture_output=True, timeout=10)
-            checksums = (dist / "SHA256SUMS").read_text().splitlines()
-            self.assertEqual({line.split("  ", 1)[1] for line in checksums}, expected)
-            result = subprocess.run(command, capture_output=True, text=True, timeout=10)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("netbsd-i386-nosse2.tar.xz", result.stderr)
-            (dist / "netblood-0.0.0-x86_64.AppImage").unlink()
-            result = subprocess.run(common_command, capture_output=True, text=True, timeout=10)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("netblood-0.0.0-x86_64.AppImage", result.stderr)
+            for package_set, suffixes in (("common", common_suffixes), ("full", full_suffixes)):
+                with self.subTest(package_set=package_set):
+                    expected = {f"{game}-{suffix}" for game in GAMES for suffix in suffixes} | {BROWSER_PACKAGE}
+                    for name in expected:
+                        (dist / name).write_bytes(b"mock package" * 100)
+                    verify = [*command, "--package-set", package_set]
+                    subprocess.run(verify, check=True, capture_output=True, timeout=10)
+                    checksums = (dist / "SHA256SUMS").read_text().splitlines()
+                    self.assertEqual({line.split("  ", 1)[1] for line in checksums}, expected)
+                    if package_set == "common":
+                        result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("netbsd-i386-nosse2.tar.xz", result.stderr)
+                    for name in (BROWSER_PACKAGE, "netblood-0.0.0-x86_64.AppImage"):
+                        path = dist / name
+                        contents = path.read_bytes()
+                        path.unlink()
+                        result = subprocess.run(verify, capture_output=True, text=True, timeout=10)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn(f"missing=['{name}']", result.stderr)
+                        path.write_bytes(contents)
 
     def test_missing_game_is_rejected(self):
         broken = copy.deepcopy(self.build)
@@ -360,7 +387,7 @@ class PipelineTests(unittest.TestCase):
         step = next(step for step in self.publish["jobs"]["release"]["steps"]
                     if CREATE_DRAFT_COMMAND in step.get("run", ""))
         revision = "a" * 40
-        assets = ["netblood-windows-x86_64.zip", "netblood-1.0.0-x86_64.AppImage",
+        assets = [BROWSER_PACKAGE, "netblood-windows-x86_64.zip", "netblood-1.0.0-x86_64.AppImage",
                   "rednukem-freebsd-amd64.tar.xz", "SHA256SUMS"]
         release = {"id": 42, "tag_name": "v1.0.0", "draft": True,
                    "assets": [{"name": name, "state": "uploaded"} for name in assets]}

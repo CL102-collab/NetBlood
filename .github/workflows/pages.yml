@@ -64,52 +64,16 @@ jobs:
           echo 'restored=true' >> "$GITHUB_OUTPUT"
       - name: Build threaded browser games
         if: steps.restore-site.outputs.restored != 'true'
-        env:
-          EMSDK_VERSION: 4.0.23
-          EMSDK_COMMIT: c0bb220cb6e6f4e0fabb6f6db9efd53390ef5e56
-        run: |
-          sdk="$RUNNER_TEMP/emsdk"
-          git init "$sdk"
-          git -C "$sdk" fetch --no-tags --depth=1 https://github.com/emscripten-core/emsdk.git "$EMSDK_COMMIT"
-          git -C "$sdk" checkout --detach FETCH_HEAD
-          "$sdk/emsdk" install "$EMSDK_VERSION"
-          "$sdk/emsdk" activate "$EMSDK_VERSION"
-          source "$sdk/emsdk_env.sh"
-          make -j"$(nproc)" PLATFORM=WEB web
+        run: bash platform/ci/build-browser.sh "$RUNNER_TEMP/emsdk"
       - name: Stage browser assets and website
         if: steps.restore-site.outputs.restored != 'true'
         run: |
           site="$RUNNER_TEMP/netblood-pages"
-          browser="$site/browser"
-          mkdir -p "$browser/build" "$browser/licenses"
+          mkdir -p "$site"
           cp -R website/icons website/screenshots "$site/"
           cp website/index.html website/styles.css website/downloads.js "$site/"
-          cp website/browser/{index.html,launcher.css,launcher.js,game-files.js,audio.js,audio-worklet.js} "$browser/"
-          cp website/browser/{native-transport.js,native-transport-certs.js,site-config.js,isolation-worker.js,server-list.json} "$browser/"
-          sed -i -E "s#\./launcher\.js(\?v=[^\"]*)?#./launcher.js?v=$GITHUB_SHA#" "$browser/index.html"
-          printf '\nsiteConfig.buildRevision = "%s";\n' "$GITHUB_SHA" >> "$browser/site-config.js"
-          cp website/browser/build/{nblood,rednukem}.{mjs,wasm} "$browser/build/"
-          cp AUTHORS.md "$browser/"
-          cp package/common/buildlic.txt "$browser/BUILDLIC.TXT"
-          cp package/common/{gpl-2.0,lgpl-2.1}.txt platform/ci/thirdparty-notices.txt "$browser/licenses/"
-          cp source/libtheora/COPYING "$browser/licenses/Theora-COPYING.txt"
-          cp source/libsmackerdec/COPYING "$browser/licenses/Smacker-COPYING.txt"
-          cp source/libxmp-lite/README "$browser/licenses/libxmp-lite-README.txt"
-          cp source/blood/data/netcountry/{FLAG-ICONS-MIT,IPVERSE-CC0}.txt "$browser/licenses/"
-          em="$RUNNER_TEMP/emsdk/upstream/emscripten"
-          cp "$em/LICENSE" "$browser/licenses/Emscripten.txt"
-          cp "$em/system/lib/libc/musl/COPYRIGHT" "$browser/licenses/musl-COPYRIGHT.txt"
-          for library in libcxx libcxxabi compiler-rt; do
-            cp "$em/system/lib/$library/LICENSE.TXT" "$browser/licenses/$library.txt"
-          done
-          cp "$em/cache/ports/sdl2/SDL-release-2.32.8/LICENSE.txt" "$browser/licenses/SDL2.txt"
-          cat > "$browser/BUILD-NOTICE.txt" <<EOF
-          // "Build Engine & Tools" Copyright (c) 1993-1997 Ken Silverman
-          // Ken Silverman's official web site: "http://www.advsys.net/ken"
-          // See the included license file "BUILDLIC.TXT" for license info.
-
-          Corresponding source: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA
-          EOF
+          python3 platform/ci/browser-package.py stage --destination "$site/browser" \
+            --emscripten "$RUNNER_TEMP/emsdk/upstream/emscripten"
       - name: Update the browser server list
         if: inputs.refresh_server_list
         env:
