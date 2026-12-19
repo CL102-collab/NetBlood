@@ -511,26 +511,28 @@ void drawMatchOverlay(bool showScores)
     else
     {
         int scale = std::max(1, std::min(xdim / 320, ydim / 200));
+        int const x = 4 * scale;
+        int const y = std::max(12 * scale, ::scale(ydim, fragbarheight(), 200) + 4 * scale);
 #ifdef __EMSCRIPTEN__
         std::string const publicLine = listenEndpoint ? std::string("Public UDP ") + listenEndpoint : "";
         std::string const localLine = localEndpoint ? std::string("Local UDP ") + localEndpoint : "";
         int const lineWidth = 4 * int(std::max(publicLine.size(), localLine.size()));
-        scale = std::max(scale, std::min(scale * 2, (xdim - 16) / lineWidth));
+        scale = std::max(scale, std::min(scale * 2, (xdim - 2 * x) / (lineWidth + 1)));
 #endif
-        auto drawAddress = [scale](const std::string& message, int y, uint32_t color)
+        auto drawAddress = [x, scale](const std::string& message, int lineY, uint32_t color)
         {
-            int const x = (xdim - 4 * int(message.size()) * scale) / 2;
-            text(x + scale, y + scale, scale, message, 0x101010);
-            endpointText(x, y, scale, message, color);
+            text(x + scale, lineY + scale, scale, message, 0x101010);
+            endpointText(x, lineY, scale, message, color);
         };
 #ifdef __EMSCRIPTEN__
         int const lineSpacing = 12 * scale;
-        int const y = (ydim - 8 * scale - (listenEndpoint && localEndpoint ? lineSpacing : 0)) / 2;
         if (listenEndpoint) drawAddress(publicLine, y, portColor);
         if (localEndpoint) drawAddress(localLine, y + (listenEndpoint ? lineSpacing : 0), colors[0]);
 #else
-        drawAddress(std::string("Listening at ") + listenEndpoint, (ydim - 8 * scale) / 2, portColor);
+        drawAddress(std::string("Listening at ") + listenEndpoint, y, portColor);
 #endif
+        // A reduced viewport can leave the address on the frame border.
+        if (x < windowxy1.x || y < windowxy1.y) pub = pus = NUMPAGES;
     }
     wx1 = oldWx1; wy1 = oldWy1; wx2 = oldWx2; wy2 = oldWy2;
     startumost = oldUpper; startdmost = oldLower;

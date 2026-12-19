@@ -2005,26 +2005,24 @@ void viewDrawListenStunEndpoint()
     if (!endpoint) return;
 #endif
     int const scale = std::max(1, std::min(xdim / 320, ydim / 200));
-    auto drawLine = [scale](const char *label, const char *address, int y, uint32_t color)
+    int const x = 4 * scale;
+    int const y = std::max(12 * scale, playerHudHeight + 4 * scale);
+    auto drawLine = [x, scale](const char *label, const char *address, int lineY, uint32_t color)
     {
         char message[96];
         Bsnprintf(message, sizeof(message), "%s %s", label, address);
-        int const length = int(Bstrlen(message));
-        bool const small = (length * 8 + 2) * scale > xdim;
-        int const x = (xdim - length * (small ? 4 : 8) * scale) / 2;
-        scoreboardText(message, x + scale, y + scale, scale, 0x000000, small);
-        scoreboardEndpointText(message, x, y, scale, color, small);
+        scoreboardText(message, x + scale, lineY + scale, scale, 0x000000);
+        scoreboardEndpointText(message, x, lineY, scale, color, true);
     };
     scoreboardCanvasBegin();
 #ifdef __EMSCRIPTEN__
     int const lineSpacing = 12 * scale;
-    int const y = (ydim - 8 * scale - (endpoint && localEndpoint ? lineSpacing : 0)) / 2;
     if (endpoint)
         drawLine("Public UDP", endpoint, y, endpointPortColors[colorIndex]);
     if (localEndpoint)
         drawLine("Local UDP", localEndpoint, y + (endpoint ? lineSpacing : 0), endpointPortColors[0]);
 #else
-    drawLine("Listening at", endpoint, (ydim - 8 * scale) / 2, endpointPortColors[colorIndex]);
+    drawLine("Listening at", endpoint, y, endpointPortColors[colorIndex]);
 #endif
     scoreboardCanvasEnd();
     viewUpdatePages();
