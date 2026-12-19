@@ -1266,6 +1266,7 @@ int32_t registerosdcommands(void)
 //
 
         { "cl_interpolate", "enable/disable view interpolation", (void *)&gViewInterpolate, CVAR_BOOL, 0, 1 },
+        { "cl_interpolateweapon", "first-person weapon smoothing (0: off, 1: only swaying, 2: all animation)", (void *)&gWeaponInterpolate, CVAR_INT, kWeaponInterpolateOff, kWeaponInterpolateAll },
         { "cl_viewhbob", "enable/disable view horizontal bobbing", (void *)&gViewHBobbing, CVAR_BOOL, 0, 1 },
         { "cl_viewvbob", "enable/disable view vertical bobbing", (void *)&gViewVBobbing, CVAR_BOOL, 0, 1 },
         { "cl_slopetilting", "enable/disable slope tilting", (void *)&gSlopeTilting, CVAR_BOOL, 0, 1 },
