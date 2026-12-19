@@ -35,6 +35,13 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #define MAXRIDECULELENGTH 40
 #define MAXPLAYERNAME 16
 
+enum WeaponInterpolationMode
+{
+    kWeaponInterpolateOff = 0,
+    kWeaponInterpolateSway,
+    kWeaponInterpolateAll,
+};
+
 extern int32_t MouseDeadZone, MouseBias;
 extern int32_t SmoothInput;
 extern int32_t MouseFunctions[MAXMOUSEBUTTONS][2];
@@ -64,6 +71,7 @@ extern int32_t gAutoAim;
 extern int32_t gWeaponSwitch;
 extern int32_t gAutoRun;
 extern int32_t gViewInterpolate;
+extern int32_t gWeaponInterpolate;
 extern int32_t gViewHBobbing;
 extern int32_t gViewVBobbing;
 extern int32_t gFollowMap;

@@ -175,6 +175,12 @@ void timedPoses()
     next.y = 20000;
     qav.Draw(3, RS_LERP, 0, 0, W_WEAPON_START, 49152);
     CHECK(drawnTile.y == 10000 * 65536);
+
+    qav.frames[0].tiles[1] = {102, 12, 4, 65536, RS_LERP, 0, 0, 0};
+    qav.Draw(2, 0, 0, 0, W_WEAPON_START);
+    CHECK(drawnTile.hudId == W_WEAPON_START + 1 && !(drawnTile.flags & RS_LERP));
+    qav.Draw(2, 0, 0, 0);
+    CHECK(drawnTile.hudId == 0 && !(drawnTile.flags & RS_LERP));
 }
 }
 

@@ -46,7 +46,7 @@ int qavRegisterClient(void(*pClient)(int, void *))
 static void DrawFrame(int x, int y, TILE_FRAME const &tile, int stat, int shade, int palnum, int uniqid,
                       bool useSpriteHistory, vec4<int64_t> const &offset)
 {
-    stat |= tile.stat;
+    stat |= tile.stat & ~RS_LERP;
     int angle = tile.angle;
     int olduniqid = guniqhudid;
     if (stat & 0x100)
@@ -63,12 +63,10 @@ static void DrawFrame(int x, int y, TILE_FRAME const &tile, int stat, int shade,
     const int32_t sx = int32_t(x * originScale + int64_t(tile.x) * 65536 + offset.x);
     const int32_t sy = int32_t(y * originScale + int64_t(tile.y) * 65536 + offset.y);
 
-    if (stat & RS_LERP)
-        guniqhudid = uniqid;
-    else
-        guniqhudid = 0;
+    // Replacement HUD models need distinct layer IDs even for unsmoothed poses.
+    guniqhudid = uniqid;
 
-    // Keep the HUD model ID when this pose has already been interpolated.
+    // A pose timed locally bypasses the renderer's sprite history interpolation.
     if (!useSpriteHistory)
     {
         stat &= ~RS_LERP;
@@ -114,7 +112,7 @@ void QAV::Draw(int ticks, int stat, int shade, int palnum, int uniqid, int subti
                     offset.a = mulscale16(angleDelta, fraction);
             }
         }
-        DrawFrame(x, y, tile, stat, shade, palnum, uniqid + i, useSpriteHistory, offset);
+        DrawFrame(x, y, tile, stat, shade, palnum, uniqid ? uniqid + i : 0, useSpriteHistory, offset);
     }
 }
 

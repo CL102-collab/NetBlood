@@ -5068,7 +5068,7 @@ RORHACK:
                 rotatesprite(160<<16, defaultHoriz<<16, divscale16(gCrosshairScale, 50), 0, kCrosshairTile, 0,
                              g_isAlterDefaultCrosshair ? CROSSHAIR_PAL : 0, 2, gViewX0, gViewY0, gViewX1, gViewY1);
             }
-            if (!VanillaMode()) // smooth motion
+            if (!VanillaMode() && gWeaponInterpolate != kWeaponInterpolateOff)
             {
                 cX = (v4c<<8)+(160<<16);
                 cY = (v48<<8)+(220<<16)+(zDelta<<9);

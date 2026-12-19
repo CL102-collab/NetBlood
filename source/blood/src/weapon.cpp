@@ -759,15 +759,18 @@ void WeaponPredictCommand(PLAYER *player, GINPUT const &input, bool replay, uint
 void WeaponDraw(PLAYER *pPlayer, int a2, int x, int y, int a5)
 {
     dassert(pPlayer != NULL);
+    const bool vanilla = VanillaMode();
     int qav = pPlayer->weaponQav, timer = pPlayer->weaponTimer, state = pPlayer->weaponState;
+    int weapon = pPlayer->curWeapon;
     int ticks = -1, subtick = -1;
     if (netPredictActive() && pPlayer == gMe && predictedWeapon.valid)
     {
         qav = predictedWeapon.qav;
         timer = predictedWeapon.timer;
         state = predictedWeapon.state;
+        weapon = predictedWeapon.weapon;
         drawWeaponSwitchFrame(qav, ticks, subtick);
-        if (ticks < 0 && predictedWeapon.weapon == kWeaponNone && timer <= 0)
+        if (ticks < 0 && weapon == kWeaponNone && timer <= 0)
             return;
     }
     if (qav < 0 || qav >= kQAVEnd || !weaponQAV[qav])
@@ -775,7 +778,7 @@ void WeaponDraw(PLAYER *pPlayer, int a2, int x, int y, int a5)
     QAV * pQAV = weaponQAV[qav];
     if (ticks < 0 && timer == 0)
     {
-        if (((state == -1) || (pPlayer->curWeapon == kWeaponShotgun && state == 7)) && !VanillaMode()) // if shotgun with guns akimbo, or ran out of ammo, set to last seq frame
+        if (((state == -1) || (pPlayer->curWeapon == kWeaponShotgun && state == 7)) && !vanilla) // if shotgun with guns akimbo, or ran out of ammo, set to last seq frame
             ticks = pQAV->at10-1;
         else
             ticks = (int)totalclock % pQAV->at10;
@@ -785,7 +788,8 @@ void WeaponDraw(PLAYER *pPlayer, int a2, int x, int y, int a5)
     pQAV->x = x;
     pQAV->y = y;
     int flags = 2 | kQavOrientationQ16;
-    if (!VanillaMode())
+    // The spray can's firing state looks wrong when blended between poses.
+    if (!vanilla && gWeaponInterpolate == kWeaponInterpolateAll && (weapon != kWeaponSprayCan || state != 4))
         flags |= RS_LERP;
     int nInv = powerupCheck(pPlayer, kPwUpShadowCloak);
     if (nInv >= 120 * 8 || (nInv != 0 && ((int)totalclock & 32)))
@@ -793,7 +797,7 @@ void WeaponDraw(PLAYER *pPlayer, int a2, int x, int y, int a5)
         a2 = -128;
         flags |= 1;
     }
-    pQAV->Draw(ticks, flags, a2, a5, W_WEAPON_START, subtick);
+    pQAV->Draw(ticks, flags, a2, a5, vanilla ? 0 : W_WEAPON_START, subtick);
 }
 
 void WeaponPlay(PLAYER *pPlayer)

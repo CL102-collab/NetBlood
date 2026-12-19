@@ -505,10 +505,11 @@ CGameMenu menuOptionsControl;
 void SetupOptionsSound(CGameMenuItemChain *pItem);
 void SetupPollJoystick(CGameMenuItemChain *pItem);
 static void SetupOptionsGame(CGameMenuItemChain *pItem);
+static void SetupOptionsDisplay(CGameMenuItemChain *pItem);
 
 CGameMenuItemTitle itemOptionsTitle("OPTIONS", 1, 160, 20, 2038);
 CGameMenuItemChain itemOptionsChainGame("GAME SETUP", 1, 0, 50, 320, 1, &menuOptionsGame, -1, SetupOptionsGame, 0);
-CGameMenuItemChain itemOptionsChainDisplay("DISPLAY SETUP", 1, 0, 70, 320, 1, &menuOptionsDisplay, -1, NULL, 0);
+CGameMenuItemChain itemOptionsChainDisplay("DISPLAY SETUP", 1, 0, 70, 320, 1, &menuOptionsDisplay, -1, SetupOptionsDisplay, 0);
 CGameMenuItemChain itemOptionsChainSound("SOUND SETUP", 1, 0, 90, 320, 1, &menuOptionsSound, -1, SetupOptionsSound, 0);
 CGameMenuItemChain itemOptionsChainPlayer("PLAYER SETUP", 1, 0, 110, 320, 1, &menuOptionsPlayer, -1, NULL, 0);
 CGameMenuItemChain itemOptionsChainControl("CONTROL SETUP", 1, 0, 130, 320, 1, &menuOptionsControl, -1, SetupPollJoystick, 0);
@@ -533,12 +534,19 @@ const char *pzLevelStatsStrings[] = {
     "AUTOMAP ONLY"
 };
 
+static const char *pzWeaponInterpolateStrings[] = {
+    "OFF",
+    "ONLY SWAYING",
+    "ALL ANIMATION"
+};
+
 void SetAutoAim(CGameMenuItemZCycle *);
 void SetAutoRun(CGameMenuItemZBool *);
 void SetLevelStats(CGameMenuItemZCycle *);
 void SetPowerupDuration(CGameMenuItemZBool *);
 void SetShowMapTitle(CGameMenuItemZBool*);
 void SetWeaponSwitch(CGameMenuItemZCycle *pItem);
+static void SetWeaponInterpolate(CGameMenuItemZCycle *pItem);
 
 CGameMenuItemTitle itemOptionsGameTitle("GAME SETUP", 1, 160, 20, 2038);
 
@@ -559,10 +567,12 @@ CGameMenuItemZBool itemOptionsGameBoolVanillaMode("STRICT VANILLA MODE:", 3, 66,
 ///////////////////
 
 CGameMenuItemTitle itemOptionsDisplayTitle("DISPLAY SETUP", 1, 160, 20, 2038);
-CGameMenuItemChain itemOptionsDisplayColor("COLOR CORRECTION", 3, 66, 60, 180, 0, &menuOptionsDisplayColor, -1, NULL, 0);
-CGameMenuItemChain itemOptionsDisplayMode("VIDEO MODE", 3, 66, 70, 180, 0, &menuOptionsDisplayMode, -1, SetupVideoModeMenu, 0);
-CGameMenuItemSlider itemOptionsDisplaySliderDetail("DETAIL:", 3, 66, 80, 180, &gDetail, 0, 4, 1, SetDetail, -1, -1);
-CGameMenuItemZBool itemOptionsDisplayBoolVoxels("VOXELS:", 3, 66, 90, 180, 0, SetVoxels, NULL, NULL);
+CGameMenuItemChain itemOptionsDisplayColor("COLOR CORRECTION", 3, 66, 50, 180, 0, &menuOptionsDisplayColor, -1, NULL, 0);
+CGameMenuItemChain itemOptionsDisplayMode("VIDEO MODE", 3, 66, 60, 180, 0, &menuOptionsDisplayMode, -1, SetupVideoModeMenu, 0);
+CGameMenuItemSlider itemOptionsDisplaySliderDetail("DETAIL:", 3, 66, 70, 180, &gDetail, 0, 4, 1, SetDetail, -1, -1);
+CGameMenuItemZBool itemOptionsDisplayBoolVoxels("VOXELS:", 3, 66, 80, 180, 0, SetVoxels, NULL, NULL);
+static CGameMenuItemZCycle itemOptionsDisplayWeaponInterpolate("WEAPON SMOOTHING:", 3, 66, 90, 180, 0, SetWeaponInterpolate,
+    pzWeaponInterpolateStrings, ARRAY_SSIZE(pzWeaponInterpolateStrings), kWeaponInterpolateAll);
 CGameMenuItemZBool itemOptionsDisplayBoolCrosshair("CROSSHAIR:", 3, 66, 100, 180, gAimReticle, SetCrosshair, NULL, NULL);
 CGameMenuItemZBool itemOptionsDisplayBoolCenterHoriz("CENTER HORIZON LINE:", 3, 66, 110, 180, gCenterHoriz, SetCenterHoriz, NULL, NULL);
 CGameMenuItemZCycle itemOptionsDisplayCycleLevelStats("LEVEL STATS:", 3, 66, 120, 180, gLevelStats, SetLevelStats, pzLevelStatsStrings, ARRAY_SSIZE(pzLevelStatsStrings), 0);
@@ -1697,6 +1707,7 @@ void SetupOptionsMenu(void)
     menuOptionsDisplay.Add(&itemOptionsDisplayMode, false);
     menuOptionsDisplay.Add(&itemOptionsDisplaySliderDetail, false);
     menuOptionsDisplay.Add(&itemOptionsDisplayBoolVoxels, false);
+    menuOptionsDisplay.Add(&itemOptionsDisplayWeaponInterpolate, false);
     menuOptionsDisplay.Add(&itemOptionsDisplayBoolCrosshair, false);
     menuOptionsDisplay.Add(&itemOptionsDisplayBoolCenterHoriz, false);
     menuOptionsDisplay.Add(&itemOptionsDisplayCycleLevelStats, false);
@@ -2172,6 +2183,18 @@ void SetVanillaMode(CGameMenuItemZBool* pItem)
 static void SetupOptionsGame(CGameMenuItemChain *)
 {
     itemOptionsGameBoolShowKillMessages.at20 = gShowKillMessages;
+}
+
+static void SetupOptionsDisplay(CGameMenuItemChain *)
+{
+    const bool vanilla = VanillaMode();
+    itemOptionsDisplayWeaponInterpolate.m_nFocus = vanilla ? kWeaponInterpolateOff : gWeaponInterpolate;
+    itemOptionsDisplayWeaponInterpolate.bEnable = !vanilla;
+}
+
+static void SetWeaponInterpolate(CGameMenuItemZCycle *pItem)
+{
+    gWeaponInterpolate = pItem->m_nFocus;
 }
 
 void SetShowKillMessages(CGameMenuItemZBool *pItem)
