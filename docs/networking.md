@@ -90,6 +90,17 @@ Set **Spawn protection** on the multiplayer setup screen to give players 0–30
 seconds of invulnerability after respawning in any game type. The default is 0.
 A protected player's sprite is drawn at half opacity while protection lasts.
 
+Open **Spawn Rules** on the multiplayer setup screen to configure **Telefrag**,
+**Spawn Area**, and **Spawn with Weapon**. Telefrags are on by default. In
+Bloodbath and Teams, **Smart Random** prefers starts away from enemies and out
+of their sight. **Farthest From Enemies** maximizes the distance to the nearest
+enemy. Co-op uses its usual starts.
+
+**Spawn with Weapon** applies on entry and after death. You can choose a
+specific weapon, a random weapon, or **All Weapons** with maximum ammo.
+The default loadout is the pitchfork. Living co-op players carry their
+inventory to the next map as usual.
+
 Set **Level Exit** to **On** on the multiplayer setup screen to allow map exit
 triggers in Bloodbath and Teams. It defaults to **Off**. The server follows the
 map's normal or secret destination, or advances through its configured rotation.
@@ -441,6 +452,9 @@ before the server starts listening.
 | `-exitlevel` | Enable map exit triggers in Bloodbath and Teams. Off by default. |
 | `-autoaim MODE` | `unset` (dedicated default) lets each player choose their own mode. `off` (graphical host default), `on`, and `hitscan` (Hitscan Only) set one mode for all players. |
 | `-spawnprotection SECONDS` | 0–30 seconds of invulnerability after respawning in any game type. Default `0` disables protection. |
+| `-telefrag on\|off` | Allow teleporter kills. Default `on`. |
+| `-spawnarea MODE` | `random` (default), `smart`, or `farthest`. Applies in Bloodbath and Teams. |
+| `-spawnweapon LOADOUT` | `default` or `pitchfork` (default), `flare`, `sawedoff`, `tommygun`, `napalm`, `dynamite`, `spraycan`, `tesla`, `lifeleech`, `voodoo`, `proximity`, `remote`, `random`, or `all`. `all` supplies maximum ammo for every weapon. |
 | `-weaponsstay MODE` | `norespawn`, `permanent` (default), `respawn`, or `markers`. |
 | `-itemsstay MODE` | `norespawn` (default), `respawn`, or `markers`. |
 | `-monsters MODE`, `-nodudes` | `none`, `spawn`, or `respawn`. Defaults to `spawn` in co-op and `none` in Bloodbath or teams. `-nodudes` takes no value and selects `none`. The last of the two flags wins. |

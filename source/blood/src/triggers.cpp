@@ -1569,7 +1569,7 @@ void OperateTeleport(unsigned int nSector, XSECTOR *pXSector)
                 pPlayer = NULL;
             if (bPlayer || !SectorContainsDudes(pDest->sectnum))
             {
-                if (!(gGameOptions.uNetGameFlags&2))
+                if (!(gGameOptions.uNetGameFlags & kNetGameFlagNoTeleFrag))
                     TeleFrag(pXSector->data, pDest->sectnum);
                 if (pPlayer) netLagCompensationInvalidatePlayer(pPlayer->nPlayer);
                 pSprite->x = pDest->x;

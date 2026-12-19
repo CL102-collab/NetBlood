@@ -40,6 +40,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "map2d.h"
 #include "network.h"
 #include "netevents.h"
+#include "netserver.h"
 #include "player.h"
 #include "seq.h"
 #include "sfx.h"
@@ -824,11 +825,105 @@ void playerResetPosture(PLAYER* pPlayer) {
         gCrouchToggleState = 0; // reset crouch toggle state
 }
 
+static bool playerSpawnTooClose(const ZONE& zone, const PLAYER& threat)
+{
+    auto const& target = *threat.pSprite;
+    // NotBlood's proximity thresholds use 16 XY units and 256 Z units per step.
+    int64_t const dx = (int64_t(zone.x) - target.x) >> 4;
+    int64_t const dy = (int64_t(zone.y) - target.y) >> 4;
+    int64_t const dz = (int64_t(zone.z) - target.z) >> 8;
+    int64_t const distanceSquared = dx * dx + dy * dy + dz * dz;
+    return distanceSquared < 320 * 320 || (distanceSquared < 640 * 640
+        && cansee(zone.x, zone.y, zone.z, zone.sectnum, target.x, target.y, threat.zView, target.sectnum));
+}
+
+static bool playerOccupiesSpawnZone(const ZONE& zone)
+{
+    for (int i = headspritesect[zone.sectnum]; i >= 0; i = nextspritesect[i])
+        if (zone.x == sprite[i].x && zone.y == sprite[i].y && IsPlayerSprite(&sprite[i]))
+            return true;
+    return false;
+}
+
+static const ZONE* playerCompetitiveSpawnZone(PLAYER* player, bool newLevel, const ZONE* zones, int count, int area,
+                                              bool avoidOccupied = false)
+{
+    if (area == kNetSpawnRandom || count == 1)
+        return &zones[Random(count)];
+
+    int order[kMaxPlayers];
+    int zoneCount = 0;
+    for (int i = 0; i < count; ++i)
+        if (!avoidOccupied || !playerOccupiesSpawnZone(zones[i]))
+            order[zoneCount++] = i;
+    if (!zoneCount)
+        return &zones[Random(count)];
+    std::swap(order[0], order[Random(zoneCount)]);
+    int const randomZone = order[0];
+
+    const PLAYER* threats[kMaxPlayers];
+    int threatCount = 0;
+    for (int i = connecthead; i >= 0; i = connectpoint2[i])
+    {
+        auto const& other = gPlayer[i];
+        if (!other.pSprite || unsigned(other.pSprite->sectnum) >= unsigned(numsectors))
+            continue;
+        if (&other == player)
+        {
+            // Avoid the previous location on a respawn, but not across maps.
+            if (!newLevel)
+                threats[threatCount++] = &other;
+            continue;
+        }
+        if (other.pSprite->statnum == kStatDude && other.pSprite->type == playerSpriteType(i)
+            && other.pXSprite && other.pXSprite->health > 0 && !IsTargetTeammate(player, other.pSprite))
+            threats[threatCount++] = &other;
+    }
+    if (!threatCount)
+        return &zones[randomZone];
+
+    if (area == kNetSpawnSmartRandom)
+    {
+        for (int i = 0; i < zoneCount; ++i)
+        {
+            if (i > 0)
+                std::swap(order[i], order[i + Random(zoneCount - i)]);
+            auto const& zone = zones[order[i]];
+            int j = 0;
+            while (j < threatCount && !playerSpawnTooClose(zone, *threats[j]))
+                ++j;
+            if (j == threatCount)
+                return &zone;
+        }
+        return &zones[randomZone];
+    }
+
+    int bestZone = randomZone, bestDistance = -1;
+    for (int i = 0; i < zoneCount; ++i)
+    {
+        int const index = order[i];
+        auto const& zone = zones[index];
+        int distance = INT32_MAX;
+        for (int j = 0; j < threatCount; ++j)
+        {
+            auto const& target = *threats[j]->pSprite;
+            distance = min(distance, approxDist(zone.x - target.x, zone.y - target.y));
+        }
+        if (distance > bestDistance)
+        {
+            bestZone = index;
+            bestDistance = distance;
+        }
+    }
+    return &zones[bestZone];
+}
+
 void playerStart(int nPlayer, int bNewLevel)
 {
     PLAYER* pPlayer = &gPlayer[nPlayer];
     GINPUT* pInput = &pPlayer->input;
-    ZONE* pStartZone = NULL;
+    const ZONE* pStartZone = nullptr;
+    int const spawnArea = netIsServer() ? netServerSettings().spawn.area : kNetSpawnRandom;
 
     // normal start position
     if (gGameOptions.nGameType <= kGameTypeCoop)
@@ -838,30 +933,21 @@ void playerStart(int nPlayer, int bNewLevel)
     // let's check if there is positions of teams is specified
     // if no, pick position randomly, just like it works in vanilla.
     else if (gModernMap && gGameOptions.nGameType == kGameTypeTeams && gTeamStartZoneCount[pPlayer->teamId != 0]) {
+        int const team = pPlayer->teamId != 0;
+        if (spawnArea != kNetSpawnRandom)
+            pStartZone = playerCompetitiveSpawnZone(pPlayer, bNewLevel, gTeamStartZones[team], gTeamStartZoneCount[team], spawnArea, true);
+
         int maxRetries = 5;
-        while (maxRetries-- > 0) {
-            int const team = pPlayer->teamId != 0;
+        while (pStartZone == nullptr && maxRetries-- > 0) {
             pStartZone = &gTeamStartZones[team][Random(gTeamStartZoneCount[team])];
 
-            if (maxRetries != 0) {
-                // check if there is no spawned player in selected zone
-                for (int i = headspritesect[pStartZone->sectnum]; i >= 0; i = nextspritesect[i]) {
-                    spritetype* pSprite = &sprite[i];
-                    if (pStartZone->x == pSprite->x && pStartZone->y == pSprite->y && IsPlayerSprite(pSprite)) {
-                        pStartZone = NULL;
-                        break;
-                    }
-                }
-            }
-
-            if (pStartZone != NULL)
-                break;
+            if (maxRetries != 0 && playerOccupiesSpawnZone(*pStartZone))
+                pStartZone = nullptr;
         }
-    
     }
     #endif
     else {
-        pStartZone = &gStartZone[Random(gStartZoneCount)];
+        pStartZone = playerCompetitiveSpawnZone(pPlayer, bNewLevel, gStartZone, gStartZoneCount, spawnArea);
     }
 
     if (!VanillaMode())
@@ -1001,6 +1087,43 @@ void playerStart(int nPlayer, int bNewLevel)
     netOnPlayerSpawned(nPlayer, !bNewLevel);
 }
 
+static void playerGiveSpawnWeapon(PLAYER* player, int setting)
+{
+    constexpr int weaponCount = kWeaponRemoteTNT - kWeaponFlare + 1;
+    if (setting == kBloodSpawnAllWeapons)
+    {
+        for (auto& hasWeapon : player->hasWeapon)
+            hasWeapon = true;
+        for (int i = 0; i < ARRAY_SSIZE(gAmmoInfo); ++i)
+            player->ammoCount[i] = gAmmoInfo[i].max;
+        player->input.newWeapon = kWeaponFlare + Random(weaponCount);
+        return;
+    }
+
+    struct SpawnAmmo { int ammoType, count; };
+    static constexpr SpawnAmmo starterAmmo[] = {
+        { 2, 8 },   // Flare Pistol
+        { 1, 10 },  // Sawed-off
+        { 3, 50 },  // Tommy Gun
+        { 4, 5 },   // Napalm Launcher
+        { 5, 5 },   // Dynamite
+        { 6, 300 }, // Spray Can
+        { 7, 25 },  // Tesla Cannon
+        { 8, 25 },  // Life Leech
+        { 9, 25 },  // Voodoo Doll
+        { 10, 3 },  // Proximity TNT
+        { 11, 5 },  // Remote TNT
+    };
+    static_assert(ARRAY_SIZE(starterAmmo) == weaponCount, "Blood spawn weapons must match weapon order");
+    int const weapon = setting == kBloodSpawnRandomWeapon ? kWeaponFlare + Random(weaponCount) : setting + kWeaponPitchfork;
+    if (weapon < kWeaponFlare || weapon > kWeaponRemoteTNT)
+        return;
+    auto const ammo = starterAmmo[weapon - kWeaponFlare];
+    player->hasWeapon[weapon] = true;
+    player->ammoCount[ammo.ammoType] = max(player->ammoCount[ammo.ammoType], ammo.count);
+    player->input.newWeapon = weapon;
+}
+
 void playerReset(PLAYER *pPlayer)
 {
     static int dword_136400[] = {
@@ -1032,6 +1155,8 @@ void playerReset(PLAYER *pPlayer)
         else
             pPlayer->ammoCount[i] = 0;
     }
+    if (netIsServer() && gGameOptions.nGameType != kGameTypeSinglePlayer)
+        playerGiveSpawnWeapon(pPlayer, netServerSettings().spawn.weapon);
     for (int i = 0; i < 3; i++)
         pPlayer->armor[i] = 0;
     pPlayer->weaponTimer = 0;

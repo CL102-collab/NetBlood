@@ -29,7 +29,45 @@ struct Settings
     bool instantHitscan = false;
     int spawnProtection = 0;
     bool exitLevel = false;
+    int telefrag = 1;
+    NetSpawnArea spawnArea = kNetSpawnRandom;
+    int spawnWeapon = SpawnWeaponDefault;
 } settings;
+
+const char* const spawnAreaNames[] = { "random", "smart", "farthest" };
+static_assert(ARRAY_SIZE(spawnAreaNames) == kNetSpawnAreaCount, "Missing spawn area name");
+
+struct SpawnWeapon
+{
+    int id;
+    const char* name;
+    const int32_t* slot;
+    int ammo;
+};
+
+constexpr SpawnWeapon spawnWeapons[] = {
+    { SpawnWeaponDefault, "default", nullptr, 0 },
+    { PISTOL_WEAPON__STATIC, "pistol", &PISTOL_WEAPON, 48 },
+    { SHOTGUN_WEAPON__STATIC, "shotgun", &SHOTGUN_WEAPON, 10 },
+    { CHAINGUN_WEAPON__STATIC, "chaingun", &CHAINGUN_WEAPON, 50 },
+    { RPG_WEAPON__STATIC, "rpg", &RPG_WEAPON, 5 },
+    { HANDBOMB_WEAPON__STATIC, "pipebomb", &HANDBOMB_WEAPON, 5 },
+    { SHRINKER_WEAPON__STATIC, "shrinker", &SHRINKER_WEAPON, 5 },
+    { DEVISTATOR_WEAPON__STATIC, "devastator", &DEVISTATOR_WEAPON, 15 },
+    { TRIPBOMB_WEAPON__STATIC, "tripbomb", &TRIPBOMB_WEAPON, 1 },
+    { FREEZE_WEAPON__STATIC, "freezethrower", &FREEZE_WEAPON, 25 },
+    { GROW_WEAPON__STATIC, "expander", &GROW_WEAPON, 10 },
+    { SpawnWeaponRandom, "random", nullptr, 0 },
+    { SpawnWeaponAll, "all", nullptr, 0 },
+};
+
+const SpawnWeapon* findSpawnWeapon(int id)
+{
+    for (auto const& weapon : spawnWeapons)
+        if (weapon.id == id) return &weapon;
+    return nullptr;
+}
+
 bool autoAimSpecified = false;
 std::array<int, MAXPLAYERS> playerAutoAimPreferences;
 std::array<Life, MAXPLAYERS> life;
@@ -73,6 +111,47 @@ void clearSpawnProtection(int n)
     if (validPlayer(n) && unsigned(g_player[n].ps->i) < MAXSPRITES)
         spriteext[g_player[n].ps->i].flags &= ~SPREXT_SPAWN_PROTECTED;
 }
+
+void applySpawnWeapon(int n)
+{
+    if (!server() || !DUKE || settings.spawnWeapon == SpawnWeaponDefault || carried[n].pending)
+        return;
+
+    auto& player = *g_player[n].ps;
+    auto const* selected = findSpawnWeapon(settings.spawnWeapon);
+    if (settings.spawnWeapon == SpawnWeaponAll || settings.spawnWeapon == SpawnWeaponRandom)
+    {
+        const SpawnWeapon* available[ARRAY_SIZE(spawnWeapons)];
+        unsigned count = 0;
+        for (auto const& weapon : spawnWeapons)
+        {
+            if (!weapon.slot || !spawnWeaponAvailable(weapon.id)) continue;
+
+            int const slot = *weapon.slot;
+            if (unsigned(slot) >= MAX_WEAPONS) continue;
+            if (settings.spawnWeapon == SpawnWeaponAll)
+            {
+                player.gotweapon |= 1u << slot;
+                player.ammo_amount[slot] = player.max_ammo_amount[slot];
+            }
+            if (player.max_ammo_amount[slot] > 0) available[count++] = &weapon;
+        }
+        selected = count ? available[krand2() % count] : nullptr;
+    }
+    if (!selected || !selected->slot || !spawnWeaponAvailable(selected->id)) return;
+
+    int const slot = *selected->slot;
+    if (unsigned(slot) >= MAX_WEAPONS || player.max_ammo_amount[slot] <= 0) return;
+    if (settings.spawnWeapon != SpawnWeaponAll)
+    {
+        player.gotweapon |= 1u << slot;
+        player.ammo_amount[slot] = min<int>(selected->ammo, player.max_ammo_amount[slot]);
+    }
+    P_SetCurrentWeapon(&player, slot, false);
+    player.kickback_pic = slot == PISTOL_WEAPON ? 5 : 0;
+    player.subweapon = slot == GROW_WEAPON ? 1u << slot : 0;
+}
+
 int savedLocalAutoAimPreference() { return clamp(ud.config.AutoAim, 0, 3); }
 int serverAutoAim(int player)
 {
@@ -306,6 +385,15 @@ int command(osdcmdptr_t parm)
 
 bool coop() { return settings.mode == 0; }
 bool teams() { return settings.mode == 2; }
+NetSpawnArea spawnArea() { return server() && DUKE ? settings.spawnArea : kNetSpawnRandom; }
+bool spawnWeaponAvailable(int weapon)
+{
+    auto const* option = findSpawnWeapon(weapon);
+    if (!option) return false;
+    if (!option->slot) return true;
+    if (VOLUMEONE) return weapon <= HANDBOMB_WEAPON__STATIC;
+    return weapon != GROW_WEAPON__STATIC || PLUTOPAK;
+}
 bool instantHitscan()
 {
     return settings.instantHitscan && (server() || client()) && DUKE && !RR && !REALITY && !NAM_WW2GI && !DEER;
@@ -405,6 +493,9 @@ void setHostSettings(const HostSettings& host)
     settings.instantHitscan = host.instantHitscan != 0;
     settings.spawnProtection = clamp(host.spawnProtection, 0, MaxSpawnProtection);
     settings.exitLevel = host.exitLevel != 0;
+    settings.telefrag = host.telefrag != 0;
+    settings.spawnArea = NetSpawnArea(clamp(host.spawnArea, 0, kNetSpawnAreaCount - 1));
+    settings.spawnWeapon = spawnWeaponAvailable(host.spawnWeapon) ? host.spawnWeapon : SpawnWeaponDefault;
     mapIndex = maps.empty() ? 0 : maps.size() - 1;
 }
 
@@ -487,6 +578,9 @@ void shutdown()
     settings.instantHitscan = false;
     settings.spawnProtection = 0;
     settings.exitLevel = false;
+    settings.telefrag = 1;
+    settings.spawnArea = kNetSpawnRandom;
+    settings.spawnWeapon = SpawnWeaponDefault;
     if (active())
         for (int i=0;i<MAXPLAYERS;++i) clearSpawnProtection(i);
     autoAimSpecified = false;
@@ -559,6 +653,7 @@ bool allowRespawn(int n)
 void respawned(int n, bool afterDeath)
 {
     if (!validPlayer(n)) return;
+    applySpawnWeapon(n);
     if (server() && afterDeath && settings.spawnProtection)
     {
         spawnProtectionTicks[n] = unsigned(settings.spawnProtection) * TickRate;
@@ -581,6 +676,10 @@ bool damageAllowed(int victim,int attacker)
     if (frozen() || downed(victim) || spectating(victim) || spawnProtected(victim)) return false;
     if (victim==attacker || !validPlayer(attacker) || !validPlayer(victim) || settings.friendlyFire) return true;
     return !coop() && (!teams() || g_player[victim].ps->team != g_player[attacker].ps->team);
+}
+bool canTelefrag(int victim)
+{
+    return (!server() || !DUKE || settings.telefrag) && !spawnProtected(victim);
 }
 void beginIntermission(bool restart)
 {
@@ -842,6 +941,9 @@ bool parseArgument(int argc,const char* const* argv,int& index)
     bool mode=!Bstrcasecmp(name,"gametype"), rotationOption=!Bstrcasecmp(name,"maprotation") || !Bstrcasecmp(name,"maplist");
     bool weaponMode=!Bstrcasecmp(name,"weaponsstay"), itemMode=!Bstrcasecmp(name,"itemsstay"), monsterMode=!Bstrcasecmp(name,"monsters");
     bool const aimMode = !Bstrcasecmp(name, "autoaim");
+    bool const telefragOption = !Bstrcasecmp(name, "telefrag");
+    bool const spawnAreaOption = !Bstrcasecmp(name, "spawnarea");
+    bool const spawnWeaponOption = !Bstrcasecmp(name, "spawnweapon");
     int* value=nullptr; bool toggle=false; int hi=65535;
     if (!Bstrcasecmp(name,"friendlyfire")) { value=&settings.friendlyFire; toggle=true; }
     else if (!Bstrcasecmp(name,"fraglimit") || !Bstrcasecmp(name,"scorelimit")) value=&settings.fragLimit;
@@ -857,8 +959,11 @@ bool parseArgument(int argc,const char* const* argv,int& index)
     else if (!Bstrcasecmp(name,"holsterweapon")) { value=&settings.holster; toggle=true; }
     else if (!Bstrcasecmp(name,"chaseview")) { value=&settings.chase; toggle=true; }
     else if (!Bstrcasecmp(name,"lives")) { value=&settings.lifeLimit; hi=255; }
-    if (!value && !mode && !rotationOption && !weaponMode && !itemMode && !monsterMode && !aimMode) return false;
-    if (index+1>=argc) { initprintf("Missing value for -%s\n",name); return true; }
+    else if (telefragOption) { value=&settings.telefrag; toggle=true; }
+    if (!value && !mode && !rotationOption && !weaponMode && !itemMode && !monsterMode && !aimMode
+        && !spawnAreaOption && !spawnWeaponOption) return false;
+    if (index+1>=argc || ((telefragOption || spawnAreaOption || spawnWeaponOption) && argv[index+1][0] == '-'))
+    { initprintf("Missing value for -%s\n",name); return true; }
     const char* arg=argv[++index]; bool good=true;
     if (mode)
     {
@@ -935,6 +1040,28 @@ bool parseArgument(int argc,const char* const* argv,int& index)
         else good = boolean(arg, settings.autoAim);
         if (good) autoAimSpecified = true;
     }
+    else if (spawnAreaOption)
+    {
+        good = false;
+        for (int area = 0; area < kNetSpawnAreaCount; ++area)
+            if (!Bstrcasecmp(arg, spawnAreaNames[area]))
+            {
+                settings.spawnArea = NetSpawnArea(area);
+                good = true;
+                break;
+            }
+    }
+    else if (spawnWeaponOption)
+    {
+        good = false;
+        for (auto const& weapon : spawnWeapons)
+            if (!Bstrcasecmp(arg, weapon.name))
+            {
+                settings.spawnWeapon = weapon.id;
+                good = true;
+                break;
+            }
+    }
     else good=toggle?boolean(arg,*value):integer(arg,0,hi,*value);
     if (good && !Bstrcasecmp(name,"losekeys")) settings.keys=!settings.keys;
     if (good && (!Bstrcasecmp(name,"difficulty") || !Bstrcasecmp(name,"s")))
@@ -950,10 +1077,18 @@ void status()
     for (int n=0;n<MAXPLAYERS;++n) viewers+=watching && connected(n) && cinemaPending[n];
     std::string const protection = server() ? " spawn_protection=" + std::to_string(settings.spawnProtection) : "";
     std::string const exitRule = server() && DUKE ? " level_exit=" + std::to_string(coop() || settings.exitLevel) : "";
-    OSD_Printf("NET rules gametype=%s friendly_fire=%d scorelimit=%d timelimit=%d difficulty=%d autoaim=%s weapon_mode=%d item_mode=%d monster_mode=%d keepkeys=%d holster_weapon=%d chase_view=%d instant_hitscan=%d inventory_respawn=%d%s%s\n",
+    std::string spawnRules;
+    if (server() && DUKE)
+    {
+        auto const* weapon = findSpawnWeapon(settings.spawnWeapon);
+        spawnRules = " telefrag=" + std::to_string(settings.telefrag)
+            + " spawn_area=" + spawnAreaNames[settings.spawnArea]
+            + " spawn_weapon=" + (weapon && spawnWeaponAvailable(weapon->id) ? weapon->name : "default");
+    }
+    OSD_Printf("NET rules gametype=%s friendly_fire=%d scorelimit=%d timelimit=%d difficulty=%d autoaim=%s weapon_mode=%d item_mode=%d monster_mode=%d keepkeys=%d holster_weapon=%d chase_view=%d instant_hitscan=%d inventory_respawn=%d%s%s%s\n",
         coop()?"coop":teams()?"teams":"deathmatch",settings.friendlyFire,settings.fragLimit,settings.timeLimit,settings.difficulty,
         settings.autoAim == UnsetAutoAim ? "unset" : std::to_string(settings.autoAim).c_str(),
-        settings.weaponStay,settings.items,settings.monsters,settings.keys,canHolster(),canChase(),instantHitscan(),ud.respawn_inventory,protection.c_str(),exitRule.c_str());
+        settings.weaponStay,settings.items,settings.monsters,settings.keys,canHolster(),canChase(),instantHitscan(),ud.respawn_inventory,protection.c_str(),exitRule.c_str(),spawnRules.c_str());
     OSD_Printf("NET intermission active=%d remaining_seconds=%u cinematic=%d level_ticks=%d viewers=%u\n",intermission(),remainingSeconds(),watching,
         validPlayer(connecthead)?g_player[connecthead].ps->player_par:0,viewers);
     for (int n=0;n<MAXPLAYERS;++n) if (connected(n))

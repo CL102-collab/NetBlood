@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "netspawn.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -8,6 +9,20 @@
 // Dedicated rules live outside GAMEOPTIONS to preserve the legacy demo layout.
 constexpr int kNetAutoAimUnset = -1;
 constexpr int kNetMaxSpawnProtectionSeconds = 30;
+enum BloodSpawnWeapon
+{
+    kBloodSpawnPitchfork = 0,
+    kBloodSpawnRandomWeapon = 12,
+    kBloodSpawnAllWeapons = 13,
+};
+
+struct BloodSpawnRules
+{
+    int area = kNetSpawnRandom;
+    int weapon = kBloodSpawnPitchfork;
+    bool telefrag = true;
+};
+
 struct NetServerSettings
 {
     int gameType = 1;
@@ -24,6 +39,7 @@ struct NetServerSettings
     int timeLimitMinutes = 0;
     int scoreLimit = 0;
     int spawnProtectionSeconds = 0;
+    BloodSpawnRules spawn;
     int difficulty = 2;
     int coopLives = 4; // Includes the initial life; replenished each level. Zero keeps legacy respawning.
     bool loseKeys = true;
@@ -60,6 +76,7 @@ void netServerUpdateIntermission();
 // Clear a deferred limit transition when an administrator changes maps or the session ends.
 void netServerCancelIntermission();
 void netServerSetListenExitLevel(bool enabled);
+void netServerSetListenSpawnRules(const BloodSpawnRules& spawn);
 bool netServerAllowsLevelExit();
 bool netServerHandleLevelExit(int exitType);
 void netServerAdvanceMap();

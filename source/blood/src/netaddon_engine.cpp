@@ -303,7 +303,7 @@ void netAddonCaptureArguments(int argc, const char *const *argv)
         "art", "snd", "rff", "maxalloc", "server", "client", "cachesize", "game_dir", "cfg", "port", "h", "mh", "j",
         "c", "conf", "s", "gametype", "maxplayers", "timelimit", "scorelimit", "autoaim", "weaponsstay", "maplist",
         "episode", "difficulty", "losekeys", "mapvote", "friendlyfire", "holsterweapon", "chaseview", "lives", "stunserver", "password",
-        "spawnprotection"
+        "spawnprotection", "telefrag", "spawnarea", "spawnweapon"
     };
     for (int i = 1; i < argc; ++i)
     {

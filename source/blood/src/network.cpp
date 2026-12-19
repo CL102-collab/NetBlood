@@ -3763,6 +3763,7 @@ void netResetToSinglePlayer(bool resetMenu)
     gInitialNetPlayers = gNetPlayers = numplayers = 1;
     for (int p = 0; p < kMaxPlayers; p++) connectpoint2[p] = -1;
     gGameOptions.nGameType = kGameTypeSinglePlayer;
+    gGameOptions.uNetGameFlags &= ~kNetGameFlagNoTeleFrag;
     gNetMode               = NETWORK_NONE;
     gMe = gView = &gPlayer[0];
     gViewIndex  = 0;
@@ -3948,6 +3949,7 @@ void netDeinitialize(void)
     listenAutoAim = 0;
     listenSpawnProtectionSeconds = 0;
     netServerSetListenExitLevel(false);
+    netServerSetListenSpawnRules({});
     for (int p = 0; p < kMaxPlayers; ++p) clearSpawnProtection(p);
     netMapClear();
     Bytes().swap(serverMapBytes);
@@ -5014,7 +5016,7 @@ void netPrepareCurrentMapSettings()
     netServerApplySettings();
     configureStart(gGameOptions);
 }
-void netBroadcastNewGame(int coopLives, int autoAim, int spawnProtectionSeconds, bool exitLevel)
+void netBroadcastNewGame(int coopLives, int autoAim, int spawnProtectionSeconds, bool exitLevel, const BloodSpawnRules& spawn)
 {
     if (!netIsServer())
         return;
@@ -5029,6 +5031,7 @@ void netBroadcastNewGame(int coopLives, int autoAim, int spawnProtectionSeconds,
     listenAutoAim = ClipRange(autoAim, kNetAutoAimUnset, 2);
     listenSpawnProtectionSeconds = ClipRange(spawnProtectionSeconds, 0, kNetMaxSpawnProtectionSeconds);
     netServerSetListenExitLevel(exitLevel);
+    netServerSetListenSpawnRules(spawn);
     gGameOptions.nGameType   = settings.gameType;
     gGameOptions.nEpisode    = settings.episodeId;
     gGameOptions.nLevel      = settings.levelId;
@@ -5336,15 +5339,19 @@ void netPrintStatus()
             Bstrcpy(aim, "unset");
         else
             Bsnprintf(aim, sizeof(aim), "%u", rules.autoAim);
-        char spawnProtection[32] = {};
+        char spawnRules[96] = {};
         if (netIsServer())
-            Bsnprintf(spawnProtection, sizeof(spawnProtection), " spawn_protection=%d", serverSpawnProtectionSeconds());
+        {
+            auto const& spawn = netServerSettings().spawn;
+            Bsnprintf(spawnRules, sizeof(spawnRules), " spawn_protection=%d telefrag=%d spawn_area=%d spawn_weapon=%d",
+                      serverSpawnProtectionSeconds(), int(spawn.telefrag), spawn.area, spawn.weapon);
+        }
         LOG_F(INFO, "NET rules gametype=%d timelimit=%u scorelimit=%u maxplayers=%u autoaim=%s weaponsstay=%d difficulty=%d losekeys=%d episode=%d level=%d rotation_index=%u rotation_count=%u mapvote=%u friendly_fire=%d holster_weapon=%d chase_view=%d coop_lives=%d weapon_mode=%d item_mode=%d monster_mode=%d%s",
               int(gGameOptions.nGameType), rules.timeLimitMinutes, rules.scoreLimit, rules.maxPlayers, aim,
               int(gGameOptions.nWeaponSettings == 1), int(gGameOptions.nDifficulty), int(gGameOptions.bPlayerKeys == LOSTONDEATH),
               gGameOptions.nEpisode + 1, gGameOptions.nLevel + 1, rules.rotationIndex, rules.rotationCount, rules.mapVoteEnabled,
               int(gGameOptions.bFriendlyFire), int(netAllowHolsterWeapon()), int(netAllowChaseView()), netCoopLifeLimit(),
-              int(gGameOptions.nWeaponSettings), int(gGameOptions.nItemSettings), int(gGameOptions.nMonsterSettings), spawnProtection);
+              int(gGameOptions.nWeaponSettings), int(gGameOptions.nItemSettings), int(gGameOptions.nMonsterSettings), spawnRules);
         int monsters = 0, pickups = 0;
         for (int n = headspritestat[kStatDude]; n >= 0; n = nextspritestat[n])
             if (!IsPlayerSprite(&sprite[n]) && sprite[n].extra > 0 && xsprite[sprite[n].extra].health > 0) ++monsters;

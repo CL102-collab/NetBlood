@@ -201,6 +201,7 @@ CGameMenu menuMain;
 CGameMenu menuMainWithSave;
 CGameMenu menuNetMain;
 CGameMenu menuNetStart;
+static CGameMenu menuNetSpawnRules;
 CGameMenu menuEpisode;
 CGameMenu menuDifficulty;
 CGameMenu menuDifficultyCustom;
@@ -412,7 +413,21 @@ static CGameMenuItemZCycle itemNetStartAutoAim("AUTO AIM:", 3, 66, 150, 180, 0, 
 static CGameMenuItemSlider itemNetStartSpawnProtection("Spawn protection", 3, 66, 160, 180, 0, 0,
     kNetMaxSpawnProtectionSeconds, 1, nullptr, -1, -1, kMenuSliderValue);
 CGameMenuItemChain itemNetStart11("USER MAP", 3, 66, 170, 180, 0, &menuMultiUserMaps, 0, NULL, 0);
+static CGameMenuItemChain itemNetStartSpawnRules("SPAWN RULES", 3, 166, 170, 80, 0, &menuNetSpawnRules, 1, nullptr, 0);
 CGameMenuItemChain itemNetStart12("START GAME", 1, 66, 185, 280, 0, 0, -1, StartNetGame, 0);
+
+static const char* zNetSpawnAreas[] = { "Random", "Smart Random", "Farthest From Enemies" };
+static const char* zNetSpawnWeapons[] = { "Pitchfork", "Flare Pistol", "Sawed-off", "Tommy Gun", "Napalm Launcher",
+    "Dynamite", "Spray Can", "Tesla Cannon", "Life Leech", "Voodoo Doll", "Proximity TNT", "Remote TNT", "Random Weapon",
+    "All Weapons" };
+static_assert(ARRAY_SSIZE(zNetSpawnAreas) == kNetSpawnAreaCount, "List every spawn area");
+static_assert(ARRAY_SSIZE(zNetSpawnWeapons) == kBloodSpawnAllWeapons + 1, "List every Blood spawn weapon");
+static CGameMenuItemTitle itemNetSpawnRulesTitle("SPAWN RULES", 1, 160, 20, 2038);
+static CGameMenuItemZBool itemNetSpawnTelefrag("TELEFRAG:", 3, 40, 70, 240, true, nullptr, nullptr, nullptr);
+static CGameMenuItemZCycle itemNetSpawnArea("SPAWN AREA:", 3, 40, 90, 240, 0, nullptr,
+    zNetSpawnAreas, ARRAY_SSIZE(zNetSpawnAreas), kNetSpawnRandom);
+static CGameMenuItemZCycle itemNetSpawnWeapon("SPAWN WITH WEAPON:", 3, 40, 110, 240, 0, nullptr,
+    zNetSpawnWeapons, ARRAY_SSIZE(zNetSpawnWeapons), kBloodSpawnPitchfork);
 
 CGameMenuItemText itemLoadingText("LOADING...", 1, 160, 100, 1);
 
@@ -1452,7 +1467,13 @@ void SetupNetStartMenu(void)
     menuNetStart.Add(&itemNetStartAutoAim, false);
     menuNetStart.Add(&itemNetStartSpawnProtection, false);
     menuNetStart.Add(&itemNetStart11, false);
+    menuNetStart.Add(&itemNetStartSpawnRules, false);
     menuNetStart.Add(&itemNetStart12, false);
+    menuNetSpawnRules.Add(&itemNetSpawnRulesTitle, false);
+    menuNetSpawnRules.Add(&itemNetSpawnTelefrag, true);
+    menuNetSpawnRules.Add(&itemNetSpawnArea, false);
+    menuNetSpawnRules.Add(&itemNetSpawnWeapon, false);
+    menuNetSpawnRules.Add(&itemBloodQAV, false);
     menuMultiUserMaps.Add(&itemNetStartUserMapTitle, true);
     menuMultiUserMaps.Add(&menuMultiUserMap, true);
     itemNetStart1.SetTextIndex(1);
@@ -2063,7 +2084,8 @@ void UpdateNetworkMenus(void)
     itemNetworkHost.bEnable = itemNetworkHostHost.bEnable = !client;
     CGameMenuItem *const serverSettings[] = { &itemNetStart1, &itemNetStart2, &itemNetStart3, &itemNetStart4,
         &itemNetStart5, &itemNetStart6, &itemNetStart7, &itemNetStart8, &itemNetStart9, &itemNetStart10,
-        &itemNetStartAutoAim, &itemNetStartSpawnProtection, &itemNetStart11, &itemNetStart12 };
+        &itemNetStartAutoAim, &itemNetStartSpawnProtection, &itemNetStart11, &itemNetStartSpawnRules, &itemNetStart12,
+        &itemNetSpawnTelefrag, &itemNetSpawnWeapon };
     for (auto *item : serverSettings)
         item->bEnable = !client;
     UpdateNetStartModeRules(&itemNetStart1);
@@ -2079,7 +2101,7 @@ bool CanOpenGameMenu(CGameMenu const *pMenu)
     if (netIsLive() && (pMenu == &menuSaveGame || pMenu == &menuLoadGame || pMenu == BloodDemoPlayer::menu()))
         return false;
     if (netIsClient() && (pMenu == &menuEpisode || pMenu == &menuDifficulty || pMenu == &menuDifficultyCustom
-        || pMenu == &menuUserMap || pMenu == &menuNetStart || pMenu == &menuMultiUserMaps
+        || pMenu == &menuUserMap || pMenu == &menuNetStart || pMenu == &menuMultiUserMaps || pMenu == &menuNetSpawnRules
         || pMenu == &menuNetworkHost))
     {
         viewSetMessage("Game settings are controlled by the server");
@@ -3526,6 +3548,7 @@ static void UpdateNetStartModeRules(CGameMenuItemZCycle *pItem)
     itemNetStartLives.bNoDraw = !coop;
     itemNetStartExitLevel.bEnable = !netIsClient() && !coop;
     itemNetStartExitLevel.bNoDraw = coop;
+    itemNetSpawnArea.bEnable = !netIsClient() && !coop;
 }
 
 void StartNetGame(CGameMenuItemChain *pItem)
@@ -3556,7 +3579,8 @@ void StartNetGame(CGameMenuItemChain *pItem)
     gGameOptions.uGameFlags = kGameFlagNone;
     int const autoAim = itemNetStartAutoAim.m_nFocus == kNetStartUnsetAutoAim
         ? kNetAutoAimUnset : itemNetStartAutoAim.m_nFocus;
-    netBroadcastNewGame(itemNetStartLives.nValue, autoAim, itemNetStartSpawnProtection.nValue, itemNetStartExitLevel.at20);
+    BloodSpawnRules const spawn { itemNetSpawnArea.m_nFocus, itemNetSpawnWeapon.m_nFocus, itemNetSpawnTelefrag.at20 };
+    netBroadcastNewGame(itemNetStartLives.nValue, autoAim, itemNetStartSpawnProtection.nValue, itemNetStartExitLevel.at20, spawn);
     gStartNewGame = 1;
     gGameMenuMgr.Deactivate();
 }

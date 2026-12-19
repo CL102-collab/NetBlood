@@ -494,7 +494,8 @@ bool rnetAddonRestartRequest(std::vector<std::string> const& resourceArguments,
             "pname", "x", "mx", "gamegrp", "maxalloc", "server", "client", "cachesize", "g", "grp", "game_dir", "cfg",
             "port", "h", "mh", "j", "c", "conf", "s", "gametype", "maxplayers", "timelimit", "scorelimit", "autoaim",
             "spawnprotection", "weaponsstay", "maplist", "episode", "difficulty", "losekeys", "mapvote", "friendlyfire", "holsterweapon",
-            "chaseview", "lives", "stunserver", "password", "discord-appid", "discord-server-address"}))
+            "chaseview", "lives", "stunserver", "password", "discord-appid", "discord-server-address",
+            "telefrag", "spawnarea", "spawnweapon"}))
         {
             std::string value;
             if (!optionValue(startupArguments, i, value)) return fail(error, "Cannot preserve a local startup option for addon activation.");
