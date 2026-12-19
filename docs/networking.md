@@ -86,20 +86,20 @@ host, starts with their saved Auto Aim preference and can change it during play
 in **Options → Game Setup → Auto Aim** or with `cl_autoaim 0` to turn it off.
 The other three modes apply to every player.
 
-Set **Spawn protection** on the multiplayer setup screen to give players 0–30
-seconds of invulnerability after respawning in any game type. The default is 0.
-A protected player's sprite is drawn at half opacity while protection lasts.
-
 Open **Spawn Rules** on the multiplayer setup screen to configure **Telefrag**,
-**Spawn Area**, and **Spawn with Weapon**. Telefrags are on by default. In
-Bloodbath and Teams, **Smart Random** prefers starts away from enemies and out
-of their sight. **Farthest From Enemies** maximizes the distance to the nearest
-enemy. Co-op uses its usual starts.
+**Spawn Area**, **Spawn with Weapon**, and **Spawn protection**. Telefrags are on
+by default. In Bloodbath and Teams, **Smart Random** prefers starts away from
+enemies and out of their sight. **Farthest From Enemies** maximizes the distance
+to the nearest enemy. Co-op uses its usual starts.
 
 **Spawn with Weapon** applies on entry and after death. You can choose a
 specific weapon, a random weapon, or **All Weapons** with maximum ammo.
 The default loadout is the pitchfork. Living co-op players carry their
 inventory to the next map as usual.
+
+**Spawn protection** gives players 0–30 seconds of invulnerability after
+respawning in any game type. The default is 0. A protected player's sprite is
+drawn at half opacity while protection lasts.
 
 Set **Level Exit** to **On** on the multiplayer setup screen to allow map exit
 triggers in Bloodbath and Teams. It defaults to **Off**. The server follows the

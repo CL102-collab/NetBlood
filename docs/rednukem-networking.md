@@ -59,15 +59,18 @@ From the main menu, choose **Multiplayer → Host a Game** to start a graphical
 host. Set the player limit, UDP port, game mode, episode and map, friendly fire,
 and weapon behavior. Editions with custom map support offer **User Map** under
 Episode. **More Rules** includes monster behavior, difficulty, item and inventory
-respawns, keys, **Auto Aim**, and **Spawn protection**. **Spawn protection** grants
-0–30 seconds of invulnerability after respawning in any game type. The default
-is 0. A protected player's sprite is drawn at half opacity while protection lasts.
+respawns, keys, and **Auto Aim**.
 
 In Duke Nukem 3D, open **More Rules → Spawn Rules** to configure **Telefrag**,
-**Spawn Area**, and **Spawn with Weapon**. Telefrags are on by default. In
-Deathmatch and Teams, **Smart Random** prefers starts away from enemies and
-out of their sight. **Farthest From Enemies** maximizes the distance to the
-nearest enemy. Co-op uses its usual starts.
+**Spawn Area**, **Spawn with Weapon**, and **Spawn Protection**. Telefrags are on
+by default. In Deathmatch and Teams, **Smart Random** prefers starts away from
+enemies and out of their sight. **Farthest From Enemies** maximizes the distance
+to the nearest enemy. Co-op uses its usual starts.
+
+**Spawn Protection** grants 0–30 seconds of invulnerability after respawning in
+any game type. The default is 0. A protected player's sprite is drawn at half
+opacity while protection lasts. In Redneck Rampage, this setting is in
+**More Rules**.
 
 **Spawn with Weapon** applies on entry and after death. You can choose a
 specific weapon, a random weapon, or **All Weapons** with maximum ammo for

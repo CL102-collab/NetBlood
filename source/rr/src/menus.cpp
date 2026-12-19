@@ -1820,7 +1820,7 @@ static MenuEntry_t ME_NETLISTEN_INSTANT_HITSCAN = MAKE_MENUENTRY( "Instant Hitsc
     &MEF_NetListenRules, &MEO_NETLISTEN_INSTANT_HITSCAN, Option );
 static MenuRangeInt32_t MEO_NETLISTEN_SPAWN_PROTECTION = MAKE_MENURANGE( &MenuHostRules.spawnProtection, &MF_Bluefont,
     0, rnet::rules::MaxSpawnProtection, 0, rnet::rules::MaxSpawnProtection + 1, DisplayTypeInteger );
-static MenuEntry_t ME_NETLISTEN_SPAWN_PROTECTION = MAKE_MENUENTRY( "Spawn protection", &MF_NetListenRuleLabel, &MEF_NetListenRules,
+static MenuEntry_t ME_NETLISTEN_SPAWN_PROTECTION = MAKE_MENUENTRY( "Spawn Protection", &MF_NetListenRuleLabel, &MEF_NetListenRules,
     &MEO_NETLISTEN_SPAWN_PROTECTION, RangeInt32 );
 static MenuEntry_t ME_NETLISTEN_LIMIT = MAKE_MENUENTRY( "Number of Lives", &MF_NetListenRuleLabel, &MEF_NetListenRules, &MEO_NETLISTEN_LIVES, RangeInt32 );
 static MenuRangeInt32_t MEO_NETLISTEN_TIME = MAKE_MENURANGE( &MenuHostTimeLimitIndex, &MF_Bluefont,
@@ -1857,7 +1857,6 @@ static MenuEntry_t *MEL_NETLISTENRULES[] = {
     &ME_NETLISTEN_INVENTORY,
     &ME_NETLISTEN_KEYS,
     &ME_NETLISTEN_SPAWNRULES,
-    &ME_NETLISTEN_SPAWN_PROTECTION,
     &ME_NETLISTEN_INSTANT_HITSCAN,
     &ME_NETLISTEN_AUTOAIM,
     &ME_NETLISTEN_ROUNDRULES,
@@ -1875,6 +1874,7 @@ static MenuEntry_t *MEL_NETLISTENSPAWNRULES[] = {
     &ME_NETLISTEN_TELEFRAG,
     &ME_NETLISTEN_SPAWN_AREA,
     &ME_NETLISTEN_SPAWN_WEAPON,
+    &ME_NETLISTEN_SPAWN_PROTECTION,
 };
 
 static MenuLink_t MEO_DHHUNTING = { MENU_DHWEAPON, MA_Advance, };
@@ -2730,11 +2730,15 @@ void Menu_Init(void)
     MF_NetListenRuleLabel = MF_Redfont;
     MF_NetListenRuleLabel.zoom = scale(MF_Redfont.zoom, 5, 6);
     MenuEntry_HideOnCondition(&ME_NETLISTEN_ROUNDRULES, !DUKE);
-    MenuEntry_HideOnCondition(&ME_NETLISTEN_SPAWNRULES, !DUKE || !rnet::canHost());
+    MenuEntry_HideOnCondition(&ME_NETLISTEN_SPAWNRULES, !rnet::canHost());
     // Duke's round limits move to the third page with Level Exit.
     M_NETLISTENRULES.numEntries = ARRAY_SSIZE(MEL_NETLISTENRULES) - (DUKE ? 2 : 0);
-    for (auto *entry : MEL_NETLISTENRULES)
+    for (auto *&entry : MEL_NETLISTENRULES)
+    {
+        if (entry == &ME_NETLISTEN_SPAWNRULES || entry == &ME_NETLISTEN_SPAWN_PROTECTION)
+            entry = DUKE ? &ME_NETLISTEN_SPAWNRULES : &ME_NETLISTEN_SPAWN_PROTECTION;
         entry->font = &MF_NetListenRuleLabel;
+    }
     for (auto *entry : MEL_NETLISTENROUNDRULES)
         entry->font = &MF_NetListenRuleLabel;
     for (auto *entry : MEL_NETLISTENSPAWNRULES)
