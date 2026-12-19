@@ -37,6 +37,7 @@ constexpr int MaxNormalJump = 14848;
 constexpr int MaxBootJump = 46080;
 constexpr int DangerousDrop = 65536;
 constexpr int NapalmClearance = 2800;
+constexpr int NapalmMissile = kMissileFireballNapalm - kMissileBase;
 constexpr int64_t Unreachable = std::numeric_limits<int64_t>::max();
 constexpr int DoorUseInterval = kTicsPerFrame * 12;
 constexpr double RadiansPerAngle = 3.14159265358979323846 / 1024;
@@ -66,6 +67,12 @@ int angle(double dx, double dy)
 int angleDelta(int desired, int current)
 {
     return ((desired - current + 1024) & 2047) - 1024;
+}
+
+int aimLook(double range, double dz)
+{
+    // Blood's aim slope uses a 16:1 world Z scale and a 100/128 horizon basis.
+    return int(std::lround(std::atan2(-dz, std::max(1., 12.5 * range)) / RadiansPerAngle));
 }
 
 Point location(const spritetype &sprite)
@@ -506,13 +513,14 @@ void aimAt(const Snapshot &world, const Bot &bot, const Target &enemy, unsigned 
         dz += enemy.vz * time;
     }
     decision.face = angle(dx, dy);
-    // Blood's aim slope uses a 16:1 world Z scale and a 100/128 horizon basis.
-    decision.look = int(std::lround(std::atan2(-dz, std::max(1., 12.5 * std::hypot(dx, dy))) / RadiansPerAngle));
+    decision.look = aimLook(std::hypot(dx, dy), dz);
     decision.target = enemy.sprite;
     decision.targetSector = enemy.position.sector;
+    decision.fire = true;
+    // The main simulation checks the napalm trajectory and blast at the chosen impact point.
+    if (decision.weapon == kWeaponNapalm)
+        return;
     Point const aimPoint {bot.position.x + int(dx), bot.position.y + int(dy), bot.zWeapon + int(dz), enemy.position.sector};
-    // A closing target can pull the calculated impact inside the blast radius.
-    decision.fire = decision.weapon != kWeaponNapalm || distance(bot.position, aimPoint) > NapalmClearance;
     for (auto const &target : world.targets)
     {
         if (target.sprite == bot.sprite || target.player < 0 || !(target.visible & playerBit)
@@ -520,9 +528,6 @@ void aimAt(const Snapshot &world, const Bot &bot, const Target &enemy, unsigned 
             continue;
         if (distance(bot.position, target.position) < distance(bot.position, aimPoint)
             && segmentDistance(bot.position, aimPoint, target.position) < 400)
-            decision.fire = false;
-        if (decision.weapon == kWeaponNapalm && distance(aimPoint, target.position) < NapalmClearance
-            && std::abs(aimPoint.z - target.position.z) < 12288)
             decision.fire = false;
     }
 }
@@ -1305,6 +1310,13 @@ unsigned captureVisibility(const Snapshot &world, const Point &position, int spr
     return result;
 }
 
+Point targetCenter(const spritetype &target)
+{
+    int top, bottom;
+    GetSpriteExtents(&target, &top, &bottom);
+    return {target.x, target.y, top + (bottom - top) / 2, target.sectnum};
+}
+
 void captureTargets(Snapshot &world)
 {
     for (int index = headspritestat[kStatDude]; index >= 0; index = nextspritestat[index])
@@ -1320,10 +1332,7 @@ void captureTargets(Snapshot &world)
         if ((!downed && xsprite[actor.extra].health <= 0) || (slot >= 0 && netCoopPlayerIsSpectator(slot)))
             continue;
         Target target;
-        target.position = location(actor);
-        int top, bottom;
-        GetSpriteExtents(&actor, &top, &bottom);
-        target.position.z = top + (bottom - top) / 2;
+        target.position = targetCenter(actor);
         target.sprite = index;
         target.player = slot;
         target.team = slot >= 0 ? gPlayer[slot].teamId & 3 : -1;
@@ -1358,7 +1367,7 @@ Snapshot captureWorld(int clock, uint16_t mask)
     snapshot.modern = gModernMap;
 #endif
     snapshot.projectileSpeeds[kWeaponFlare] = missileInfo[kMissileFlareRegular - kMissileBase].velocity >> 12;
-    snapshot.projectileSpeeds[kWeaponNapalm] = missileInfo[kMissileFireballNapalm - kMissileBase].velocity >> 12;
+    snapshot.projectileSpeeds[kWeaponNapalm] = missileInfo[NapalmMissile].velocity >> 12;
     snapshot.projectileSpeeds[kWeaponTesla] = missileInfo[kMissileTeslaRegular - kMissileBase].velocity >> 12;
     snapshot.projectileSpeeds[kWeaponLifeLeech] = missileInfo[kMissileLifeLeechRegular - kMissileBase].velocity >> 12;
     captureMap(snapshot);
@@ -1371,6 +1380,123 @@ Snapshot captureWorld(int clock, uint16_t mask)
             capturePickup(snapshot, index, true);
     captureTargets(snapshot);
     return snapshot;
+}
+
+bool napalmPathClear(const Point &start, const Point &end)
+{
+    return cansee(start.x, start.y, start.z, start.sector, end.x, end.y, end.z, end.sector, CLIPMASK0 & 0xffff);
+}
+
+bool findNapalmFloorAim(const Point &muzzle, const Point &target, const Point &lead, Point &impact)
+{
+    int sectorId = target.sector;
+    if (!FindSector(lead.x, lead.y, target.z, &sectorId) || (sector[sectorId].floorstat & 1)
+        || gUpperLink[sectorId] >= 0)
+        return false;
+
+    int32_t ceilingZ, floorZ;
+    getzsofslope(sectorId, lead.x, lead.y, &ceilingZ, &floorZ);
+    if (floorZ - ceilingZ < 2)
+        return false;
+    Point const predicted {lead.x, lead.y, ClipRange(lead.z, ceilingZ + 1, floorZ - 1), sectorId};
+    int const splashHeight = explodeInfo[kExplosionNapalm].radius << 8;
+    if (floorZ - predicted.z >= splashHeight || !napalmPathClear(target, predicted))
+        return false;
+
+    // Test a point just above the floor so the surface itself cannot block the sight check.
+    Point const floor {lead.x, lead.y, floorZ - 1, sectorId};
+    if (!napalmPathClear(muzzle, floor))
+        return false;
+    impact = {floor.x, floor.y, floorZ, floor.sector};
+    return true;
+}
+
+bool napalmTrajectory(spritetype &actor, const Point &muzzle, const Point &aim, Point &impact, int &hitSprite)
+{
+    int const dx = aim.x - muzzle.x, dy = aim.y - muzzle.y;
+    if (distance(dx, dy) <= NapalmClearance)
+        return false;
+
+    // Include blocking sprites as well as geometry, as the moving fireball does.
+    auto const cstat = actor.cstat;
+    actor.cstat &= ~(CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_BLOCK_HITSCAN);
+    vec3_t const origin {muzzle.x, muzzle.y, muzzle.z};
+    hitdata_t hit {};
+    int const result = hitscan(&origin, muzzle.sector, dx, dy, aim.z - muzzle.z, &hit, CLIPMASK0);
+    actor.cstat = cstat;
+    if (result < 0)
+        return false;
+
+    impact = aim;
+    hitSprite = -1;
+    if (unsigned(hit.sect) < unsigned(numsectors))
+    {
+        Point const contact {hit.xyz.x, hit.xyz.y, hit.xyz.z, hit.sect};
+        if (distance(muzzle, contact) <= distance(dx, dy))
+        {
+            impact = contact;
+            hitSprite = hit.sprite;
+        }
+    }
+    return distance(muzzle, impact) > NapalmClearance
+        && CheckProximityPoint(impact.x, impact.y, impact.z, aim.x, aim.y, aim.z, explodeInfo[kExplosionNapalm].radius);
+}
+
+bool liveNapalmAim(const PLAYER &player, const spritetype &target, int &face, int &look)
+{
+    auto &actor = *player.pSprite;
+    if (unsigned(actor.sectnum) >= unsigned(numsectors) || unsigned(target.sectnum) >= unsigned(numsectors)
+        || (target.flags & 32) || target.extra <= 0 || target.extra >= kMaxXSprites || xsprite[target.extra].health <= 0)
+        return false;
+
+    Point const muzzle {actor.x, actor.y, player.zWeapon, actor.sectnum};
+    Point const center = targetCenter(target);
+    int const index = target.index;
+    double const vx = xvel[index] / 4096., vy = yvel[index] / 4096., vz = zvel[index] / 256.;
+    double const speed = missileInfo[NapalmMissile].velocity / 4096.;
+    double const time = netBotInterceptTime(center.x - muzzle.x, center.y - muzzle.y, vx, vy, speed, kTicsPerSec);
+    Point lead {center.x + int(std::lround(vx * time)), center.y + int(std::lround(vy * time)),
+        center.z + int(std::lround(vz * time)), center.sector};
+    Point aim, impact;
+    int hitSprite;
+    bool const floorShot = findNapalmFloorAim(muzzle, center, lead, aim)
+        && napalmTrajectory(actor, muzzle, aim, impact, hitSprite);
+    if (!floorShot)
+    {
+        if (!FindSector(lead.x, lead.y, lead.z, &lead.sector) || !napalmPathClear(center, lead))
+            lead = center;
+        aim = napalmPathClear(muzzle, lead) ? lead : center;
+        if (!napalmPathClear(muzzle, aim) || !napalmTrajectory(actor, muzzle, aim, impact, hitSprite))
+            return false;
+    }
+
+    int const impactRange = distance(muzzle, impact);
+    if (gGameOptions.nGameType == kGameTypeCoop || gGameOptions.nGameType == kGameTypeTeams)
+    {
+        for (int p = connecthead; p >= 0; p = connectpoint2[p])
+        {
+            auto const &ally = gPlayer[p];
+            if (p == player.nPlayer || !ally.pSprite || !ally.pXSprite || (ally.pSprite->flags & 32)
+                || unsigned(ally.pSprite->sectnum) >= unsigned(numsectors)
+                || netCoopPlayerIsSpectator(p) || (ally.pXSprite->health <= 0 && !netCoopPlayerIsDowned(p))
+                || (gGameOptions.nGameType == kGameTypeTeams && (ally.teamId & 3) != (player.teamId & 3)))
+                continue;
+            Point const allyCenter = targetCenter(*ally.pSprite);
+            if (hitSprite == ally.nSprite
+                || CheckProximity(ally.pSprite, impact.x, impact.y, impact.z, impact.sector, NapalmClearance >> 4)
+                || (distance(muzzle, allyCenter) < impactRange && segmentDistance(muzzle, impact, allyCenter) < 400
+                    && napalmPathClear(muzzle, allyCenter)))
+                return false;
+        }
+    }
+
+    int const dx = aim.x - muzzle.x, dy = aim.y - muzzle.y;
+    double const range = std::hypot(dx, dy);
+    // actFireMissile places the projectile ahead of the shooter along the aim angle.
+    int const muzzleOffset = (missileInfo[NapalmMissile].clipDist + actor.clipdist) * 4;
+    face = angle(dx, dy);
+    look = aimLook(floorShot ? range - muzzleOffset : range, aim.z - muzzle.z);
+    return true;
 }
 }
 
@@ -1413,7 +1539,10 @@ GINPUT netBotInput(int slot)
 
     int face = decision.face, look = decision.look;
     bool const targetStillPresent = unsigned(decision.target) < kMaxSprites && sprite[decision.target].statnum == kStatDude;
-    if (decision.fire && targetStillPresent && decision.weapon == player.curWeapon
+    bool fire = decision.fire;
+    if (fire && targetStillPresent && decision.weapon == player.curWeapon && decision.weapon == kWeaponNapalm)
+        fire = liveNapalmAim(player, sprite[decision.target], face, look);
+    if (fire && targetStillPresent && decision.weapon == player.curWeapon
         && (decision.weapon == kWeaponShotgun || decision.weapon == kWeaponTommy))
     {
         auto const &target = sprite[decision.target];
@@ -1460,8 +1589,9 @@ GINPUT netBotInput(int slot)
     input.useFlags.useMedKit = decision.medkit && player.pXSprite->health < FullHealth;
     if (decision.weapon && decision.weapon != player.curWeapon && decision.weapon != player.nextWeapon)
         input.newWeapon = decision.weapon;
-    bool const aligned = std::abs(turn) <= 24 && std::abs(lookDelta) < F16(22);
-    if (decision.fire && aligned && decision.weapon == player.curWeapon
+    fix16_t const lookTolerance = decision.weapon == kWeaponNapalm ? F16(12) : F16(22);
+    bool const aligned = std::abs(turn) <= 24 && std::abs(lookDelta) < lookTolerance;
+    if (fire && aligned && decision.weapon == player.curWeapon
         && (player.pXSprite->health >= FullHealth || decision.defensiveFire)
         && targetStillPresent)
     {

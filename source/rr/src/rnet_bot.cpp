@@ -354,12 +354,12 @@ bool recoveryPickup(Pickup const& pickup)
     return pickup.kind == PickupKind::Health || (pickup.kind == PickupKind::Inventory && pickup.kindIndex == GET_FIRSTAID);
 }
 
-vec3_t leadOffset(BotState const& bot, Threat const& threat, int speed)
+vec3_t leadOffset(vec3_t const& source, vec3_t const& target, vec3_t const& velocity, int speed)
 {
-    double const dx = double(threat.pos.x) - bot.pos.x;
-    double const dy = double(threat.pos.y) - bot.pos.y;
-    double const time = netBotInterceptTime(dx, dy, threat.velocity.x, threat.velocity.y, speed, 40.);
-    return { int(threat.velocity.x * time), int(threat.velocity.y * time), int(threat.velocity.z * std::min(10., time)) };
+    double const dx = double(target.x) - source.x;
+    double const dy = double(target.y) - source.y;
+    double const time = netBotInterceptTime(dx, dy, velocity.x, velocity.y, speed, 40.);
+    return { int(velocity.x * time), int(velocity.y * time), int(velocity.z * std::min(10., time)) };
 }
 
 double wireDistance(Tripwire const& mine, double x, double y)
@@ -827,7 +827,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             if (speed && bot.underwater) speed /= 2;
             if (chosenWeapon == FREEZE_WEAPON__STATIC) speed = RocketSpeed;
             if (chosenWeapon == SHRINKER_WEAPON__STATIC) speed = ShrinkerSpeed;
-            plan.leadOffset = leadOffset(bot, *combatTarget, speed);
+            plan.leadOffset = leadOffset(bot.pos, combatTarget->pos, combatTarget->velocity, speed);
         }
         // Back away when the only loaded combat weapons need more splash clearance.
         if (!defenderTarget)
@@ -1466,6 +1466,11 @@ vec3_t velocity(DukePlayer_t const& p)
              speed(double(p.pos.z) - p.opos.z, 1536) };
 }
 
+vec3_t velocity(spritetype const& s)
+{
+    return { mulscale14(s.xvel, sintable[(s.ang + 512) & 2047]), mulscale14(s.xvel, sintable[s.ang & 2047]), s.zvel / 2 };
+}
+
 MovementObstacle blockingProp(int id)
 {
     constexpr int SpriteCollision = 0xc000;
@@ -1711,10 +1716,8 @@ void observe(Snapshot& world, int slot)
                 if (s.extra <= 0 || !s.xrepeat || !A_CheckEnemySprite(&s) || !validSector(s.sectnum)) continue;
                 auto const aim = spriteCenter(i);
                 if (distance(bot.pos, aim) > 16000.) continue;
-                auto const enemyVelocity = vec3_t{ mulscale14(s.xvel, sintable[(s.ang + 512) & 2047]),
-                                                   mulscale14(s.xvel, sintable[s.ang & 2047]), s.zvel / 2 };
                 bool const seen = visible(bot.pos, bot.sector, aim, s.sectnum);
-                bot.threats.push_back({ aim, enemyVelocity, i, s.sectnum, s.extra, seen, false, attackUntil(i, false) });
+                bot.threats.push_back({ aim, velocity(s), i, s.sectnum, s.extra, seen, false, attackUntil(i, false) });
             }
         }
     }
@@ -1780,6 +1783,80 @@ bool rocketClearance(DukePlayer_t const& player, vec3_t const& aim, int look, in
     hitscan(&muzzle, player.cursectnum, sintable[(look + 512) & 2047], sintable[look],
             int32_t((double(aim.z) - muzzle.z) * 16384. / range), &hit, CLIPMASK1);
     return hit.sect < 0 || distance(player.pos, { hit.x, hit.y, hit.z }) > safeRange;
+}
+
+vec3_t rocketMuzzle(DukePlayer_t const& player, int look, int weapon)
+{
+    vec3_t muzzle = player.pos;
+    muzzle.x += sintable[(look + 348 + 512) & 2047] / 448;
+    muzzle.y += sintable[(look + 348) & 2047] / 448;
+    muzzle.z += player.pyoff + (3 << 8);
+    if (weapon == DEVISTATOR_WEAPON__STATIC)
+    {
+        // The Devastator toggles its barrel at the start of each burst.
+        bool const alternate = player.kickback_pic ? player.hbomb_hold_delay : !player.hbomb_hold_delay;
+        int const sideX = sintable[look], sideY = sintable[(look + 1536) & 2047];
+        muzzle.x += alternate ? -sideX / 644 : sideX >> 8;
+        muzzle.y += alternate ? -sideY / 644 : sideY >> 8;
+    }
+    return muzzle;
+}
+
+bool rocketFloorAim(DukePlayer_t const& player, vec3_t const& projectedTarget, int16_t targetSector,
+                    int weapon, int targetSprite, int& look, int& horizon)
+{
+    int const radius = projectileSplashRadius(weapon, g_rpgRadius);
+    double const safeRange = radius + 850.;
+    if (radius <= 0 || distance(player.pos, projectedTarget) <= safeRange) return false;
+
+    int16_t floorSector = targetSector;
+    updatesectorz(projectedTarget.x, projectedTarget.y, projectedTarget.z, &floorSector);
+    if (!validSector(floorSector) || (sector[floorSector].floorstat & 1) || sector[floorSector].lotag == ST_1_ABOVE_WATER
+        || (sector[floorSector].lotag == ST_2_UNDERWATER) != (sector[player.cursectnum].lotag == ST_2_UNDERWATER))
+        return false;
+
+    vec3_t floor = projectedTarget;
+    floor.z = getflorzofslope(floorSector, floor.x, floor.y);
+    int floorLook = getangle(floor.x - player.pos.x, floor.y - player.pos.y);
+    auto muzzle = rocketMuzzle(player, floorLook, weapon);
+    floorLook = getangle(floor.x - muzzle.x, floor.y - muzzle.y);
+    muzzle = rocketMuzzle(player, floorLook, weapon);
+
+    // Match A_Shoot's integer pitch and the velocity ratio used by A_MoveSprite.
+    // Both velocity components are halved underwater, leaving the ray's slope unchanged.
+    constexpr int PitchVelocity = 81;
+    constexpr int NominalRocketSpeed = 2 * RocketSpeed;
+    double const pitch = 100. - (double(floor.z) - muzzle.z) * NominalRocketSpeed
+        / (PitchVelocity * std::max(1., distance(muzzle, floor)));
+    if (pitch < HORIZ_MIN || pitch > HORIZ_MAX) return false;
+    int const floorHorizon = int(std::lround(pitch));
+    int const zVelocity = (100 - floorHorizon) * PitchVelocity;
+
+    // Trace the nominal Devastator shot. A_Shoot still applies its native spread.
+    hitdata_t hit{};
+    hitscan(&muzzle, player.cursectnum, sintable[(floorLook + 512) & 2047], sintable[floorLook],
+            zVelocity * 16384 / NominalRocketSpeed, &hit, CLIPMASK1);
+    if (hit.sect != floorSector || hit.wall >= 0 || (hit.sprite >= 0 && hit.sprite != targetSprite)
+        || distance(player.pos, hit.xyz) <= safeRange)
+        return false;
+    if (hit.sprite < 0)
+    {
+        // A rising slope can meet an upward shot. Identify the plane at the hit.
+        int32_t ceilingZ, floorZ;
+        getzsofslope(floorSector, hit.x, hit.y, &ceilingZ, &floorZ);
+        auto const floorError = std::abs(int64_t(hit.z) - floorZ);
+        if (floorError > ZOFFSET6 || floorError >= std::abs(int64_t(hit.z) - ceilingZ)) return false;
+    }
+
+    // Measure the blast against the target position used by A_RadiusDamage.
+    auto const& enemy = sprite[targetSprite];
+    int const damageZ = projectedTarget.z + (enemy.z - spriteCenter(targetSprite).z)
+        - (enemy.picnum == APLAYER ? PHEIGHT : 0);
+    if (FindDistance3D(hit.x - projectedTarget.x, hit.y - projectedTarget.y, hit.z - damageZ) >= radius) return false;
+    if (!visible({ hit.x, hit.y, hit.z - ZOFFSET4 }, hit.sect, projectedTarget, floorSector)) return false;
+    look = floorLook;
+    horizon = floorHorizon;
+    return true;
 }
 
 int16_t preciseMovement(int32_t position, int32_t target, int32_t velocity)
@@ -1942,6 +2019,7 @@ input_t input(int slot)
         && breakableFan(plan.blockingFan);
     vec3_t target{}, aim{};
     int16_t targetSector = -1, projectedSector = -1;
+    bool floorAim = false;
     if (clearFan)
     {
         aim = spriteCenter(plan.blockingFan);
@@ -1967,8 +2045,22 @@ input_t input(int slot)
             int const floor = getflorzofslope(projectedSector, aim.x, aim.y);
             if (aim.z >= floor) aim.z = floor - (4 << 8);
         }
-        look = getangle(aim.x - p->pos.x, aim.y - p->pos.y);
-        horizon = aimHorizon(*p, aim, plan.weaponKind);
+        int speed = explosiveSpeed(plan.weaponKind);
+        if (DUKE && speed)
+        {
+            // Track the target's latest motion between the worker's decisions and the shot.
+            if (sector[p->cursectnum].lotag == ST_2_UNDERWATER) speed /= 2;
+            auto const& enemy = sprite[plan.targetId];
+            auto const motion = enemy.picnum == APLAYER ? velocity(*g_player[P_Get(plan.targetId)].ps) : velocity(enemy);
+            auto const lead = leadOffset(p->pos, target, motion, speed);
+            vec3_t const projected { target.x + lead.x, target.y + lead.y, target.z + lead.z };
+            floorAim = rocketFloorAim(*p, projected, targetSector, plan.weaponKind, plan.targetId, look, horizon);
+        }
+        if (!floorAim)
+        {
+            look = getangle(aim.x - p->pos.x, aim.y - p->pos.y);
+            horizon = aimHorizon(*p, aim, plan.weaponKind);
+        }
     }
     int const turn = angleDifference(fix16_to_int(p->q16ang), look);
     int const pitch = horizon - fix16_to_int(p->q16horiz) - fix16_to_int(p->q16horizoff);
@@ -2041,9 +2133,9 @@ input_t input(int slot)
             && std::abs(turn - fix16_to_int(command.q16avel)) <= 16
             && std::abs(pitch - fix16_to_int(command.q16horz)) <= 6;
         int const splash = projectileSplashRadius(plan.weaponKind, g_rpgRadius);
-        if ((aligned || canFinishAim) && rocketClearance(*p, aim, look, splash)
-            && visible(p->pos, p->cursectnum, target, targetSector)
-            && visible(p->pos, p->cursectnum, aim, projectedSector)) command.bits |= BIT(SK_FIRE);
+        if ((aligned || canFinishAim) && visible(p->pos, p->cursectnum, target, targetSector)
+            && (floorAim || (rocketClearance(*p, aim, look, splash)
+                && visible(p->pos, p->cursectnum, aim, projectedSector)))) command.bits |= BIT(SK_FIRE);
     }
     return command;
 }
