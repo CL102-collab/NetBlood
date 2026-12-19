@@ -47,6 +47,13 @@ function isLoopbackHost(hostname) {
   return hostname === "127.0.0.1" || hostname === "localhost";
 }
 
+function isLocalNativeAddress(address) {
+  const [first, second] = address.split(".").map(Number);
+  return first === 10 || first === 127 || (first === 169 && second === 254) ||
+    (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168) ||
+    (first === 100 && second >= 64 && second <= 127);
+}
+
 function configuredHTTPS(value) {
   if (typeof value !== "string" || !value) {
     return null;
@@ -123,8 +130,8 @@ function joinEndpoint(value, selectedGame) {
   if (bridgeInvite) {
     if (!localRelay) {
       throw new Error(directoryRequest
-        ? "Wait for the local server list to load, then try this LAN invite again."
-        : "Open this LAN invite in the local NetBlood browser launcher.");
+        ? "Wait for the local server list to load, then try this invite again."
+        : "Open this invite in the local NetBlood browser launcher.");
     }
     return {joinURL: localRelay};
   }
@@ -271,12 +278,18 @@ function updateMode() {
 function showInvite(selectedGame, room) {
   const url = new URL(location.href);
   const relayURL = new URL(parseJoinURL(room.joinURL));
-  const nativeTarget = room.address && room.port ? room.address + ":" + room.port : "";
-  const inviteThroughLocalBridge = nativeTarget && isLoopbackHost(relayURL.hostname);
+  const advertised = room.address && room.port ? room : null;
+  const advertisedIsLocal = advertised && isLocalNativeAddress(advertised.address);
+  const publicEndpoint = room.publicEndpoint === undefined && !advertisedIsLocal ? advertised : room.publicEndpoint;
+  const localEndpoint = room.localEndpoint ?? (advertisedIsLocal ? advertised : null);
+  const publicTarget = publicEndpoint ? publicEndpoint.address + ":" + publicEndpoint.port : "";
+  const localTarget = localEndpoint ? localEndpoint.address + ":" + localEndpoint.port : "";
+  const inviteTarget = publicTarget || localTarget;
+  const inviteThroughLocalBridge = inviteTarget && isLoopbackHost(relayURL.hostname);
   url.search = "";
   url.hash = "";
   url.searchParams.set("game", selectedGame);
-  url.searchParams.set("join", inviteThroughLocalBridge ? nativeTarget : relayURL.href);
+  url.searchParams.set("join", inviteThroughLocalBridge ? inviteTarget : relayURL.href);
   if (inviteThroughLocalBridge) {
     url.searchParams.set("via", "udp-bridge");
   }
@@ -292,9 +305,10 @@ function showInvite(selectedGame, room) {
     }
   }
   byId("invite-url").value = inviteURL;
-  const nativeAddress = byId("native-address");
-  nativeAddress.hidden = !nativeTarget;
-  nativeAddress.textContent = nativeTarget ? "Native players can join at " + nativeTarget : "";
+  byId("public-address").textContent = publicTarget;
+  byId("public-address-field").hidden = !publicTarget;
+  byId("local-address").textContent = localTarget;
+  byId("local-address-field").hidden = !localTarget || localTarget === publicTarget;
   byId("invite").hidden = false;
 }
 
@@ -477,7 +491,7 @@ async function launch(event) {
     showStatus(startStatus, "Reading game data…");
     const moduleURL = new URL(gameModules[selectedGame], import.meta.url);
     // Bypass engine files cached by bundles that predate no-store.
-    moduleURL.searchParams.set("v", siteConfig.buildRevision || "4");
+    moduleURL.searchParams.set("v", siteConfig.buildRevision || "5");
     const [files, module] = await Promise.all([loadGameFiles(selectedGame, handle), import(moduleURL.href)]);
 
     showStatus(startStatus, "Starting the game…");

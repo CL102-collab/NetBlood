@@ -479,7 +479,12 @@ void drawMatchOverlay(bool showScores)
     if (xdim < 320 || ydim < 200) return;
     unsigned portChanges = 0;
     const char* listenEndpoint = presence::stunEndpoint(portChanges);
-    if (!showScores && (!listenEndpoint || !hostingAlone())) return;
+    const char* localEndpoint = nullptr;
+#ifdef __EMSCRIPTEN__
+    localEndpoint = presence::localListenEndpoint();
+    if (listenEndpoint && localEndpoint && !Bstrcmp(listenEndpoint, localEndpoint)) localEndpoint = nullptr;
+#endif
+    if (!showScores && ((!listenEndpoint && !localEndpoint) || !hostingAlone())) return;
 
     constexpr std::array<uint32_t, 8> colors = {
         0xffdf75, 0x8ab7ff, 0x9de875, 0xff8585, 0xd5a2ff, 0x77eddf, 0xffad6b, 0xff89dc,
@@ -493,15 +498,39 @@ void drawMatchOverlay(bool showScores)
     wx1 = wy1 = 0; wx2 = xdim << 12; wy2 = ydim << 12;
     startumost = upper.data(); startdmost = lower.data();
     if (showScores)
-        scoreboard(listenEndpoint ? listenEndpoint : presence::connectedServerEndpoint(), portColor);
+    {
+        std::string endpoint = listenEndpoint ? listenEndpoint : presence::connectedServerEndpoint();
+#ifdef __EMSCRIPTEN__
+        if (listenEndpoint)
+            endpoint.insert(0, "Public UDP ");
+        else if (localEndpoint)
+            endpoint = std::string("Local UDP ") + localEndpoint;
+#endif
+        scoreboard(endpoint, portColor);
+    }
     else
     {
-        std::string const message = std::string("Listening at ") + listenEndpoint;
-        int const scale = std::max(1, std::min(xdim / 320, ydim / 200));
-        int const x = (xdim - 4 * int(message.size()) * scale) / 2;
-        int const y = (ydim - 8 * scale) / 2;
-        text(x + scale, y + scale, scale, message, 0x101010);
-        endpointText(x, y, scale, message, portColor);
+        int scale = std::max(1, std::min(xdim / 320, ydim / 200));
+#ifdef __EMSCRIPTEN__
+        std::string const publicLine = listenEndpoint ? std::string("Public UDP ") + listenEndpoint : "";
+        std::string const localLine = localEndpoint ? std::string("Local UDP ") + localEndpoint : "";
+        int const lineWidth = 4 * int(std::max(publicLine.size(), localLine.size()));
+        scale = std::max(scale, std::min(scale * 2, (xdim - 16) / lineWidth));
+#endif
+        auto drawAddress = [scale](const std::string& message, int y, uint32_t color)
+        {
+            int const x = (xdim - 4 * int(message.size()) * scale) / 2;
+            text(x + scale, y + scale, scale, message, 0x101010);
+            endpointText(x, y, scale, message, color);
+        };
+#ifdef __EMSCRIPTEN__
+        int const lineSpacing = 12 * scale;
+        int const y = (ydim - 8 * scale - (listenEndpoint && localEndpoint ? lineSpacing : 0)) / 2;
+        if (listenEndpoint) drawAddress(publicLine, y, portColor);
+        if (localEndpoint) drawAddress(localLine, y + (listenEndpoint ? lineSpacing : 0), colors[0]);
+#else
+        drawAddress(std::string("Listening at ") + listenEndpoint, (ydim - 8 * scale) / 2, portColor);
+#endif
     }
     wx1 = oldWx1; wy1 = oldWy1; wx2 = oldWx2; wy2 = oldWy2;
     startumost = oldUpper; startdmost = oldLower;

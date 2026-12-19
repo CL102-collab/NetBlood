@@ -20,6 +20,8 @@ from urllib.parse import urlsplit
 LOCALHOST = "127.0.0.1"
 WEB_ROOT = Path(__file__).resolve().parents[1]
 HEADER = struct.Struct("!B4sH")
+STUN_HEADER = struct.Struct("!HHI12s")
+STUN_COOKIE = 0x2112A442
 
 
 def packet(kind, address, payload=b""):
@@ -267,6 +269,64 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(browser.receive(), (8, struct.pack("!H", 1001) + b"Host left the match"))
         self.assertEqual(self.directory("duke")["servers"], [])
         self.client(metadata["joinURL"], status=404)
+
+    def test_browser_room_discovers_public_endpoint_on_its_game_socket(self):
+        for game in ("blood", "duke"):
+            with self.subTest(game=game):
+                stun = self.udp_peer()
+                self.start_launcher({"hosting": {
+                    "bindAddress": LOCALHOST,
+                    "stunServer": f"{LOCALHOST}:{stun.getsockname()[1]}",
+                }})
+                host = self.client(f"mode=host&game={game}")
+                opcode, payload = host.receive()
+                self.assertEqual(opcode, 1)
+                metadata = json.loads(payload)
+                self.assertIsNone(metadata["publicEndpoint"])
+                local_address = (metadata["address"], metadata["port"])
+                self.assertEqual(local_address[0], LOCALHOST)
+                self.assertEqual(metadata["localEndpoint"], {"address": LOCALHOST, "port": local_address[1]})
+                self.assertEqual(host.receive(), (2, packet(2, local_address)))
+                entry, = self.directory(game)["servers"]
+                self.assertEqual((entry["address"], entry["port"]), local_address)
+
+                request, sender = stun.recvfrom(1024)
+                self.assertEqual(sender, local_address)
+                message_type, length, cookie, transaction = STUN_HEADER.unpack_from(request)
+                self.assertEqual((message_type, cookie), (0x0001, STUN_COOKIE))
+                self.assertEqual(length, len(request) - STUN_HEADER.size)
+
+                native = self.udp_peer()
+                native.sendto(b"native guest", local_address)
+                self.assertEqual(host.receive(), (2, packet(1, native.getsockname(), b"native guest")))
+                host.send(packet(1, native.getsockname(), b"host reply"))
+                self.assertEqual(native.recvfrom(1024), (b"host reply", local_address))
+
+                public_ip = "93.184.216.34"
+                public_port = local_address[1] % 65535 + 1
+                mapped = struct.pack("!HHBBHI", 0x0020, 8, 0, 1, public_port ^ (cookie >> 16),
+                                     int.from_bytes(socket.inet_aton(public_ip), "big") ^ cookie)
+                stun.sendto(STUN_HEADER.pack(0x0101, len(mapped), cookie, transaction) + mapped, sender)
+                opcode, payload = host.receive()
+                self.assertEqual(opcode, 1)
+                self.assertEqual(json.loads(payload), {
+                    **metadata, "publicEndpoint": {"address": public_ip, "port": public_port},
+                })
+
+                published, = self.directory(game)["servers"]
+                self.assertEqual(published, {**entry, "address": public_ip, "port": public_port})
+                guest = self.client(published["joinURL"])
+                self.assertEqual(guest.receive(), (2, packet(2, local_address)))
+                guest.send(packet(1, local_address, b"bridge guest"))
+                opcode, payload = host.receive()
+                kind, _, _ = HEADER.unpack_from(payload)
+                self.assertEqual((opcode, kind, payload[HEADER.size:]), (2, 1, b"bridge guest"))
+
+                invited = self.client(f"mode=join&game={game}&address={public_ip}&port={public_port}")
+                self.assertEqual(invited.receive(), (2, packet(2, local_address)))
+
+                host.send(struct.pack("!H", 1000), opcode=8)
+                self.assertEqual(host.receive(), (8, struct.pack("!H", 1000)))
 
 
 if __name__ == "__main__":

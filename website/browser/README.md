@@ -119,10 +119,14 @@ before closing the tab.
   describe the built-in certificates.
 - **Join through a bridge** by entering a server's WebSocket URL. HTTPS pages
   use `wss://` endpoints. The local launcher can also bridge UDP servers.
-- **Host a multiplayer match from the browser** through the Python service.
-  Keep the game tab and service running. Use the launcher’s invitation link
-  for browser guests and the advertised IPv4 address and UDP port for native
-  guests. For hosting from a Pages client, configure an HTTPS `bridgeURL` in
+- **Host a multiplayer match** through the Python service. Keep the game tab
+  and service running. Share the public UDP address with native guests over
+  the internet and the local UDP address with guests on your LAN. The local
+  launcher’s invitation link uses the public address when available. It
+  opens in the guest’s running local launcher. LAN guests can enter the local
+  address if their router can’t route them through its public address. If your
+  router or ISP blocks incoming UDP, you may need to forward a port. For
+  hosting from a Pages client, configure an HTTPS `bridgeURL` in
   [`site-config.js`](site-config.js).
 
 See the [service setup](server/README.md) for configuring a server directory,

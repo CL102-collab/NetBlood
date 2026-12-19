@@ -93,6 +93,9 @@ void netApplyStunOption();
 void netPrintStunStatus();
 constexpr int kNetStunEndpointColors = 8;
 const char* netGetListenStunEndpoint(int* colorIndex = nullptr);
+#ifdef __EMSCRIPTEN__
+const char* netGetListenLocalEndpoint();
+#endif
 std::string netGetScoreboardEndpoint(int& colorIndex);
 
 // Presentation-only session information. Packet demos never expose a live

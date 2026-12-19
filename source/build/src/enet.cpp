@@ -246,6 +246,7 @@ extern "C"
 int nb_web_udp_socket();
 int nb_web_udp_bind(int, int);
 int nb_web_udp_bound(int, uint8_t *);
+int nb_web_udp_host_addresses(int, uint8_t *);
 int nb_web_udp_ready(int, int);
 int nb_web_udp_send(int, const uint8_t *, int);
 int nb_web_udp_receive(int, uint8_t *, int);
@@ -299,6 +300,15 @@ int enet_socket_get_address(ENetSocket socket, ENetAddress *address)
         return -1;
     decodeAddress(*address, bound);
     return 0;
+}
+
+bool browserNetGetHostAddresses(int socket, ENetAddress& local, ENetAddress& publicAddress)
+{
+    uint8_t endpoints[2 * (headerSize - 1)];
+    if (!nb_web_udp_host_addresses(socket, endpoints)) return false;
+    decodeAddress(local, endpoints);
+    decodeAddress(publicAddress, endpoints + headerSize - 1);
+    return true;
 }
 
 ENetSocket enet_socket_create(ENetSocketType type)

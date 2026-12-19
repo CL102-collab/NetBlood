@@ -107,9 +107,10 @@ test("a failed WebTransport connection falls back to unordered WebRTC", async t 
     }
 });
 
-test("the browser ENet adapter sends from a hosted room through its existing bridge", async () => {
+test("the browser ENet adapter publishes changes to the hosted room's public endpoint", async () => {
     const adapter = await readFile(new URL("../../source/build/src/browser_net.js", import.meta.url), "utf8");
     const memory = new Uint8Array(64);
+    const hosted = [];
     const sent = [];
     let api, socket;
     class RoomSocket {
@@ -123,7 +124,11 @@ test("the browser ENet adapter sends from a hosted room through its existing bri
     }
     const environment = {
         addToLibrary(apiDefinition) { api = apiDefinition; },
-        Module: {netbloodNetwork: {baseURL: "http://127.0.0.1:8765", game: "blood"}},
+        Module: {netbloodNetwork: {
+            baseURL: "http://127.0.0.1:8765",
+            game: "blood",
+            onHosted: room => hosted.push(structuredClone(room)),
+        }},
         location: {protocol: "http:"},
         WebSocket: RoomSocket, HEAPU8: memory, URL, Uint8Array, setTimeout, clearTimeout,
     };
@@ -131,14 +136,46 @@ test("the browser ENet adapter sends from a hosted room through its existing bri
     environment.NBNet = api.$NBNet;
     runInNewContext(api.$NBNet__postset, environment);
     const handle = api.nb_web_udp_socket();
+    const room = {
+        room: "hosted-room",
+        joinURL: "ws://127.0.0.1:8765/net/udp?mode=join&game=blood&room=hosted-room",
+        localEndpoint: {address: "192.168.0.55", port: 23513},
+    };
+    const local = {...room, address: "192.168.0.54", port: 23513, publicEndpoint: null};
+    const publicEndpoint = {address: "192.0.2.10", port: 50000};
+    const ready = Uint8Array.of(192, 168, 0, 54, 0x5b, 0xd9);
+    const localAddress = Uint8Array.of(192, 168, 0, 55, 0x5b, 0xd9);
+    const publicAddress = Uint8Array.of(192, 0, 2, 10, 0xc3, 0x50);
+    const reportEndpoint = endpoint => socket.onmessage({data: JSON.stringify({...room, publicEndpoint: endpoint})});
     try {
         assert.equal(api.nb_web_udp_bind(handle, 23513), 0);
-        socket.onmessage({data: Uint8Array.of(2, 127, 0, 0, 1, 0x5b, 0xd9).buffer});
+        reportEndpoint(null);
+        assert.deepEqual(hosted, []);
+        socket.onmessage({data: Uint8Array.of(2, ...ready).buffer});
+        assert.deepEqual(hosted, [local]);
+        assert.equal(api.nb_web_udp_host_addresses(handle, 0), 1);
+        assert.deepEqual(memory.slice(0, 12), Uint8Array.of(...localAddress, 0, 0, 0, 0, 0, 0));
+
+        reportEndpoint(publicEndpoint);
+        reportEndpoint(publicEndpoint);
+        reportEndpoint({...publicEndpoint, port: 65536});
+        assert.deepEqual(hosted, [local, {...local, publicEndpoint}]);
+        assert.equal(api.nb_web_udp_host_addresses(handle, 0), 1);
+        assert.deepEqual(memory.slice(0, 12), Uint8Array.of(...localAddress, ...publicAddress));
+        assert.equal(api.nb_web_udp_bound(handle, 0), 1);
+        assert.deepEqual(memory.slice(0, ready.length), ready);
+
         const packet = Uint8Array.of(1, 192, 0, 2, 10, 0x5b, 0xd9, 0x42);
         memory.set(packet);
         assert.equal(api.nb_web_udp_send(handle, 0, packet.length), 1);
         assert.deepEqual(sent, [packet]);
+
+        reportEndpoint(null);
+        assert.deepEqual(hosted, [local, {...local, publicEndpoint}, local]);
+        assert.equal(api.nb_web_udp_host_addresses(handle, 0), 1);
+        assert.deepEqual(memory.slice(0, 12), Uint8Array.of(...localAddress, 0, 0, 0, 0, 0, 0));
     } finally {
         api.nb_web_udp_close(handle);
     }
+    assert.equal(hosted.at(-1), null);
 });

@@ -278,6 +278,14 @@ _RELAY_MAX_DATAGRAM = 4096
 _RELAY_FRAME_HEADER = struct.Struct("!B4sH")
 _RELAY_SOCKET_TIMEOUT = 0.2
 _RELAY_PING_INTERVAL = 30
+_STUN_COOKIE = 0x2112A442
+_STUN_COOKIE_BYTES = _STUN_COOKIE.to_bytes(4, "big")
+_STUN_HEADER = struct.Struct("!HHI12s")
+_STUN_REFRESH = 10
+_STUN_EXPIRY = 30
+_STUN_DEFAULT_SERVERS = tuple((name, 19302) for name in (
+    "stun.l.google.com", "stun1.l.google.com", "stun2.l.google.com",
+))
 
 
 def _relay_join_url(origin, game, room=None):
@@ -294,10 +302,88 @@ def _relay_frame(kind, address, payload=b""):
 
 
 class _RelayRoom:
-    def __init__(self, listing, target):
+    def __init__(self, listing, target, public_endpoint):
         self.listing = listing
         self.target = target
+        self.public_endpoint = public_endpoint or {}
         self.ended = threading.Event()
+
+
+def _is_public_ipv4(ip):
+    return ip.is_global and not ip.is_multicast
+
+
+def _stun_mapped_endpoint(payload, transaction):
+    if len(payload) < _STUN_HEADER.size:
+        return None
+    kind, length, cookie, received = _STUN_HEADER.unpack_from(payload)
+    if (kind != 0x0101 or length % 4 or length != len(payload) - _STUN_HEADER.size
+            or cookie != _STUN_COOKIE or received != transaction):
+        return None
+
+    offset = _STUN_HEADER.size
+    mapped = None
+    while offset < len(payload):
+        attribute, size = struct.unpack_from("!HH", payload, offset)
+        offset += 4
+        end = offset + ((size + 3) & ~3)
+        if end > len(payload):
+            return None
+        if attribute == 0x0020 and size == 8 and payload[offset + 1] == 1:
+            port, address = struct.unpack_from("!HI", payload, offset + 2)
+            ip = IPv4Address(address ^ _STUN_COOKIE)
+            port ^= _STUN_COOKIE >> 16
+            if _is_public_ipv4(ip) and port:
+                mapped = (str(ip), port)
+        offset = end
+    return mapped
+
+
+class _RoomStun:
+    """Discover and refresh the IPv4 mapping on a room's gameplay socket."""
+
+    def __init__(self):
+        self.endpoint = None
+        self._target = None
+        self._transaction = None
+        self._attempts = 0
+        self._next_probe = 0
+        self._expires = 0
+
+    def probe(self, udp, targets, now):
+        if now >= self._expires:
+            self.endpoint = None
+        if not targets or now < self._next_probe:
+            return
+
+        # Keep using the last successful server and rotate on a timeout.
+        index = targets.index(self._target) if self._target in targets else -1
+        if self._transaction is not None or index == -1:
+            index = (index + 1) % len(targets)
+        self._target = targets[index]
+        self._transaction = os.urandom(12)
+        self._attempts = (self._attempts + 1) % len(targets)
+        self._next_probe = now + (1 if self._attempts else _STUN_REFRESH)
+        try:
+            udp.sendto(_STUN_HEADER.pack(0x0001, 0, _STUN_COOKIE, self._transaction), self._target)
+        except OSError:
+            # Discovery failure leaves the local game socket available.
+            pass
+
+    def receive(self, source, payload, targets):
+        if (payload[4:8] != _STUN_COOKIE_BYTES or payload[0] & 0xc0
+                or (source != self._target and source not in targets)):
+            return False
+        if source == self._target and self._transaction is not None:
+            mapped = _stun_mapped_endpoint(payload, self._transaction)
+            if mapped:
+                now = time.monotonic()
+                self.endpoint = mapped
+                self._transaction = None
+                self._attempts = 0
+                self._next_probe = now + _STUN_REFRESH
+                self._expires = now + _STUN_EXPIRY
+        return True
 
 
 class Multiplayer:
@@ -311,6 +397,31 @@ class Multiplayer:
         self._rooms = {}
         self._reserved_ports = set()
         self._host_count = 0
+        self._stun_targets = ()
+        self._stun_resolver = None
+
+    def _resolve_stun_targets(self):
+        while not self._stopping.is_set():
+            targets = []
+            for name, port in self._hosting["stun_servers"]:
+                try:
+                    targets.extend(result[4] for result in socket.getaddrinfo(
+                        name, port, socket.AF_INET, socket.SOCK_DGRAM))
+                except OSError:
+                    continue
+            if targets:
+                self._stun_targets = tuple(dict.fromkeys(targets))
+            self._stopping.wait(60 if targets else _STUN_REFRESH)
+
+    def _start_stun_resolver(self):
+        with self._changed:
+            if self._stun_resolver is None:
+                resolver = threading.Thread(target=self._resolve_stun_targets, daemon=True)
+                try:
+                    resolver.start()
+                except RuntimeError:
+                    return
+                self._stun_resolver = resolver
 
     def list_servers(self, origin, game):
         servers = [entry for entry in self._external if entry["game"] == game]
@@ -326,7 +437,7 @@ class Multiplayer:
                 **native.get("status", {}),
             })
         with self._changed:
-            servers.extend(room.listing for room in self._rooms.values()
+            servers.extend({**room.listing, **room.public_endpoint} for room in self._rooms.values()
                            if room.listing["game"] == game)
         return servers
 
@@ -388,7 +499,14 @@ class Multiplayer:
                         close_status = (1008, "Match is no longer available")
                     else:
                         target = guest_room.target
-                elif target is None:
+                elif target is not None:
+                    # A public invite for a room on this bridge can use its local socket.
+                    public_endpoint = {"address": target[0], "port": target[1]}
+                    guest_room = next((active for active in self._rooms.values()
+                                       if active.listing["game"] == game and active.public_endpoint == public_endpoint), None)
+                    if guest_room:
+                        target = guest_room.target
+                else:
                     target = self._native.get(game, {}).get("target")
                     if target is None:
                         close_status = (1008, "No native server configured")
@@ -402,6 +520,7 @@ class Multiplayer:
         udp = None
         reserved_port = None
         room_id = None
+        metadata = None
         close_status = (1000, "")
         try:
             ws.connection.settimeout(_RELAY_SOCKET_TIMEOUT)
@@ -419,15 +538,22 @@ class Multiplayer:
                 if (not name or len(name) > 80
                         or not all(" " <= character <= "~" for character in name) or not name.strip()):
                     name = f"Browser {_RELAY_GAME_NAMES[game]}"
-                metadata = {"room": room_id, "joinURL": join_url, "address": address, "port": bound_port}
+                advertised = {"address": address, "port": bound_port}
+                metadata = {
+                    "room": room_id, "joinURL": join_url, **advertised,
+                    "localEndpoint": {"address": self._hosting["local_address"], "port": bound_port},
+                    "publicEndpoint": advertised if _is_public_ipv4(IPv4Address(address)) else None,
+                }
                 listing = {
                     "game": game, "name": name.strip(), "address": address, "port": bound_port,
                     "joinURL": join_url, "hosting": "browser",
                 }
                 local = "127.0.0.1" if bind_address == "0.0.0.0" else bind_address
                 with self._changed:
-                    self._rooms[room_id] = _RelayRoom(listing, (local, bound_port))
-                ws.send(json.dumps(metadata, separators=(",", ":")).encode("utf-8"), opcode=1)
+                    self._rooms[room_id] = _RelayRoom(listing, (local, bound_port), metadata["publicEndpoint"])
+                if self._hosting["stun_servers"]:
+                    self._start_stun_resolver()
+                self._send_room_metadata(ws, metadata)
                 ready_address = address, bound_port
             else:
                 udp.connect(target)
@@ -435,7 +561,7 @@ class Multiplayer:
 
             udp.setblocking(False)
             if ws.send(_relay_frame(2, ready_address)):
-                close_status = self._relay(ws, udp, host, guest_room)
+                close_status = self._relay(ws, udp, guest_room, metadata)
         except (OSError, ValueError):
             close_status = (1011, "UDP socket error")
         finally:
@@ -453,7 +579,15 @@ class Multiplayer:
                 self._connections.discard(ws.connection)
                 self._changed.notify_all()
 
-    def _relay(self, ws, udp, host, guest_room):
+    @staticmethod
+    def _send_room_metadata(ws, metadata):
+        return ws.send(json.dumps(metadata, separators=(",", ":")).encode("utf-8"), opcode=1)
+
+    def _relay(self, ws, udp, guest_room, metadata):
+        host = metadata is not None
+        stun = _RoomStun() if host and self._hosting["stun_servers"] else None
+        fallback_endpoint = metadata["publicEndpoint"] if stun else None
+        observed_endpoint = None
         active_peers = {}
         allowed = self._hosting["allowed_udp"] if host else set()
         packet_second = 0
@@ -475,6 +609,20 @@ class Multiplayer:
                 return 1001, "Host left the match"
 
             now = time.monotonic()
+            if stun:
+                stun.probe(udp, self._stun_targets, now)
+                if stun.endpoint != observed_endpoint:
+                    observed_endpoint = stun.endpoint
+                    endpoint = fallback_endpoint
+                    if observed_endpoint:
+                        mapped_address, mapped_port = observed_endpoint
+                        endpoint = {"address": mapped_address, "port": mapped_port}
+                    if endpoint != metadata["publicEndpoint"]:
+                        with self._changed:
+                            self._rooms[metadata["room"]].public_endpoint = endpoint or {}
+                        metadata["publicEndpoint"] = endpoint
+                        if not self._send_room_metadata(ws, metadata):
+                            break
             if now >= next_ping:
                 if now - ws.last_pong >= 2 * _RELAY_PING_INTERVAL:
                     return 1001, "Connection timed out"
@@ -513,6 +661,12 @@ class Multiplayer:
                 try:
                     payload, source = udp.recvfrom(_RELAY_MAX_DATAGRAM + 1)
                 except BlockingIOError:
+                    continue
+                except (ConnectionRefusedError, ConnectionResetError):
+                    if not stun:
+                        raise
+                    continue
+                if stun and stun.receive(source, payload, self._stun_targets):
                     continue
                 if len(payload) > _RELAY_MAX_DATAGRAM or not allow_packet():
                     continue
@@ -597,6 +751,19 @@ def default_room_address():
         return HOST
 
 
+def stun_servers(value):
+    if value == "auto":
+        return _STUN_DEFAULT_SERVERS
+    if value == "off":
+        return ()
+    pattern = r"([a-zA-Z0-9.-]{1,253})(?::([0-9]{1,5}))?"
+    match = re.fullmatch(pattern, value) if isinstance(value, str) else None
+    if not match:
+        raise ValueError("Set hosting.stunServer to auto, off, or a hostname or IPv4 address with an optional port")
+    name, port = match.groups()
+    return ((name, udp_port(int(port)) if port else 3478),)
+
+
 def load_config(path, port_override):
     config = json.loads(path.read_text(encoding="utf-8-sig")) if path else {}
     directory_only = config.get("directoryOnly", False)
@@ -650,9 +817,11 @@ def load_config(path, port_override):
     hosting = False if directory_only else config.get("hosting", {})
     if hosting is not None and hosting is not False:
         bind = ipv4(hosting.get("bindAddress", "0.0.0.0"))
+        local_address = default_room_address() if bind == "0.0.0.0" else bind
         advertise = hosting.get("advertiseAddress")
+        default_stun = "off" if advertise is not None or IPv4Address(bind).is_loopback else "auto"
         if advertise is None:
-            advertise = default_room_address() if bind == "0.0.0.0" else bind
+            advertise = local_address
         advertise = ipv4(advertise)
         if advertise == "0.0.0.0":
             raise ValueError("Set hosting.advertiseAddress to a reachable IPv4 address")
@@ -663,8 +832,9 @@ def load_config(path, port_override):
                 raise ValueError("hosting.portRange must contain 1–256 ports")
             ports = list(range(start, end + 1))
         hosting = {
-            "bind_address": bind, "advertise_address": advertise, "ports": ports,
+            "bind_address": bind, "local_address": local_address, "advertise_address": advertise, "ports": ports,
             "allowed_udp": {endpoint(entry) for entry in hosting.get("allowedUdp", [])},
+            "stun_servers": stun_servers(hosting.get("stunServer", default_stun)),
         }
 
     return (listen, port), {

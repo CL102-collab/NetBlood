@@ -26,6 +26,10 @@ void connected(int player);
 bool handle(int player, uint8_t type, const uint8_t* data, size_t size);
 // Borrowed address from the local listen host's STUN result, or nullptr.
 const char* stunEndpoint(unsigned& portChanges);
+#ifdef __EMSCRIPTEN__
+// Borrowed local address from the browser bridge, or nullptr.
+const char* localListenEndpoint();
+#endif
 // The STUN-mapped UDP port of either kind of server, or zero when unknown.
 uint16_t stunPort();
 // Numeric IP and port of the server peer on a live client.
