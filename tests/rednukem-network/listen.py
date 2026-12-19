@@ -75,8 +75,8 @@ def check_menu_host(args, root, library, port, games):
     tap(host, KEY_END, KEY_UP, KEY_ENTER, KEY_END, KEY_UP)
     tap(host, KEY_RIGHT, KEY_RIGHT, KEY_RIGHT)
     tap(host, KEY_UP, KEY_RIGHT)  # Enable Instant Hitscan Weapons.
-    # Spawn protection is one row up. Check that the slider stops at 30.
-    tap(host, KEY_UP, *([KEY_RIGHT] * 31))
+    # Spawn Rules -> Spawn Protection. Check that the slider stops at 30.
+    tap(host, KEY_UP, KEY_ENTER, KEY_END, *([KEY_RIGHT] * 31), KEY_ESCAPE)
     # Round Rules -> Level Exit. Enable it and return to the host setup.
     tap(host, KEY_END, KEY_ENTER, KEY_END, KEY_RIGHT, KEY_ESCAPE, KEY_ESCAPE)
 
