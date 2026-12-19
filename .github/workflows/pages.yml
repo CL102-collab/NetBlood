@@ -3,6 +3,11 @@ name: Publish website
 
 'on':
   workflow_dispatch:
+    inputs:
+      refresh_server_list:
+        description: Refresh the browser server list from the configured directory
+        type: boolean
+        default: false
 
 concurrency:
   group: pages
@@ -13,9 +18,12 @@ jobs:
     name: Deploy to GitHub Pages
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: read
       pages: write
       id-token: write
+    env:
+      BUILD_ARTIFACT: netblood-pages-build
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -26,7 +34,36 @@ jobs:
           persist-credentials: false
       - name: Configure GitHub Pages
         uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
+      - name: Restore the site built for this revision
+        if: inputs.refresh_server_list
+        id: restore-site
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY_ID: ${{ github.repository_id }}
+        run: |
+          artifacts=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/artifacts" \
+            -f name="$BUILD_ARTIFACT" -f per_page=100)
+          artifact=$(jq -r --arg sha "$GITHUB_SHA" --argjson repo "$REPOSITORY_ID" '
+            .artifacts | map(select(.expired == false and .workflow_run.head_sha == $sha
+              and .workflow_run.head_repository_id == $repo)) | first // empty
+              | [.id, .workflow_run.id] | @tsv
+          ' <<< "$artifacts")
+          if [[ -z "$artifact" ]]; then
+            exit 0
+          fi
+          read -r artifact_id run_id <<< "$artifact"
+          run_path=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq .path)
+          if [[ "$run_path" != .github/workflows/pages.yml ]]; then
+            exit 0
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$RUNNER_TEMP/previous-site.zip"
+          mkdir -p "$RUNNER_TEMP/netblood-pages"
+          unzip -p "$RUNNER_TEMP/previous-site.zip" artifact.tar | tar -xf - -C "$RUNNER_TEMP/netblood-pages"
+          test -f "$RUNNER_TEMP/netblood-pages/browser/server-list.json"
+          echo 'restored=true' >> "$GITHUB_OUTPUT"
       - name: Build threaded browser games
+        if: steps.restore-site.outputs.restored != 'true'
         env:
           EMSDK_VERSION: 4.0.23
           EMSDK_COMMIT: c0bb220cb6e6f4e0fabb6f6db9efd53390ef5e56
@@ -40,6 +77,7 @@ jobs:
           source "$sdk/emsdk_env.sh"
           make -j"$(nproc)" PLATFORM=WEB web
       - name: Stage browser assets and website
+        if: steps.restore-site.outputs.restored != 'true'
         run: |
           site="$RUNNER_TEMP/netblood-pages"
           browser="$site/browser"
@@ -72,10 +110,20 @@ jobs:
 
           Corresponding source: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA
           EOF
+      - name: Update the browser server list
+        if: inputs.refresh_server_list
+        env:
+          BROWSER_DIRECTORY_URL: ${{ vars.BROWSER_DIRECTORY_URL }}
+        run: |
+          python3 platform/ci/browser-server-list.py --output "$RUNNER_TEMP/netblood-pages/browser/server-list.json"
       - name: Upload the website
         uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0
         with:
+          name: ${{ steps.restore-site.outputs.restored == 'true' && 'github-pages' || env.BUILD_ARTIFACT }}
           path: ${{ runner.temp }}/netblood-pages
+          retention-days: ${{ steps.restore-site.outputs.restored == 'true' && '1' || '90' }}
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: ${{ steps.restore-site.outputs.restored == 'true' && 'github-pages' || env.BUILD_ARTIFACT }}
