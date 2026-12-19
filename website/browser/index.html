@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Play NetBlood in your browser</title>
-  <link rel="stylesheet" href="./launcher.css?v=3">
-  <script type="module" src="./launcher.js?v=6"></script>
+  <link rel="stylesheet" href="./launcher.css?v=4">
+  <script type="module" src="./launcher.js?v=7"></script>
 </head>
 <body>
   <main>
@@ -112,7 +112,16 @@
           <input id="invite-url" type="url" readonly>
           <button id="copy-invite" type="button">Copy</button>
         </div>
-        <p id="native-address" class="hint" hidden></p>
+        <dl class="invite-addresses" aria-live="polite">
+          <div id="public-address-field" hidden>
+            <dt>Public UDP address</dt>
+            <dd id="public-address"></dd>
+          </div>
+          <div id="local-address-field" hidden>
+            <dt>Local UDP address</dt>
+            <dd id="local-address"></dd>
+          </div>
+        </dl>
       </div>
       <div id="game-screen">
         <canvas id="canvas" tabindex="0" aria-label="Game screen"></canvas>

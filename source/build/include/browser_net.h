@@ -4,6 +4,11 @@
 #include <cstddef>
 
 #ifdef __EMSCRIPTEN__
+struct _ENetAddress;
+
+// Read the bridge's current host addresses. A zero public port means unavailable.
+bool browserNetGetHostAddresses(int socket, _ENetAddress& local, _ENetAddress& publicAddress);
+
 // Associate the selected server's IPv4:port with its browser transport.
 bool browserNetSetJoinTarget(const char *endpoint, const char *url);
 

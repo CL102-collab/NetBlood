@@ -24,6 +24,9 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "mmulti.h"
 #include "pragmas.h"
 #ifndef NETCODE_DISABLE
+#ifdef __EMSCRIPTEN__
+#include "browser_net.h"
+#endif
 #include "enet.h"
 #include "net_join_auth.h"
 #include "netrcon.h"
@@ -365,6 +368,12 @@ uint32_t stunLookupFailedAt = 0;
 std::string stunSetupError, stunLastStatus, stunLastError, serverPublicEndpoint, advertisedPublicEndpoint;
 int stunEndpointColorIndex = 0;
 constexpr char PublicEndpointScheme[] = "netblood://";
+#ifdef __EMSCRIPTEN__
+constexpr uint32_t kBrowserStunPollInterval = 250;
+uint32_t browserStunLastPoll = 0;
+uint16_t browserStunLastPort = 0;
+std::string browserLocalEndpoint;
+#endif
 
 netmaster::ServerInfo masterServerInfo()
 {
@@ -514,6 +523,10 @@ void beginStunLookup(uint32_t now)
 
 std::string currentStunStatus()
 {
+#ifdef __EMSCRIPTEN__
+    if (netIsServer())
+        return serverPublicEndpoint.empty() ? "no public address from the browser bridge" : "mapped by the browser bridge";
+#endif
     if (stunLookup) return stunSetupError.empty() ? "resolving STUN servers" : "retrying STUN DNS lookup";
     if (stunLookupRetry) return "STUN DNS unavailable (retry pending)";
     if (!stunSetupError.empty()) return "STUN discovery unavailable";
@@ -525,12 +538,7 @@ std::string currentStunError() { return stunSetupError.empty() ? stun.error() : 
 void startStun()
 {
 #ifdef __EMSCRIPTEN__
-    // The browser service owns the UDP socket and publishes its public address.
-    if (netIsServer() && host && host->address.port)
-    {
-        serverPublicEndpoint = PublicEndpointScheme + numericEndpoint(host->address);
-        masterServer.setPublicPort(host->address.port);
-    }
+    browserStunLastPoll = timerGetTicks() - kBrowserStunPollInterval;
 #else
     if (!netIsServer() || !*gNetStunServer || !Bstrcasecmp(gNetStunServer, "off")) return;
     std::vector<neturi::Endpoint> names;
@@ -570,7 +578,27 @@ void startStun()
 
 void updateStun()
 {
-#ifndef __EMSCRIPTEN__
+#ifdef __EMSCRIPTEN__
+    if (!netIsServer()) return;
+    uint32_t const now = timerGetTicks();
+    if (now - browserStunLastPoll < kBrowserStunPollInterval) return;
+    browserStunLastPoll = now;
+
+    ENetAddress local{}, mapped{};
+    bool const available = browserNetGetHostAddresses(host->socket, local, mapped);
+    browserLocalEndpoint = available ? numericEndpoint(local) : "";
+    uint16_t const port = available ? mapped.port : 0;
+    masterServer.setPublicPort(port);
+    if (port)
+    {
+        if (browserStunLastPort && browserStunLastPort != port)
+            stunEndpointColorIndex = (stunEndpointColorIndex + 1) % kNetStunEndpointColors;
+        browserStunLastPort = port;
+        serverPublicEndpoint = PublicEndpointScheme + numericEndpoint(mapped);
+    }
+    else
+        serverPublicEndpoint.clear();
+#else
     uint32_t const now = timerGetTicks();
     if (stunLookupRetry && now - stunLookupFailedAt >= 30000) beginStunLookup(now);
     if (stunLookup)
@@ -3470,11 +3498,25 @@ const char* netGetListenStunEndpoint(int* colorIndex)
     return nullptr;
 #endif
 }
+#ifdef __EMSCRIPTEN__
+const char* netGetListenLocalEndpoint()
+{
+#ifndef NETCODE_DISABLE
+    if (netIsServer() && !gDedicated && !demoPlayback && !browserLocalEndpoint.empty())
+        return browserLocalEndpoint.c_str();
+#endif
+    return nullptr;
+}
+#endif
 std::string netGetScoreboardEndpoint(int& colorIndex)
 {
     colorIndex = 0;
     if (const char* endpoint = netGetListenStunEndpoint(&colorIndex))
         return endpoint;
+#ifdef __EMSCRIPTEN__
+    if (const char* endpoint = netGetListenLocalEndpoint())
+        return endpoint;
+#endif
 #ifndef NETCODE_DISABLE
     // A client displays the connected peer's endpoint, which may differ from the advertised STUN mapping.
     if (!demoPlayback && netIsClient() && serverPeer && serverPeer->state == ENET_PEER_STATE_CONNECTED)
@@ -3962,6 +4004,11 @@ void netDeinitialize(void)
     stunSetupError.clear();
     serverPublicEndpoint.clear();
     stunEndpointColorIndex = 0;
+#ifdef __EMSCRIPTEN__
+    browserStunLastPoll = 0;
+    browserStunLastPort = 0;
+    browserLocalEndpoint.clear();
+#endif
     advertisedPublicEndpoint.clear();
     stunLastStatus.clear();
     stunLastError.clear();

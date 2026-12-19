@@ -24,8 +24,9 @@ Linux or macOS run:
 | `native`, `servers` | Native game listings. `native` defines UDP endpoints bridged by this service. `servers` advertises browser-direct native hosts or hosts with an existing WebSocket endpoint. |
 | `directoryOnly` | Run just the server directory. It can run without the WebAssembly build. |
 | `hosting.bindAddress` | Local IPv4 address where the service binds UDP sockets for browser hosts. |
-| `hosting.advertiseAddress` | IPv4 address that guests use to reach the UDP socket. Set it explicitly for public hosting or to select a specific LAN interface. |
+| `hosting.advertiseAddress` | IPv4 address to advertise when STUN is disabled or no mapping is available. Set it for a manually forwarded port or to select a LAN interface. |
 | `hosting.portRange` | Inclusive UDP port range to use for browser-hosted games. The operating system chooses a port when the range is omitted. |
+| `hosting.stunServer` | Use `auto` for Google's public STUN servers, `off` to disable discovery, or a hostname or IPv4 address with an optional port (default `3478`). Defaults to `auto` unless `advertiseAddress` is set or the UDP socket binds to loopback. |
 | `hosting.allowedUdp` | Extra outbound UDP destinations for browser hosts, listed as `{ "address": "IPv4", "port": 27900 }`. Replies to incoming peers are permitted by default. |
 
 The script serves its own directory. When migrating a configuration from the
@@ -111,12 +112,20 @@ that origin to `allowedOrigins`. The public service bridges only the native
 targets configured by its operator.
 
 For browser-hosted matches, the host tab runs the game and the service binds
-the UDP socket. Browser guests can use the invitation link to join over the
-service's WebSocket. Native guests use the advertised IPv4 address and port.
-To accept native guests over the internet, bind to a reachable interface or
-`0.0.0.0`, advertise the public IPv4 address, and open or forward the chosen
-UDP `hosting.portRange` to the service. The room closes when the host
-disconnects.
+the UDP socket. Browser guests can join over the service's WebSocket using
+the invitation link. The room closes when the host disconnects.
+
+The bridge asks STUN for the public IPv4 address and mapped UDP port using
+the room's game socket. The public endpoint appears in the server directory,
+the game, and invitations from the local launcher. Guests opening a local
+launcher invitation use their own launcher's UDP bridge. The LAN address
+is also listed for guests on the same network. The bridge refreshes the
+mapping about every 10 seconds and falls back to the configured or LAN
+address if it expires. A router or ISP can still block incoming UDP to a
+mapped endpoint. For manual port forwarding, bind the bridge to a reachable
+interface or `0.0.0.0`, set `hosting.advertiseAddress` to the public IPv4
+address, and forward the chosen `hosting.portRange` to the same UDP ports on
+the bridge.
 
 For GameSpy listings of browser rooms in the native server browser, set the
 game's `MasterGameName`, `MasterGameCipher`, and `MasterServers`. Use numeric

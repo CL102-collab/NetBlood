@@ -204,6 +204,24 @@ button:disabled, select:disabled, input:disabled {
   flex: 1 1 16rem;
 }
 
+.invite-addresses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .6rem 2rem;
+  margin: .25rem 0 0;
+}
+
+.invite-addresses dt {
+  color: var(--muted);
+  font-weight: 650;
+}
+
+.invite-addresses dd {
+  margin: 0;
+  font: 650 clamp(1.2rem, 4vw, 1.55rem)/1.25 ui-monospace, monospace;
+  overflow-wrap: anywhere;
+}
+
 #game-screen {
   display: grid;
   place-items: center;

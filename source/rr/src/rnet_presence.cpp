@@ -4,6 +4,7 @@
 #include "rnet_uri.h"
 #include "../../blood/src/discord_rpc.h"
 #include "../../blood/src/netstun_client.h"
+#include "browser_net.h"
 #include "duke3d.h"
 #include "cmdline.h"
 #include "grpscan.h"
@@ -157,6 +158,12 @@ int settingCommand(osdcmdptr_t args)
 }
 
 #ifndef NETCODE_DISABLE
+#ifdef __EMSCRIPTEN__
+constexpr uint32_t kBrowserStunPollInterval = 250;
+uint32_t browserStunLastPoll = 0;
+uint16_t browserStunLastPort = 0;
+std::string browserLocalEndpoint;
+#endif
 netstun::Client stun;
 struct Lookup
 {
@@ -257,6 +264,10 @@ void beginLookup(uint32_t now)
 }
 std::string stunStatus()
 {
+#ifdef __EMSCRIPTEN__
+    if (rnet::server())
+        return discoveredUri.empty() ? "no public address from the browser bridge" : "mapped by the browser bridge";
+#endif
     if (lookup) return "resolving STUN servers";
     if (retryLookup) return "DNS unavailable; retry pending";
     if (!setupError.empty()) return "unavailable";
@@ -276,9 +287,7 @@ uri::Endpoint numericEndpoint(ENetAddress address)
 void startDiscovery()
 {
 #ifdef __EMSCRIPTEN__
-    // The browser service owns this socket, so the bound address is public.
-    if (attached && rnet::server() && attached->address.port)
-        discoveredUri = uri::format(numericEndpoint(attached->address));
+    browserStunLastPoll = timerGetTicks() - kBrowserStunPollInterval;
 #else
     if (!attached || !rnet::server() || equal(stunServer, "off")) return;
     lookupNames.clear();
@@ -309,8 +318,24 @@ void startDiscovery()
 }
 void updateDiscovery()
 {
-#ifndef __EMSCRIPTEN__
     const uint32_t now = timerGetTicks();
+#ifdef __EMSCRIPTEN__
+    if (now - browserStunLastPoll < kBrowserStunPollInterval) return;
+    browserStunLastPoll = now;
+
+    ENetAddress local{}, mapped{};
+    bool const available = browserNetGetHostAddresses(attached->socket, local, mapped);
+    browserLocalEndpoint = available ? uri::address(numericEndpoint(local)) : "";
+    if (available && mapped.port)
+    {
+        if (browserStunLastPort && browserStunLastPort != mapped.port)
+            ++discoveredPortChanges;
+        browserStunLastPort = mapped.port;
+        discoveredUri = uri::format(numericEndpoint(mapped));
+    }
+    else
+        discoveredUri.clear();
+#else
     if (retryLookup && now - retryAt >= 30000) beginLookup(now);
     if (lookup)
     {
@@ -711,6 +736,11 @@ void detachHost()
     lookupNames.clear();
     retryLookup = false;
     setupError.clear();
+#ifdef __EMSCRIPTEN__
+    browserStunLastPoll = 0;
+    browserStunLastPort = 0;
+    browserLocalEndpoint.clear();
+#endif
 #endif
     attached = nullptr;
     previousIntercept = nullptr;
@@ -793,11 +823,21 @@ const char* stunEndpoint(unsigned& portChanges)
     portChanges = discoveredPortChanges;
     return discoveredUri.c_str() + (sizeof("rednukem://") - 1);
 }
+#ifdef __EMSCRIPTEN__
+const char* localListenEndpoint()
+{
+#ifndef NETCODE_DISABLE
+    if (rnet::server() && !rnet::dedicated() && !rnet::playback() && ud.recstat != 2 && !browserLocalEndpoint.empty())
+        return browserLocalEndpoint.c_str();
+#endif
+    return nullptr;
+}
+#endif
 uint16_t stunPort()
 {
 #if defined(__EMSCRIPTEN__) && !defined(NETCODE_DISABLE)
-    if (rnet::server() && attached)
-        return attached->address.port;
+    if (rnet::server() && !discoveredUri.empty())
+        return browserStunLastPort;
 #elif !defined(NETCODE_DISABLE)
     ENetAddress address{};
     if (rnet::server() && stun.discoveredAddress(address) &&

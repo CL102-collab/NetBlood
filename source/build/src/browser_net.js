@@ -39,9 +39,22 @@ addToLibrary({
             return ip + ':' + port;
         },
 
+        validIPv4Endpoint(entry) {
+            if (typeof entry?.address !== 'string' || !Number.isInteger(entry.port) ||
+                entry.port < 1 || entry.port > 65535) return false;
+            const ip = entry.address.split('.');
+            return ip.length === 4 && ip.every(octet => /^(?:0|[1-9]\d{0,2})$/.test(octet) && Number(octet) <= 255);
+        },
+
+        writeIPv4Endpoint(endpoint, address) {
+            HEAPU8.set(endpoint.address.split('.').map(Number), address);
+            HEAPU8[address + 4] = endpoint.port >> 8;
+            HEAPU8[address + 5] = endpoint.port & 255;
+        },
+
         publishHost(state) {
-            if (!state.host || !state.bound || !state.room || state.published) return;
-            state.published = true;
+            if (!state.host || !state.bound || !state.room || state.published === state.room) return;
+            state.published = state.room;
             NBNet.config().onHosted?.({
                 ...state.room,
                 address: Array.from(state.bound.subarray(0, 4)).join('.'),
@@ -134,8 +147,23 @@ addToLibrary({
                     try {
                         const info = JSON.parse(event.data);
                         const joinURL = NBNet.websocketURL(info.joinURL);
-                        if (joinURL && typeof info.room === 'string')
-                            state.room = { room: info.room, joinURL };
+                        const {room, localEndpoint, publicEndpoint} = info;
+                        if (!joinURL || typeof room !== 'string') return;
+                        if (localEndpoint !== undefined && !NBNet.validIPv4Endpoint(localEndpoint)) return;
+                        if (publicEndpoint != null && !NBNet.validIPv4Endpoint(publicEndpoint)) return;
+
+                        const previous = state.room;
+                        if (previous) {
+                            if (previous.room !== room || previous.joinURL !== joinURL) return;
+                            if (previous.localEndpoint?.address === localEndpoint?.address &&
+                                previous.localEndpoint?.port === localEndpoint?.port &&
+                                previous.publicEndpoint?.address === publicEndpoint?.address &&
+                                previous.publicEndpoint?.port === publicEndpoint?.port) return;
+                        }
+
+                        state.room = {room, joinURL};
+                        if (localEndpoint !== undefined) state.room.localEndpoint = localEndpoint;
+                        if (publicEndpoint !== undefined) state.room.publicEndpoint = publicEndpoint;
                     } catch {
                         return;
                     }
@@ -168,11 +196,7 @@ addToLibrary({
             const clean = value => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 128);
             const count = value => Number.isInteger(value) && value >= 0 && value <= 255 ? value : 0;
             for (const entry of entries.slice(0, 1024)) {
-                if (!entry || typeof entry.address !== 'string') continue;
-                const ip = entry.address.split('.');
-                if (ip.length !== 4 || ip.some(octet => !/^(?:0|[1-9]\d{0,2})$/.test(octet) || Number(octet) > 255))
-                    continue;
-                if (!Number.isInteger(entry.port) || entry.port < 1 || entry.port > 65535) continue;
+                if (!NBNet.validIPv4Endpoint(entry)) continue;
                 const endpoint = entry.address + ':' + entry.port;
                 const joinURL = entry.transport === 'direct' ? 'direct' : NBNet.websocketURL(entry.joinURL);
                 if (!joinURL || joinURL.length > 2048) continue;
@@ -223,6 +247,21 @@ addToLibrary({
         if (!state || state.failed) return -1;
         if (!state.bound) return 0;
         HEAPU8.set(state.bound, address);
+        return 1;
+    },
+
+    nb_web_udp_host_addresses__deps: ['$NBNet'],
+    nb_web_udp_host_addresses__sig: 'iii',
+    nb_web_udp_host_addresses__proxy: 'sync',
+    nb_web_udp_host_addresses(id, address) {
+        const state = NBNet.sockets.get(id);
+        if (!state?.host || state.failed || !state.bound || !state.room) return 0;
+        if (state.room.localEndpoint) NBNet.writeIPv4Endpoint(state.room.localEndpoint, address);
+        else HEAPU8.set(state.bound, address);
+
+        const publicAddress = address + state.bound.length;
+        if (state.room.publicEndpoint) NBNet.writeIPv4Endpoint(state.room.publicEndpoint, publicAddress);
+        else HEAPU8.fill(0, publicAddress, publicAddress + state.bound.length);
         return 1;
     },
 

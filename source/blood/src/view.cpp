@@ -1996,20 +1996,36 @@ void viewDrawListenStunEndpoint()
 {
     if (!gGameStarted || numplayers != 1 || gInputMode != INPUT_MODE_0
         || gGameMenuMgr.m_bActive || OSD_GetRowsCur() > 0) return;
-    int colorIndex;
+    int colorIndex = 0;
     const char *endpoint = netGetListenStunEndpoint(&colorIndex);
+#ifdef __EMSCRIPTEN__
+    const char *localEndpoint = netGetListenLocalEndpoint();
+    if (!endpoint && !localEndpoint) return;
+#else
     if (!endpoint) return;
-
-    char message[96];
-    Bsnprintf(message, sizeof(message), "Listening at %s", endpoint);
-    int const length = int(Bstrlen(message));
+#endif
     int const scale = std::max(1, std::min(xdim / 320, ydim / 200));
-    bool const small = (length * 8 + 2) * scale > xdim;
-    int const x = (xdim - length * (small ? 4 : 8) * scale) / 2;
-    int const y = (ydim - 8 * scale) / 2;
+    auto drawLine = [scale](const char *label, const char *address, int y, uint32_t color)
+    {
+        char message[96];
+        Bsnprintf(message, sizeof(message), "%s %s", label, address);
+        int const length = int(Bstrlen(message));
+        bool const small = (length * 8 + 2) * scale > xdim;
+        int const x = (xdim - length * (small ? 4 : 8) * scale) / 2;
+        scoreboardText(message, x + scale, y + scale, scale, 0x000000, small);
+        scoreboardEndpointText(message, x, y, scale, color, small);
+    };
     scoreboardCanvasBegin();
-    scoreboardText(message, x + scale, y + scale, scale, 0x000000, small);
-    scoreboardEndpointText(message, x, y, scale, endpointPortColors[colorIndex], small);
+#ifdef __EMSCRIPTEN__
+    int const lineSpacing = 12 * scale;
+    int const y = (ydim - 8 * scale - (endpoint && localEndpoint ? lineSpacing : 0)) / 2;
+    if (endpoint)
+        drawLine("Public UDP", endpoint, y, endpointPortColors[colorIndex]);
+    if (localEndpoint)
+        drawLine("Local UDP", localEndpoint, y + (endpoint ? lineSpacing : 0), endpointPortColors[0]);
+#else
+    drawLine("Listening at", endpoint, (ydim - 8 * scale) / 2, endpointPortColors[colorIndex]);
+#endif
     scoreboardCanvasEnd();
     viewUpdatePages();
 }
@@ -2023,7 +2039,13 @@ bool viewDrawScoreboard()
     if (!displayScoreboard || gGameOptions.nGameType == kGameTypeSinglePlayer || OSD_GetRowsCur() > 0)
         return false;
     int endpointColor;
-    std::string const endpoint = netGetScoreboardEndpoint(endpointColor);
+    std::string endpoint = netGetScoreboardEndpoint(endpointColor);
+#ifdef __EMSCRIPTEN__
+    if (netGetListenStunEndpoint())
+        endpoint.insert(0, "Public UDP ");
+    else if (netGetListenLocalEndpoint())
+        endpoint.insert(0, "Local UDP ");
+#endif
     bool const hasEndpoint = !endpoint.empty();
     bool const hasFooter = !intermission || hasEndpoint;
     auto rows = netGetScoreboard().rows;
