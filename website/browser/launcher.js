@@ -1,5 +1,5 @@
 import {createBrowserAudio} from "./audio.js";
-import {loadGameFiles, remember, remembered} from "./game-files.js?v=2";
+import {loadGameFiles, MissingGameFilesError, remember, remembered} from "./game-files.js?v=3";
 import {connectNative} from "./native-transport.js";
 
 const launcherURL = new URL(import.meta.url);
@@ -15,6 +15,8 @@ const renderer = byId("renderer");
 const resolution = byId("resolution");
 const mode = byId("mode");
 const folderName = byId("folder-name");
+const pickMissingFiles = byId("pick-missing-files");
+const missingFilesInput = byId("missing-files");
 const joinControls = byId("join-controls");
 const joinURL = byId("join-url");
 const servers = byId("servers");
@@ -42,6 +44,7 @@ const listedEndpoints = new Map();
 let directoryRequest;
 let directNative = false;
 let bridgeInvite = false;
+let missingFilesSelection;
 
 function isLoopbackHost(hostname) {
   return hostname === "127.0.0.1" || hostname === "localhost";
@@ -75,7 +78,43 @@ function showStatus(element, message, error = false) {
 }
 
 function showFolder() {
-  folderName.textContent = folders.get(game.value)?.name ?? "No folder selected";
+  folderName.textContent = folders.get(game.value)?.directory.name ?? "No folder selected";
+}
+
+function clearMissingFilesSelection() {
+  missingFilesSelection = undefined;
+  pickMissingFiles.hidden = true;
+  missingFilesInput.value = "";
+}
+
+function showMissingFiles(error, selectedGame, folder) {
+  missingFilesSelection = {game: selectedGame, folder, missing: error.files};
+  missingFilesInput.accept = [...new Set(error.files.map(name => name.slice(name.lastIndexOf("."))))].join(",");
+  pickMissingFiles.hidden = false;
+  showStatus(startStatus, error.message + " If the files are in the folder, choose them directly.", true);
+}
+
+function importMissingFiles() {
+  const selection = missingFilesSelection;
+  if (!selection || selection.game !== game.value || folders.get(selection.game) !== selection.folder) {
+    return;
+  }
+  const files = Array.from(missingFilesInput.files).filter(file => selection.missing.includes(file.name.toLowerCase()));
+  missingFilesInput.value = "";
+  const missing = selection.missing.filter(name => !files.some(file => file.name.toLowerCase() === name));
+  if (files.length) {
+    selection.folder.files.push(...files);
+    void remember("folder-" + selection.game, selection.folder)
+      .catch(error => console.warn("Could not remember the selected game files.", error));
+  }
+  if (missing.length) {
+    selection.missing = missing;
+    showStatus(startStatus, "Choose " + missing.join(", ") + " from the selected game folder.", true);
+  } else {
+    clearMissingFilesSelection();
+    showStatus(startStatus, "Required game files selected. Press Play to start.");
+    byId("play").focus();
+  }
 }
 
 function supportsWebGL2() {
@@ -351,11 +390,13 @@ function showInvite(selectedGame, room) {
 async function pickFolder() {
   const selectedGame = game.value;
   try {
-    const handle = await window.showDirectoryPicker({id: "netblood-" + selectedGame, mode: "readwrite"});
-    folders.set(selectedGame, handle);
+    const directory = await window.showDirectoryPicker({id: "netblood-" + selectedGame, mode: "readwrite"});
+    const folder = {directory, files: []};
+    folders.set(selectedGame, folder);
+    clearMissingFilesSelection();
     showStatus(startStatus, "");
     try {
-      await remember("folder-" + selectedGame, handle);
+      await remember("folder-" + selectedGame, folder);
     } finally {
       showFolder();
     }
@@ -370,12 +411,13 @@ async function launch(event) {
   event.preventDefault();
   const selectedGame = game.value;
   const selectedMode = mode.value;
-  const handle = folders.get(selectedGame);
-  if (!handle) {
+  const folder = folders.get(selectedGame);
+  if (!folder) {
     showStatus(startStatus, "Choose the game data folder first.", true);
     byId("pick-folder").focus();
     return;
   }
+  const {directory, files: selectedFiles} = folder;
 
   const [width, height] = resolution.value.split("x").map(Number);
   const selectedRenderer = renderer.value;
@@ -396,6 +438,7 @@ async function launch(event) {
   let ended = false;
   let saveFailed = false;
   let webgpuError;
+  let engineError;
   const keyboard = navigator.keyboard;
   const canLockKeys = document.fullscreenEnabled && typeof keyboard?.lock === "function";
   const windowedHint = "Rebind Crouch in the game’s controls to avoid Ctrl+W in windowed play.";
@@ -521,7 +564,7 @@ async function launch(event) {
 
     controls.disabled = true;
     browserAudio = createBrowserAudio({onError: message => console.warn(message)});
-    if (await handle.requestPermission({mode: "readwrite"}) !== "granted") {
+    if (await directory.requestPermission({mode: "readwrite"}) !== "granted") {
       throw new Error("Allow read and write access to the selected game folder.");
     }
     void remember("settings", settings => ({...settings, game: selectedGame, width, height}))
@@ -531,8 +574,9 @@ async function launch(event) {
     const moduleURL = new URL(buildPath + gameModules[selectedGame], import.meta.url);
     // Bypass engine files cached by bundles that predate no-store.
     moduleURL.searchParams.set("v", siteConfig.buildRevision || "5");
-    const [files, module] = await Promise.all([loadGameFiles(selectedGame, handle), import(moduleURL.href)]);
+    const [files, module] = await Promise.all([loadGameFiles(selectedGame, directory, selectedFiles), import(moduleURL.href)]);
 
+    clearMissingFilesSelection();
     showStatus(startStatus, "Starting the game…");
     canvas.width = width;
     canvas.height = height;
@@ -566,8 +610,16 @@ async function launch(event) {
         saveTimer = setInterval(saveWhilePlaying, 1000);
         document.addEventListener("visibilitychange", saveWhilePlaying);
       }],
+      printErr: message => {
+        console.error(message);
+        const detail = /\b(?:ERROR|FATAL)\s*\|\s*(.+)/.exec(message)?.[1];
+        if (detail) {
+          engineError = detail;
+        }
+      },
       onWebGPUError: message => { webgpuError = message; },
-      onExit: code => void finish(code === 0 ? "Game ended." : "Game exited with code " + code + ".",
+      onExit: code => void finish(code === 0 ? "Game ended." : "Game exited with code " + code + "." +
+        (engineError ? " " + engineError : ""),
         code !== 0 || Boolean(webgpuError)),
       onAbort: error => void finish("The game stopped. " + error, true),
     });
@@ -592,7 +644,11 @@ async function launch(event) {
     } else {
       browserAudio?.close();
       controls.disabled = false;
-      showStatus(startStatus, error.message, true);
+      if (error instanceof MissingGameFilesError) {
+        showMissingFiles(error, selectedGame, folder);
+      } else {
+        showStatus(startStatus, error.message, true);
+      }
     }
   }
 }
@@ -678,8 +734,10 @@ async function initialize() {
       remembered("settings"), remembered("folder-blood"), remembered("folder-duke"),
     ]);
     settings = savedSettings;
-    folders.set("blood", bloodFolder);
-    folders.set("duke", dukeFolder);
+    for (const [name, folder] of [["blood", bloodFolder], ["duke", dukeFolder]]) {
+      // Older launchers stored only the directory handle.
+      folders.set(name, folder?.kind === "directory" ? {directory: folder, files: []} : folder);
+    }
   } catch {
     showStatus(startStatus, "This browser could not restore saved folders and settings.", true);
   }
@@ -733,8 +791,14 @@ async function initialize() {
 }
 
 byId("pick-folder").addEventListener("click", pickFolder);
+pickMissingFiles.addEventListener("click", () => missingFilesInput.click());
+missingFilesInput.addEventListener("change", importMissingFiles);
 byId("refresh-servers").addEventListener("click", refreshServers);
 game.addEventListener("change", () => {
+  if (missingFilesSelection) {
+    clearMissingFilesSelection();
+    showStatus(startStatus, "");
+  }
   showFolder();
   selectEndpoint("");
   updateMode();

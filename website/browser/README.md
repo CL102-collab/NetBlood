@@ -86,9 +86,12 @@ browser's remembered folder and settings.
 
 Choose **Blood** or **Duke Nukem 3D**, then select the extracted game-data
 folder. Blood expects the files from Blood 1.21, and Duke Nukem 3D can use
-`DUKE3D.GRP` from Atomic Edition 1.5. The launcher checks which graphics APIs
-the browser can use. It defaults to **WebGL 2 (hardware)** when available and
-to **Software** otherwise. It restores your saved choice when it is available.
+`DUKE3D.GRP` from Atomic Edition 1.5. If the launcher offers **Choose missing
+files**, select the named files directly from your game folder. Chrome and Edge
+can hide `BLOOD.INI` from the directory listing on Windows. The launcher checks
+which graphics APIs the browser can use. It defaults to **WebGL 2 (hardware)**
+when available and to **Software** otherwise. It restores your saved choice
+when it is available.
 Choose a resolution, then select **Play**. The browser remembers the selected
 directory for each game and may ask you to renew access when you return.
 
@@ -112,7 +115,10 @@ Crouch to a key other than Ctrl in the game's controls.
 
 Game data stays on your device. The launcher writes the game's settings, saved
 games, demos, screenshots, and other generated files to `.config` in the
-selected folder. Use the game's Quit command to finish writing pending changes
+selected folder. The browser package stores its settings as `.cfg.txt` files
+for compatibility with Windows browsers. Existing `.cfg` settings are loaded
+when the browser can read them and there is no corresponding `.cfg.txt` file.
+Use the game's Quit command to finish writing pending changes
 before closing the tab.
 
 ## Multiplayer

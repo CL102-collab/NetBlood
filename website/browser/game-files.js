@@ -1,9 +1,20 @@
 const gameRoot = "/game";
 const configRoot = gameRoot + "/.config";
+// Chromium can block local .cfg files on Windows. Store the games' own
+// preferences as text files while keeping their original names in MEMFS.
+const preferenceFiles = new Set(["nblood.cfg", "nblood_cvars.cfg", "rednukem.cfg", "settings.cfg"]);
 const requiredFiles = {
-  blood: ["blood.rff", "sounds.rff"],
+  blood: ["blood.rff", "sounds.rff", "blood.ini"],
   duke: ["duke3d.grp"],
 };
+
+export class MissingGameFilesError extends Error {
+  constructor(directory, files) {
+    super(`Could not find ${files.join(", ")} in “${directory.name}”. Choose the extracted game data folder.`);
+    this.name = "MissingGameFilesError";
+    this.files = files;
+  }
+}
 
 let databasePromise;
 
@@ -44,8 +55,8 @@ export async function remember(key, valueOrUpdate) {
   });
 }
 
-async function readFiles(directory, prefix = "", ignoreConfig = false, entries = []) {
-  for await (const [name, handle] of directory.entries()) {
+async function readFiles(handles, prefix = "", ignoreConfig = false, entries = []) {
+  for await (const [name, handle] of handles) {
     if (ignoreConfig && !prefix && name === ".config") {
       continue;
     }
@@ -53,7 +64,7 @@ async function readFiles(directory, prefix = "", ignoreConfig = false, entries =
     const path = prefix + name;
     if (handle.kind === "directory") {
       entries.push({path, kind: "directory"});
-      await readFiles(handle, path + "/", false, entries);
+      await readFiles(handle.entries(), path + "/", false, entries);
     } else {
       const file = await handle.getFile();
       entries.push({path, kind: "file", data: new Uint8Array(await file.arrayBuffer())});
@@ -62,22 +73,59 @@ async function readFiles(directory, prefix = "", ignoreConfig = false, entries =
   return entries;
 }
 
-export async function loadGameFiles(game, directory) {
+async function findGameFile(directory, name) {
+  for (const spelling of [name, name.toUpperCase()]) {
+    try {
+      return await directory.getFileHandle(spelling);
+    } catch (error) {
+      // Chromium can omit a required file from a directory's entries and reject its name on lookup.
+      const blockedName = error.name === "TypeError" && /\bName is not allowed\.?$/.test(error.message);
+      if (!blockedName && error.name !== "NotFoundError" && error.name !== "TypeMismatchError") {
+        throw error;
+      }
+    }
+  }
+  return null;
+}
+
+async function getGameFileHandles(game, directory, supplementalFiles) {
+  const handles = new Map();
   const names = new Set();
   for await (const [name, handle] of directory.entries()) {
+    handles.set(name, handle);
     if (handle.kind === "file") {
       names.add(name.toLowerCase());
     }
   }
 
-  const missing = requiredFiles[game].filter(name => !names.has(name));
+  const supplemental = new Map(Array.from(supplementalFiles, file => [file.name.toLowerCase(), file]));
+  const missing = [];
+  for (const name of requiredFiles[game]) {
+    if (names.has(name)) {
+      continue;
+    }
+    const handle = await findGameFile(directory, name);
+    const file = supplemental.get(name);
+    if (handle) {
+      handles.set(handle.name, handle);
+    } else if (file) {
+      handles.set(file.name, {kind: "file", getFile: () => file});
+    } else {
+      missing.push(name);
+    }
+  }
+  return {handles, missing};
+}
+
+export async function loadGameFiles(game, directory, supplementalFiles = []) {
+  const {handles, missing} = await getGameFileHandles(game, directory, supplementalFiles);
   if (missing.length) {
-    throw new Error("Choose the folder containing " + missing.join(", ") + ".");
+    throw new MissingGameFilesError(directory, missing);
   }
 
   const config = await directory.getDirectoryHandle(".config", {create: true});
-  const gameFiles = await readFiles(directory, "", true);
-  const configFiles = await readFiles(config);
+  const gameFiles = await readFiles(handles, "", true);
+  const {configFiles, legacyPreferences} = await readConfigFiles(config);
 
   return {
     mount(fs) {
@@ -95,9 +143,28 @@ export async function loadGameFiles(game, directory) {
       }
 
       fs.chdir(configRoot);
-      return new GameSaves(fs, config);
+      return new GameSaves(fs, config, legacyPreferences);
     },
   };
+}
+
+async function readConfigFiles(directory) {
+  const files = new Map();
+  const legacyPreferences = new Set();
+  for (const entry of await readFiles(directory.entries())) {
+    const preference = entry.path.endsWith(".txt") ? entry.path.slice(0, -4) : "";
+    if (entry.kind === "file" && preferenceFiles.has(preference)) {
+      files.set(preference, {...entry, path: preference});
+    } else {
+      if (entry.kind === "file" && preferenceFiles.has(entry.path)) {
+        legacyPreferences.add(entry.path);
+      }
+      if (!files.has(entry.path)) {
+        files.set(entry.path, entry);
+      }
+    }
+  }
+  return {configFiles: [...files.values()], legacyPreferences};
 }
 
 function scan(fs, parent = "", entries = new Map()) {
@@ -129,9 +196,10 @@ async function resolveDirectory(root, parts, create = false) {
 }
 
 class GameSaves {
-  constructor(fs, directory) {
+  constructor(fs, directory, legacyPreferences) {
     this.fs = fs;
     this.directory = directory;
+    this.legacyPreferences = legacyPreferences;
     this.saved = scan(fs);
     this.pending = null;
   }
@@ -181,7 +249,7 @@ class GameSaves {
       } else {
         const name = parts.pop();
         const parent = await resolveDirectory(this.directory, parts, true);
-        const file = await parent.getFileHandle(name, {create: true});
+        const file = await parent.getFileHandle(preferenceFiles.has(path) ? name + ".txt" : name, {create: true});
         const writable = await file.createWritable();
         try {
           await writable.write(data);
@@ -202,6 +270,19 @@ class GameSaves {
   }
 
   async remove(path) {
+    if (this.saved.get(path).kind === "file" && preferenceFiles.has(path)) {
+      if (this.legacyPreferences.has(path)) {
+        await this.removeStored(path);
+        this.legacyPreferences.delete(path);
+      }
+      await this.removeStored(path + ".txt");
+    } else {
+      await this.removeStored(path);
+    }
+    this.saved.delete(path);
+  }
+
+  async removeStored(path) {
     const parts = path.split("/");
     const name = parts.pop();
     try {
@@ -212,6 +293,5 @@ class GameSaves {
         throw error;
       }
     }
-    this.saved.delete(path);
   }
 }
