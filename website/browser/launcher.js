@@ -1,5 +1,5 @@
 import {createBrowserAudio} from "./audio.js";
-import {loadGameFiles, remember, remembered} from "./game-files.js";
+import {loadGameFiles, remember, remembered} from "./game-files.js?v=2";
 import {connectNative} from "./native-transport.js";
 
 const launcherURL = new URL(import.meta.url);
@@ -487,7 +487,7 @@ async function launch(event) {
     if (await handle.requestPermission({mode: "readwrite"}) !== "granted") {
       throw new Error("Allow read and write access to the selected game folder.");
     }
-    void remember("settings", {game: selectedGame, width, height})
+    void remember("settings", settings => ({...settings, game: selectedGame, width, height}))
       .catch(error => console.warn("Could not remember browser settings.", error));
     showStatus(startStatus, "Reading game data…");
     const moduleURL = new URL(gameModules[selectedGame], import.meta.url);
@@ -654,6 +654,9 @@ async function initialize() {
     game.value = initialGame;
   }
   if (settings) {
+    if (Array.from(renderer.options).some(option => option.value === settings.renderer && !option.disabled)) {
+      renderer.value = settings.renderer;
+    }
     const {width, height} = settings;
     if (Number.isInteger(width) && width >= 640 && width <= 10240 &&
         Number.isInteger(height) && height >= 480 && height <= 4320) {
@@ -692,6 +695,11 @@ game.addEventListener("change", () => {
   selectEndpoint("");
   updateMode();
   void refreshServers();
+});
+renderer.addEventListener("change", () => {
+  const selectedRenderer = renderer.value;
+  void remember("settings", settings => ({...settings, renderer: selectedRenderer}))
+    .catch(error => console.warn("Could not remember the browser renderer.", error));
 });
 mode.addEventListener("change", () => {
   updateMode();

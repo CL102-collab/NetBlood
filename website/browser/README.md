@@ -85,8 +85,8 @@ browser's remembered folder and settings.
 
 Choose **Blood** or **Duke Nukem 3D**, then select the extracted game-data
 folder. Blood expects the files from Blood 1.21, and Duke Nukem 3D can use
-`DUKE3D.GRP` from Atomic Edition 1.5. The launcher selects **WebGL 2 (hardware)**
-each time it opens. You can choose a different renderer for your next launch.
+`DUKE3D.GRP` from Atomic Edition 1.5. The launcher defaults to **WebGL 2 (hardware)**
+and remembers the renderer you select for future visits.
 Choose a resolution, then select **Play**. The browser remembers the selected
 directory for each game and may ask you to renew access when you return.
 

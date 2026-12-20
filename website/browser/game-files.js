@@ -28,13 +28,19 @@ export async function remembered(key) {
   });
 }
 
-export async function remember(key, value) {
+export async function remember(key, valueOrUpdate) {
   const database = await openDatabase();
   return new Promise((resolve, reject) => {
     const transaction = database.transaction("launcher", "readwrite");
     transaction.oncomplete = () => resolve();
     transaction.onabort = () => reject(transaction.error);
-    transaction.objectStore("launcher").put(value, key);
+    const store = transaction.objectStore("launcher");
+    if (typeof valueOrUpdate === "function") {
+      const request = store.get(key);
+      request.onsuccess = () => store.put(valueOrUpdate(request.result), key);
+    } else {
+      store.put(valueOrUpdate, key);
+    }
   });
 }
 
