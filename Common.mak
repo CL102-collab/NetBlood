@@ -421,9 +421,11 @@ else ifeq ($(PLATFORM),WEB)
     override STARTUP_WINDOW := 0
     override USE_LIBVPX := 0
     override USE_MIMALLOC := 0
-    override USE_OPENGL := 1
     override USE_VULKAN := 0
-    override USE_WEBGL := 1
+    ifeq (1,$(NOOPENGL))
+        override USE_OPENGL := 0
+    endif
+    override USE_WEBGL := $(USE_OPENGL)
     override POLYMER := 0
 endif
 
@@ -595,9 +597,12 @@ else ifeq ($(PLATFORM),WEB)
                    -sPROXY_TO_PTHREAD=1 -sPTHREAD_POOL_SIZE=6 \
                    -sSTACK_SIZE=4194304 -sINITIAL_MEMORY=134217728 -sALLOW_MEMORY_GROWTH=1 \
                    -sASYNCIFY=1 -sASYNCIFY_STACK_SIZE=524288 -sEXIT_RUNTIME=1 \
-                   -sFORCE_FILESYSTEM=1 -sEXPORTED_RUNTIME_METHODS=FS \
-                   -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 \
-                   -sOFFSCREENCANVAS_SUPPORT=1 '-sOFFSCREENCANVASES_TO_PTHREAD=\#canvas'
+                   -sFORCE_FILESYSTEM=1 -sEXPORTED_RUNTIME_METHODS=FS
+    # SDL presents the software framebuffer on the page with Canvas 2D.
+    ifeq (1,$(USE_WEBGL))
+        LINKERFLAGS += -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 \
+                       -sOFFSCREENCANVAS_SUPPORT=1 '-sOFFSCREENCANVASES_TO_PTHREAD=\#canvas'
+    endif
 else ifeq ($(SUBPLATFORM),LINUX)
     # Locate .so files
     LINKERFLAGS += -Wl,-rpath,'$$ORIGIN' -Wl,-z,origin

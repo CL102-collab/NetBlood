@@ -30,6 +30,7 @@ import webbrowser
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 WEB_ROOT = Path(__file__).resolve().parent
+BUILD_ROOTS = (WEB_ROOT / "build", WEB_ROOT / "build" / "software")
 ASSET_TYPES = {
     ".css": "text/css",
     ".data": "application/octet-stream",
@@ -886,7 +887,7 @@ class GameRequestHandler(SimpleHTTPRequestHandler):
             return None
 
         # The web files live beside the multiplayer service's configuration.
-        if (target.parent not in (WEB_ROOT, WEB_ROOT / "build")
+        if (target.parent not in (WEB_ROOT, *BUILD_ROOTS)
                 or target.name.startswith(".")
                 or (target.suffix not in ASSET_TYPES and target != WEB_ROOT / "server-list.json")
                 or not target.is_file()):
@@ -1116,12 +1117,12 @@ def main():
         address, config = load_config(config_path, args.port)
     except (OSError, AttributeError, KeyError, TypeError, ValueError) as error:
         parser.error(f"Could not load server settings: {error}")
-    build = WEB_ROOT / "build"
     if not config["directory_only"] and (not (WEB_ROOT / "index.html").is_file() or not any(
         (build / f"{game}.mjs").is_file() and (build / f"{game}.wasm").is_file()
-        for game in ("nblood", "rednukem")
+        for build in BUILD_ROOTS for game in ("nblood", "rednukem")
     )):
-        parser.error(f"Browser build files are missing in {WEB_ROOT}. Run make PLATFORM=WEB web first.")
+        parser.error(f"Browser build files are missing in {WEB_ROOT}. Run make PLATFORM=WEB web "
+                     "and make PLATFORM=WEB NOOPENGL=1 web first.")
     try:
         server = LocalGameServer(address, config)
     except OSError as error:

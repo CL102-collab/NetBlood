@@ -13,4 +13,5 @@ git -C "$sdk" checkout --detach FETCH_HEAD
 "$sdk/emsdk" activate "$emsdk_version"
 source "$sdk/emsdk_env.sh"
 
-make -j"$(nproc)" PLATFORM=WEB web
+make -j"$(nproc)" PLATFORM=WEB NOOPENGL=0 web
+make -j"$(nproc)" PLATFORM=WEB NOOPENGL=1 web

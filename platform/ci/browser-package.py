@@ -22,7 +22,10 @@ BROWSER = ROOT / "website/browser"
 BROWSER_ASSETS = (
     "index.html", "launcher.css", "launcher.js", "game-files.js", "audio.js", "audio-worklet.js",
     "native-transport.js", "native-transport-certs.js", "site-config.js", "isolation-worker.js",
-    "server-list.json", "build/nblood.mjs", "build/nblood.wasm", "build/rednukem.mjs", "build/rednukem.wasm",
+    "server-list.json",
+    "build/nblood.mjs", "build/nblood.wasm", "build/rednukem.mjs", "build/rednukem.wasm",
+    "build/software/nblood.mjs", "build/software/nblood.wasm",
+    "build/software/rednukem.mjs", "build/software/rednukem.wasm",
 )
 LOCAL_FILES = (
     "README.md", "Play-In-Browser.bat", "Play-In-Browser.command", "Play-In-Browser.sh", "serve-browser-game.py",

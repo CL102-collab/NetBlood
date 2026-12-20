@@ -28,8 +28,8 @@ const fullscreenButton = byId("game-fullscreen");
 const returnButton = byId("return-to-launcher");
 
 const gameModules = {
-  blood: "./build/nblood.mjs",
-  duke: "./build/rednukem.mjs",
+  blood: "nblood.mjs",
+  duke: "rednukem.mjs",
 };
 const folders = new Map();
 const defaultGamePort = 23513;
@@ -76,6 +76,42 @@ function showStatus(element, message, error = false) {
 
 function showFolder() {
   folderName.textContent = folders.get(game.value)?.name ?? "No folder selected";
+}
+
+function supportsWebGL2() {
+  try {
+    const context = new OffscreenCanvas(1, 1).getContext("webgl2", {
+      alpha: false, depth: false, stencil: false, antialias: false,
+      preserveDrawingBuffer: true, powerPreference: "high-performance",
+    });
+    if (!context || context.isContextLost()) {
+      return false;
+    }
+    context.getExtension("WEBGL_lose_context")?.loseContext();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function supportsWebGPU() {
+  let timeout;
+  try {
+    const gpu = navigator.gpu;
+    if (!gpu || !new OffscreenCanvas(1, 1).getContext("webgpu")) {
+      return false;
+    }
+    // Let the launcher start even if the browser's GPU process stalls.
+    const adapter = await Promise.race([
+      gpu.requestAdapter({powerPreference: "high-performance"}),
+      new Promise(resolve => { timeout = setTimeout(resolve, 5000, null); }),
+    ]);
+    return Boolean(adapter);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 function parseJoinURL(value) {
@@ -343,7 +379,8 @@ async function launch(event) {
 
   const [width, height] = resolution.value.split("x").map(Number);
   const selectedRenderer = renderer.value;
-  const bpp = selectedRenderer === "software" ? 8 : 32;
+  const software = selectedRenderer === "software";
+  const bpp = software ? 8 : 32;
   const args = ["-usecwd", "-web-video", [width, height, bpp].join("x")];
   if (selectedRenderer === "webgpu") {
     args.push("-webgpu");
@@ -459,7 +496,7 @@ async function launch(event) {
     browserAudio?.close();
     byId("invite").hidden = true;
     if (failed && selectedRenderer === "webgpu") {
-      message = (webgpuError || message) + " Choose WebGL 2 or Software in the launcher to try again.";
+      message = (webgpuError || message) + " Choose Software in the launcher to try again.";
     }
     showStatus(gameStatus, message, failed);
     try {
@@ -490,7 +527,8 @@ async function launch(event) {
     void remember("settings", settings => ({...settings, game: selectedGame, width, height}))
       .catch(error => console.warn("Could not remember browser settings.", error));
     showStatus(startStatus, "Reading game data…");
-    const moduleURL = new URL(gameModules[selectedGame], import.meta.url);
+    const buildPath = software ? "./build/software/" : "./build/";
+    const moduleURL = new URL(buildPath + gameModules[selectedGame], import.meta.url);
     // Bypass engine files cached by bundles that predate no-store.
     moduleURL.searchParams.set("v", siteConfig.buildRevision || "5");
     const [files, module] = await Promise.all([loadGameFiles(selectedGame, handle), import(moduleURL.href)]);
@@ -616,7 +654,6 @@ async function ensureIsolation() {
 }
 
 async function initialize() {
-  renderer.value = "webgl";
   if (!window.showDirectoryPicker) {
     showStatus(startStatus, "Open in desktop Chrome or Edge to select a writable game folder.", true);
     return;
@@ -630,11 +667,9 @@ async function initialize() {
     hostMode.textContent = "Host a multiplayer match (requires a bridge)";
   }
 
-  if (!navigator.gpu) {
-    const option = renderer.querySelector('option[value="webgpu"]');
-    option.disabled = true;
-    option.textContent = "WebGPU (unavailable)";
-  }
+  const canTransferCanvas = typeof canvas.transferControlToOffscreen === "function";
+  const webglAvailable = canTransferCanvas && supportsWebGL2();
+  const webgpuAvailable = canTransferCanvas && supportsWebGPU();
 
   const invite = new URLSearchParams(location.search);
   let settings;
@@ -649,12 +684,21 @@ async function initialize() {
     showStatus(startStatus, "This browser could not restore saved folders and settings.", true);
   }
 
+  const softwareOption = renderer.options[0];
+  if (webglAvailable) {
+    renderer.add(new Option("WebGL 2 (hardware)", "webgl"), softwareOption);
+  }
+  if (await webgpuAvailable) {
+    renderer.add(new Option("WebGPU (experimental)", "webgpu"), softwareOption);
+  }
+  renderer.value = webglAvailable ? "webgl" : "software";
+
   const initialGame = invite.get("game") ?? settings?.game;
   if (Object.hasOwn(gameModules, initialGame)) {
     game.value = initialGame;
   }
   if (settings) {
-    if (Array.from(renderer.options).some(option => option.value === settings.renderer && !option.disabled)) {
+    if (Array.from(renderer.options).some(option => option.value === settings.renderer)) {
       renderer.value = settings.renderer;
     }
     const {width, height} = settings;

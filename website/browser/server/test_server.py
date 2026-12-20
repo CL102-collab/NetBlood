@@ -72,7 +72,7 @@ class BrowserConnection:
 
 
 class LauncherTests(unittest.TestCase):
-    def start_launcher(self, config):
+    def start_launcher(self, config, builds=("build", "build/software")):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         web = Path(temporary.name)
@@ -84,10 +84,11 @@ class LauncherTests(unittest.TestCase):
                 shutil.copyfile(WEB_ROOT / asset, web / asset)
 
             # Keep the server tests independent of Emscripten and compiled assets.
-            build = web / "build"
-            build.mkdir()
-            (build / "nblood.mjs").write_text("export default {};\n", encoding="utf-8")
-            (build / "nblood.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
+            for name in builds:
+                build = web / name
+                build.mkdir(parents=True, exist_ok=True)
+                (build / "nblood.mjs").write_text("export default {};\n", encoding="utf-8")
+                (build / "nblood.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
         config_file = web / "test-server.json"
         config_file.write_text(json.dumps(config), encoding="utf-8")
         with socket.socket() as reservation:
@@ -169,7 +170,9 @@ class LauncherTests(unittest.TestCase):
         self.start_launcher({})
         self.assertEqual(self.directory("blood"), {"servers": [], "directNative": True})
         for path, mime in (("/", "text/html"), ("/build/nblood.mjs", "text/javascript"),
-                           ("/build/nblood.wasm", "application/wasm"), ("/server-list.json", "application/json")):
+                           ("/build/nblood.wasm", "application/wasm"), ("/server-list.json", "application/json"),
+                           ("/build/software/nblood.mjs", "text/javascript"),
+                           ("/build/software/nblood.wasm", "application/wasm")):
             with self.subTest(path=path):
                 status, headers, _ = self.get(path)
                 self.assertEqual(status, 200)
@@ -178,7 +181,8 @@ class LauncherTests(unittest.TestCase):
                 self.assertEqual(headers["Cross-Origin-Embedder-Policy"], "require-corp")
 
         for path in ("/", "/?v=2", "/launcher.js?v=2", "/launcher.css?v=2",
-                     "/build/nblood.mjs?v=3", "/build/nblood.wasm?v=3"):
+                     "/build/nblood.mjs?v=3", "/build/nblood.wasm?v=3",
+                     "/build/software/nblood.mjs?v=3", "/build/software/nblood.wasm?v=3"):
             with self.subTest(path=path):
                 status, headers, body = self.get(path)
                 self.assertEqual(status, 200)
@@ -197,6 +201,11 @@ class LauncherTests(unittest.TestCase):
         native = self.udp_peer()
         browser = self.client(f"mode=join&game=blood&address={LOCALHOST}&port={native.getsockname()[1]}")
         self.check_native_roundtrip(browser, native)
+
+    def test_launcher_starts_with_software_build(self):
+        self.start_launcher({}, builds=("build/software",))
+        self.assertEqual(self.get("/build/software/nblood.mjs")[0], 200)
+        self.assertEqual(self.get("/build/nblood.mjs")[0], 404)
 
     def test_configured_native_server(self):
         native = self.udp_peer()

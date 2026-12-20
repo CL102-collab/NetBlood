@@ -474,6 +474,9 @@ void sdlayer_sethints()
 #if defined SDL_HINT_MOUSE_RELATIVE_SCALING
     SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_SCALING, "0");
 #endif
+#if defined __EMSCRIPTEN__ && !defined USE_OPENGL
+    SDL_SetHintWithPriority(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0", SDL_HINT_OVERRIDE);
+#endif
 }
 
 #ifdef _WIN32
@@ -1925,7 +1928,7 @@ int setvideomode_sdlcommonpost(int32_t x, int32_t y, int32_t c, int32_t fs, int3
     else
 #endif
         refreshfreq = desktopmode.refresh_rate;
-#ifdef USE_WEBGL
+#ifdef __EMSCRIPTEN__
     // SDL's virtual browser display does not report a refresh rate.
     if (refreshfreq <= 0.)
         refreshfreq = 60.;
@@ -2040,7 +2043,7 @@ int32_t videoSetMode(int32_t x, int32_t y, int32_t c, int32_t fs, int32_t reques
     int const matchedResolution = (desktopmode.w == x && desktopmode.h == y);
     int const borderless = (r_borderless == 1 || (r_borderless == 2 && matchedResolution)) ? SDL_WINDOW_BORDERLESS : 0;
     Uint32 windowFlags = fs ? SDL_WINDOW_FULLSCREEN_DESKTOP : borderless;
-#ifndef USE_WEBGL
+#ifndef __EMSCRIPTEN__
     windowFlags |= SDL_WINDOW_RESIZABLE;
 #endif
     vec2_t const windowSize = fs ? vec2_t{ desktopmode.w, desktopmode.h } : vec2_t{ x, y };

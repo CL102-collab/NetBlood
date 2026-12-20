@@ -36,8 +36,13 @@ ifneq (,$(BOT_BENCHMARK_BASELINE))
     endif
 endif
 ifeq ($(PLATFORM),WEB)
-    obj := $(obj)/wasm
     web_build := website/browser/build
+    ifeq (0,$(USE_WEBGL))
+        obj := $(obj)/wasm-software
+        web_build := $(web_build)/software
+    else
+        obj := $(obj)/wasm
+    endif
 endif
 
 ### Functions
@@ -1160,9 +1165,12 @@ endif
 ifeq ($(PLATFORM),WEB)
     blood_game := $(web_build)/$(blood_game)
     rr_game := $(web_build)/$(rr_game)
-    web_shaders := $(addprefix $(engine_src)/,vulkan_polymost.vert vulkan_polymost.frag webgpu_polymost.wgsl \
-        webgpu_ambient_occlusion.wgsl webgpu_lighting.wgsl)
-    web_libraries := $(addprefix $(engine_src)/,browser_net.js webgpu_state.js webgpu_renderer.js webgpu_lighting.js)
+    web_libraries := $(engine_src)/browser_net.js
+    ifeq (1,$(USE_WEBGL))
+        web_shaders := $(addprefix $(engine_src)/,vulkan_polymost.vert vulkan_polymost.frag webgpu_polymost.wgsl \
+            webgpu_ambient_occlusion.wgsl webgpu_lighting.wgsl)
+        web_libraries += $(addprefix $(engine_src)/,webgpu_state.js webgpu_renderer.js webgpu_lighting.js)
+    endif
     web_link_flags := $(foreach library,$(web_libraries),--js-library $(library)) \
                       $(foreach shader,$(web_shaders),--embed-file $(shader)@/assets/$(notdir $(shader)))
     blood_game_webdeps := nblood.pk3 $(web_shaders) $(web_libraries)

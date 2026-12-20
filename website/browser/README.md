@@ -1,18 +1,19 @@
 # Blood and Duke Nukem 3D in the browser
 
-The browser build runs NBlood and Rednukem as WebAssembly. Both games offer
-hardware-accelerated Polymost with WebGL 2 by default or experimental WebGPU.
-The classic software renderer draws the scene on the CPU and presents through
-WebGL 2. Emscripten runs the game on a worker, with a separate mixer thread and
-an audio worklet.
+The browser builds run NBlood and Rednukem as WebAssembly. Both games offer
+hardware-accelerated Polymost with WebGL 2 or experimental WebGPU. The separate
+software build draws the scene on the CPU and presents through Canvas 2D.
+Emscripten runs the game on a worker, with a separate mixer thread and an audio
+worklet.
 
 ## Build
 
 Install and activate [Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html)
-4.0.23, then run this command from the repository root.
+4.0.23, then build both variants from the repository root.
 
 ```sh
 make -j3 PLATFORM=WEB web
+make -j3 PLATFORM=WEB NOOPENGL=1 web
 ```
 
 Native and browser builds can play together when their game network protocol
@@ -85,13 +86,14 @@ browser's remembered folder and settings.
 
 Choose **Blood** or **Duke Nukem 3D**, then select the extracted game-data
 folder. Blood expects the files from Blood 1.21, and Duke Nukem 3D can use
-`DUKE3D.GRP` from Atomic Edition 1.5. The launcher defaults to **WebGL 2 (hardware)**
-and remembers the renderer you select for future visits.
+`DUKE3D.GRP` from Atomic Edition 1.5. The launcher checks which graphics APIs
+the browser can use. It defaults to **WebGL 2 (hardware)** when available and
+to **Software** otherwise. It restores your saved choice when it is available.
 Choose a resolution, then select **Play**. The browser remembers the selected
 directory for each game and may ask you to renew access when you return.
 
 WebGPU requires a compatible browser and GPU adapter. If WebGPU cannot start,
-return to the launcher and choose **WebGL 2 (hardware)** or **Software**.
+return to the launcher and choose **Software**.
 
 With **WebGL 2 (hardware)** or **WebGPU (experimental)**, both games offer
 **Ambient occlusion** and **Lighting and shadows** in the in-game

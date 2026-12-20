@@ -64,12 +64,15 @@ struct VideoOptions
     void apply(VideoSettings& settings) const
     {
         settings.fullscreen = 0;
+#ifndef USE_OPENGL
+        settings.bpp = 8;
+#endif
         if (width == 0)
             return;
         settings.xdim = width;
         settings.ydim = height;
-        settings.bpp = depth;
 #ifdef USE_OPENGL
+        settings.bpp = depth;
         glrendmode = REND_POLYMOST;
 #endif
     }
