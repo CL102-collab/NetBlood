@@ -20,6 +20,7 @@ void _xfree(void *ptr) { free(ptr); }
 namespace {
 GLuint target = 0, colorTarget = 0, depthTarget = 0;
 GLuint sentinelTexture = 0, sentinelSampler = 0, sentinelBuffer = 0, sentinelVao = 0, sentinelProgram = 0;
+GLuint materialProgram = 0;
 
 void require(bool condition, char const *message)
 {
@@ -176,6 +177,7 @@ struct Scene
     bool apply = true, shadows = true, offscreen = false, moved = false;
     bool eligible = true, hud = false, inset = false, emptyMesh = false, zeroLights = false, checkState = false;
     bool blackWall = false;
+    bool materialColors = false, invalidMaterial = false;
 };
 
 void frame(Scene const &scene)
@@ -183,6 +185,12 @@ void frame(Scene const &scene)
     defaultState();
     glClearColor(0.12f, 0.23f, 0.34f, 0.7f); glClearDepth(1.0); glClearStencil(0);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    if (scene.materialColors)
+    {
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        require(polymostBeginRealtimeMaterialCapture(), "begin material capture with a packed depth/stencil scene");
+        glUseProgram(materialProgram);
+    }
     glEnable(GL_DEPTH_TEST); glEnable(GL_STENCIL_TEST);
     glStencilMask(0x80); glStencilFunc(GL_ALWAYS, scene.eligible ? 0x80 : 0, 0xff);
     glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
@@ -201,10 +209,12 @@ void frame(Scene const &scene)
     glMatrixMode(GL_PROJECTION); glLoadMatrixf(projection);
     glMatrixMode(GL_MODELVIEW); glLoadIdentity();
     std::vector<RealtimeShadowVertex> mesh;
-    auto quad = [&mesh, &scene](float left, float right, float bottom, float top, float z)
+    auto quad = [&mesh, &scene](float left, float right, float bottom, float top, float z, bool redMaterial = false)
     {
         float positions[4][3] = {{left,bottom,z}, {right,bottom,z}, {right,top,z}, {left,top,z}};
-        if (scene.blackWall) glColor4f(0.f, 0.f, 0.f, 0.7f);
+        if (scene.materialColors)
+            glColor4f(redMaterial ? 0.9f : 0.15f, 0.04f, redMaterial ? 0.1f : 0.8f, scene.invalidMaterial ? 1.f : 128.f / 255.f);
+        else if (scene.blackWall) glColor4f(0.f, 0.f, 0.f, 0.7f);
         else glColor4f(0.35f, 0.45f, 0.55f, 0.7f);
         glBegin(GL_TRIANGLES);
         for (unsigned index : {0u, 2u, 1u, 0u, 3u, 2u})
@@ -216,19 +226,39 @@ void frame(Scene const &scene)
         }
         glEnd();
     };
-    quad(-4.f, 4.f, -4.f, 4.f, 4.f);
+    if (scene.materialColors)
+    {
+        quad(-4.f, 4.f, -4.f, 0.f, 4.f, true);
+        quad(-4.f, 4.f, 0.f, 4.f, 4.f);
+    }
+    else quad(-4.f, 4.f, -4.f, 4.f, 4.f);
     if (scene.offscreen) quad(-4.1f, -3.1f, -0.4f, 0.4f, 1.5f);
     else quad(-0.75f, -0.25f, -0.5f, 0.5f, 2.f);
     float const radius = scene.blackWall ? 5.f : (scene.offscreen ? 16.f : 8.f);
     RealtimeLight light = {{scene.offscreen ? -6.f : (scene.moved ? 1.f : -1.f), 0.f,
                             scene.offscreen ? 0.f : 1.f, radius}, {0.8f, 0.5f, 0.2f, 1.f}};
+    if (scene.materialColors)
+    {
+        glUseProgram(0);
+        polymostEndRealtimeMaterialCapture();
+        cleanErrors("resolve material capture");
+        for (GLenum binding : {GL_READ_FRAMEBUFFER_BINDING, GL_DRAW_FRAMEBUFFER_BINDING})
+        {
+            GLint value;
+            glGetIntegerv(binding, &value);
+            require(GLuint(value) == (binding == GL_DRAW_FRAMEBUFFER_BINDING ? target : 0),
+                    "material capture restores distinct caller framebuffer bindings");
+        }
+        light.color[0] = light.color[1] = light.color[2] = 1.f;
+    }
     if (scene.apply)
     {
         if (scene.checkState) unusualState();
         Snapshot const before;
         require(polymostRealtimeLighting(projection, eyeToWorld, viewport,
                     scene.zeroLights ? nullptr : &light, scene.zeroLights ? 0 : 1,
-                    scene.emptyMesh ? nullptr : mesh.data(), scene.emptyMesh ? 0 : unsigned(mesh.size()), scene.shadows),
+                    scene.emptyMesh ? nullptr : mesh.data(), scene.emptyMesh ? 0 : unsigned(mesh.size()), scene.shadows,
+                    scene.materialColors),
                 "apply OpenGL lighting and shadows");
         cleanErrors("OpenGL lighting pass");
         require(Snapshot() == before, "lighting restores all caller OpenGL state");
@@ -303,6 +333,33 @@ void blackWallChecks()
         require(lit[outOfRange + channel] == 0 && shadowed[outOfRange + channel] == 0,
                 "black wall outside the projectile light radius stays dark");
     }
+}
+
+void materialWallChecks()
+{
+    Scene scene;
+    scene.blackWall = scene.materialColors = scene.inset = true;
+    scene.apply = false;
+    frame(scene);
+    auto const unlit = image();
+    scene.materialColors = false;
+    frame(scene);
+    require(image() == unlit, "capture and resolve preserve every shaded pixel including scene borders and alpha");
+
+    scene.materialColors = scene.apply = true;
+    frame(scene);
+    auto const lit = image();
+    size_t const red = (size_t(ydim * 5 / 12) * xdim + xdim * 9 / 32) * 4;
+    size_t const blue = (size_t(ydim * 7 / 12) * xdim + xdim * 9 / 32) * 4;
+    require(unlit[red] == 0 && unlit[blue + 2] == 0, "colored wall patches start black");
+    require(lit[red] >= 5 && lit[red] > 4 * lit[red + 2], "white light reveals the red wall material");
+    require(lit[blue + 2] >= 5 && lit[blue + 2] > 3 * lit[blue], "white light reveals the blue wall material");
+    require(lit[red + 3] == unlit[red + 3] && lit[blue + 3] == unlit[blue + 3], "material lighting preserves alpha");
+    scene.invalidMaterial = true;
+    frame(scene);
+    auto const fallback = image();
+    require(fallback[red] >= 5 && fallback[red] == fallback[red + 1] && fallback[red] == fallback[red + 2],
+            "legacy opaque alpha does not look like a valid material color");
 }
 
 void sceneChecks()
@@ -402,6 +459,7 @@ void sceneChecks()
     polymostResetRealtimeLighting();
     glad_glGenVertexArrays = generateVertexArrays;
     blackWallChecks();
+    materialWallChecks();
     std::printf("PASS: OpenGL lighting %dx%d: %u lit, %u blocked, %u unblocked; state, bypass, offscreen, HUD, reset\n",
                 xdim, ydim, brightened, blocked, unaffected);
 }
@@ -424,6 +482,18 @@ void sentinels()
     glLinkProgram(sentinelProgram);
     GLint linked = GL_FALSE; glGetProgramiv(sentinelProgram, GL_LINK_STATUS, &linked);
     require(linked == GL_TRUE, "create caller sentinel shader");
+    glDeleteShader(vertex); glDeleteShader(fragment);
+
+    vertex = glCreateShader(GL_VERTEX_SHADER);
+    fragment = glCreateShader(GL_FRAGMENT_SHADER);
+    vs = "#version 120\nvoid main(){gl_Position=ftransform(); gl_FrontColor=gl_Color;}\n";
+    fs = "#version 120\nvoid main(){gl_FragData[0]=vec4(0.0,0.0,0.0,0.7); gl_FragData[1]=gl_Color;}\n";
+    glShaderSource(vertex, 1, &vs, nullptr); glCompileShader(vertex);
+    glShaderSource(fragment, 1, &fs, nullptr); glCompileShader(fragment);
+    materialProgram = glCreateProgram(); glAttachShader(materialProgram, vertex); glAttachShader(materialProgram, fragment);
+    glLinkProgram(materialProgram);
+    glGetProgramiv(materialProgram, GL_LINK_STATUS, &linked);
+    require(linked == GL_TRUE, "create fixture material capture shader");
     glDeleteShader(vertex); glDeleteShader(fragment);
     cleanErrors("create caller sentinel resources");
 }
@@ -454,6 +524,9 @@ int main()
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
     glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, xdim, ydim);
     require(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE, "create unsupported depth-only test target");
+    Snapshot const beforeCapture;
+    require(!polymostBeginRealtimeMaterialCapture(), "unsupported depth target bypasses material capture");
+    require(Snapshot() == beforeCapture, "material capture fallback preserves caller OpenGL state");
     float projection[16] = {}, eyeToWorld[16] = {};
     projection[0] = projection[5] = 1.f; projection[10] = 17.f / 15.f;
     projection[11] = 1.f; projection[14] = -32.f / 15.f;
@@ -469,11 +542,19 @@ int main()
     Scene recovered;
     frame(recovered);
     require(polymostRealtimeLightingAvailable(), "lighting recovers after unsupported depth target reset");
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    require(polymostBeginRealtimeMaterialCapture(), "default OpenGL framebuffer supports material capture");
+    polymostEndRealtimeMaterialCapture();
+    GLint drawFramebuffer;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFramebuffer);
+    require(drawFramebuffer == 0, "material capture returns to the default OpenGL framebuffer");
+    cleanErrors("capture and resolve the default OpenGL framebuffer");
     polymostResetRealtimeLighting();
     defaultState();
     glDeleteFramebuffers(1, &target); glDeleteTextures(1, &colorTarget); glDeleteRenderbuffers(1, &depthTarget);
     glDeleteTextures(1, &sentinelTexture); glDeleteSamplers(1, &sentinelSampler);
     glDeleteBuffers(1, &sentinelBuffer); glDeleteVertexArrays(1, &sentinelVao); glDeleteProgram(sentinelProgram);
+    glDeleteProgram(materialProgram);
     cleanErrors("destroy OpenGL lighting resources");
     SDL_GL_DeleteContext(context); SDL_DestroyWindow(window); SDL_Quit();
     std::puts("PASS: all OpenGL point-light and geometry shadow checks");

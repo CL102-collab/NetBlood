@@ -126,25 +126,51 @@ static float2 npotCoordinate(float2 original, constant MetalUniforms &u)
     return mix(original, mix(coordinate.xy, coordinate.yx, u.effects.y), u.npot.z);
 }
 
+// Non-voxel world pixels can share the R32Uint target with the AO instance IDs.
+constant uint kLightingMaterialBit = 0x80000000u;
+
+static uint packLightingMaterial(float3 color)
+{
+    uint3 bytes = uint3(clamp(color, 0.0f, 1.0f) * 255.0f + 0.5f);
+    return kLightingMaterialBit | bytes.r | (bytes.g << 8u) | (bytes.b << 16u);
+}
+
 static float4 polymostColor(MetalVaryings input, constant MetalUniforms &u,
                             texture2d<float> image, sampler imageSampler,
                             texture2d<float> palswap, sampler palswapSampler,
                             texture2d<float> palette, sampler paletteSampler,
                             texture2d<float> detail, sampler detailSampler,
-                            texture2d<float> glow, sampler glowSampler)
+                            texture2d<float> glow, sampler glowSampler,
+                            texture2d<float> lightingMaterial, sampler lightingMaterialSampler,
+                            thread uint &surfaceData)
 {
     float2 newCoordinate = npotCoordinate(input.texcoord0.xy, u);
     float2 coordinate = mix(fract(newCoordinate), clamp(newCoordinate, 0.0f, 1.0f),
                             u.palswapSizeClamp.zw);
     coordinate = clamp(u.texturePosSize.zw * coordinate, u.halfTexelPalswapPos.xy,
                        u.texturePosSize.zw - u.halfTexelPalswapPos.xy);
-    float4 color = image.sample(imageSampler, u.texturePosSize.xy + coordinate,
-                               gradient2d(dfdx(input.texcoord0.xy), dfdy(input.texcoord0.xy)));
+    float2 sampleCoordinate = u.texturePosSize.xy + coordinate;
+    auto textureGradient = gradient2d(dfdx(input.texcoord0.xy), dfdy(input.texcoord0.xy));
+    float4 color = image.sample(imageSampler, sampleCoordinate, textureGradient);
     float shade = clamp(u.shadeNumVis.x + clamp(u.shadeNumVis.w * input.distance
                         - 0.5f * u.misc.y, 0.0f, u.shadeNumVis.y), 0.0f, u.shadeNumVis.y - 1.0f);
     float shadeFraction = glslMod(shade, 1.0f);
     const float basepalScale = 255.0f / 256.0f;
     const float basepalOffset = 0.5f / 256.0f;
+    bool captureMaterial = u.voxelId.y != 0u && u.voxelId.x == 0u && u.effects.x == 0.0f;
+    float3 materialColor = color.rgb;
+    if (captureMaterial)
+    {
+        if (u.effects.y != 0.0f)
+        {
+            float unshadedIndex = palswap.sample(palswapSampler,
+                float2(color.r, 0.0f) * u.palswapSizeClamp.xy + u.halfTexelPalswapPos.zw).r
+                * basepalScale + basepalOffset;
+            materialColor = palette.sample(paletteSampler, float2(unshadedIndex, 0.0f)).rgb;
+        }
+        else if (u.voxelId.z != 0u)
+            materialColor = lightingMaterial.sample(lightingMaterialSampler, sampleCoordinate, textureGradient).rgb;
+    }
     float index = palswap.sample(palswapSampler,
         float2(color.r, floor(shade) * u.shadeNumVis.z) * u.palswapSizeClamp.xy
         + u.halfTexelPalswapPos.zw).r * basepalScale + basepalOffset;
@@ -160,6 +186,11 @@ static float4 polymostColor(MetalVaryings input, constant MetalUniforms &u,
 
     float4 detailColor = detail.sample(detailSampler, input.texcoord3.xy);
     detailColor = mix(float4(1.0f), 2.0f * detailColor, u.effects.z * detailColor.a);
+    if (captureMaterial)
+    {
+        materialColor = pow(materialColor * detailColor.rgb, float3(u.misc.x));
+        surfaceData = packLightingMaterial(colorCorrection(float4(materialColor, 1.0f), u).rgb);
+    }
     color.rgb *= detailColor.rgb;
     color = mix(color, float4(1.0f), u.effects.x);
     color.rgb = mix(input.color.rgb * color.rgb, color.rgb, fullbright);
@@ -218,7 +249,7 @@ static bool alphaTest(float alpha, constant MetalUniforms &u)
 struct MetalSceneColor
 {
     float4 color [[color(0)]];
-    uint4 voxelId [[color(1)]];
+    uint4 surfaceData [[color(1)]];
 };
 
 fragment MetalSceneColor metalSceneFragment(MetalVaryings input [[stage_in]],
@@ -228,18 +259,22 @@ fragment MetalSceneColor metalSceneFragment(MetalVaryings input [[stage_in]],
                                             texture2d<float> palette [[texture(2)]],
                                             texture2d<float> detail [[texture(3)]],
                                             texture2d<float> glow [[texture(4)]],
+                                            texture2d<float> lightingMaterial [[texture(5)]],
                                             sampler imageSampler [[sampler(0)]],
                                             sampler palswapSampler [[sampler(1)]],
                                             sampler paletteSampler [[sampler(2)]],
                                             sampler detailSampler [[sampler(3)]],
-                                            sampler glowSampler [[sampler(4)]])
+                                            sampler glowSampler [[sampler(4)]],
+                                            sampler lightingMaterialSampler [[sampler(5)]])
 {
     float4 color;
+    uint surfaceData = u.voxelId.x;
     switch (int(u.misc.w))
     {
         case 1:
             color = polymostColor(input, u, image, imageSampler, palswap, palswapSampler,
-                                  palette, paletteSampler, detail, detailSampler, glow, glowSampler);
+                                  palette, paletteSampler, detail, detailSampler, glow, glowSampler,
+                                  lightingMaterial, lightingMaterialSampler, surfaceData);
             break;
         case 2:
         {
@@ -274,7 +309,7 @@ fragment MetalSceneColor metalSceneFragment(MetalVaryings input [[stage_in]],
     }
     if (u.misc.z != 0.0f && !alphaTest(color.a, u))
         discard_fragment();
-    return MetalSceneColor{color, u.voxelId};
+    return MetalSceneColor{color, uint4(surfaceData, 0u, 0u, 0u)};
 }
 
 // The AO arithmetic mirrors ambient_occlusion.glsl. Its coordinate system is
@@ -520,13 +555,21 @@ fragment float4 metalLightingFragment(MetalAOVaryings input [[stage_in]],
                                       depth2d<float> depth [[texture(0)]],
                                       texture2d<uint, access::read> stencil [[texture(1)]],
                                       depth2d<float> shadow [[texture(2)]],
+                                      texture2d<uint, access::read> surfaceData [[texture(3)]],
                                       sampler depthSampler [[sampler(0)]])
 {
     // Scene reconstruction, unlike atlas sampling, uses bottom-left pixels.
     float2 pixel = float2(input.position.x, 1.0f / u.ao.target.y - input.position.y);
-    // Match realtime_lighting.glsl's ONE_MINUS_DST_COLOR + ONE blend so
-    // black surfaces receive light and the contribution fades on brighter pixels.
-    return float4(0.35f * realtimeLighting(pixel, u, depth, stencil, shadow, depthSampler), 0.0f);
+    float3 light = 0.35f * realtimeLighting(pixel, u, depth, stencil, shadow, depthSampler);
+    if (u.ao.target.w != 0.0f && any(light > 0.0f))
+    {
+        uint2 texel = uint2(input.position.xy);
+        uint material = surfaceData.read(texel).r;
+        if ((material & kLightingMaterialBit) != 0u &&
+            (stencil.read(texel).r & kAmbientOcclusionVoxelStencil) == 0u)
+            light *= float3(uint3(material, material >> 8u, material >> 16u) & 255u) * (1.0f / 255.0f);
+    }
+    return float4(light, 0.0f);
 }
 
 struct MetalShadowUniforms

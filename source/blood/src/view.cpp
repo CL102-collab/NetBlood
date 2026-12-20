@@ -4961,7 +4961,7 @@ RORHACK:
 #endif
         yax_preparedrawrooms();
 #ifdef USE_OPENGL
-        polymost_beginAmbientOcclusion(aoLightSources);
+        polymost_beginAmbientOcclusion(aoLightSources, lightCount != 0);
 #endif
         renderDrawRoomsQ16(cX, cY, cZ, cA, q16horiz + fix16_from_int(defaultHoriz) + deliriumPitchI, nSectnum);
         UpdateGotSectorSectorFX();

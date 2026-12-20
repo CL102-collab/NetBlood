@@ -19,6 +19,7 @@ layout(set = 0, binding = 0, std140) uniform RealtimeLightingUniforms
 layout(set = 0, binding = 1) uniform sampler2D s_depth;
 layout(set = 0, binding = 2) uniform usampler2D s_stencil;
 layout(set = 0, binding = 3) uniform sampler2D s_shadow;
+layout(set = 0, binding = 4) uniform usampler2D s_material;
 layout(location = 0) out vec4 fragColor;
 
 float lightingDepth(vec2 uv)
@@ -40,5 +41,15 @@ float lightingDepth(vec2 uv)
 void main()
 {
     vec2 pixel = vec2(gl_FragCoord.x, 1.0 / u_aoTarget.y - gl_FragCoord.y);
-    fragColor = vec4(realtimeLightingScreenColor(pixel), 0.0);
+    vec3 contribution = realtimeLightingScreenColor(pixel);
+    if (u_aoTarget.w != 0.0 && any(greaterThan(contribution, vec3(0.0))))
+    {
+        ivec2 coordinate = ivec2(gl_FragCoord.xy);
+        uint packedMaterial = texelFetch(s_material, coordinate, 0).r;
+        // The same target stores voxel IDs for AO. Those pixels use the usual
+        // lighting response rather than interpreting an ID as material color.
+        if ((packedMaterial & 0x80000000u) != 0u && (texelFetch(s_stencil, coordinate, 0).r & 0x40u) == 0u)
+            contribution *= unpackUnorm4x8(packedMaterial).rgb;
+    }
+    fragColor = vec4(contribution, 0.0);
 }

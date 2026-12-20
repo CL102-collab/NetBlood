@@ -66,7 +66,7 @@ struct PipelineKey
 {
     uint32_t topology, depthFunc, blendSrc, blendDst, blendEquation, cullFace, frontFace, polygonMode;
     uint32_t stencilFunc, stencilFail, stencilDepthFail, stencilPass;
-    uint32_t depthTest, depthWrite, blend, cull, stencilTest, depthBias, depthClamp, colorMask, voxelIdWrite;
+    uint32_t depthTest, depthWrite, blend, cull, stencilTest, depthBias, depthClamp, colorMask, surfaceDataWrite;
     bool operator<(PipelineKey const &rhs) const { return std::memcmp(this, &rhs, sizeof(*this)) < 0; }
 };
 
@@ -76,6 +76,9 @@ struct SamplerKey
     bool operator<(SamplerKey const &rhs) const { return std::memcmp(this, &rhs, sizeof(*this)) < 0; }
 };
 
+constexpr uint32_t kMaterialSamplerBinding = 6;
+constexpr uint32_t kSceneDescriptorCount = kMaterialSamplerBinding + 1;
+
 // The frontend may immediately reuse its vertex storage and mutable GL state.
 // Packets and their contiguous vertex snapshot stay immutable until all workers
 // finish. Resource handles are resolved by the producer; workers never access
@@ -84,7 +87,7 @@ struct DrawPacket
 {
     VulkanDrawState state;
     VkPipeline pipeline;
-    VkDescriptorImageInfo images[5];
+    VkDescriptorImageInfo images[kSceneDescriptorCount - 1];
     VkViewport viewport;
     VkRect2D scissor;
     VkDeviceSize vertexOffset, uniformOffset;
@@ -187,7 +190,7 @@ struct RealtimeLighting
     VkFramebuffer shadowFramebuffer = VK_NULL_HANDLE;
     VkFormat shadowFormat = VK_FORMAT_UNDEFINED;
     Image atlas;
-    bool supported = false, warned = false, atlasInitialized = false;
+    bool supported = false, warned = false, atlasInitialized = false, materialWritten = false;
 };
 
 struct RealtimeLightingUniforms
@@ -740,7 +743,7 @@ VkPrimitiveTopology topology(uint32_t value)
     }
 }
 
-VkPipeline pipeline(VulkanDrawState const &state, bool voxelIdWrite)
+VkPipeline pipeline(VulkanDrawState const &state, bool surfaceDataWrite)
 {
     PipelineKey key = {};
     key.topology = state.topology;
@@ -762,7 +765,7 @@ VkPipeline pipeline(VulkanDrawState const &state, bool voxelIdWrite)
     key.stencilTest = state.stencilTest;
     key.depthBias = state.depthBias;
     key.depthClamp = state.depthClamp;
-    key.voxelIdWrite     = voxelIdWrite;
+    key.surfaceDataWrite = surfaceDataWrite;
     for (unsigned i = 0; i < 4; ++i) if (state.colorWrite[i]) key.colorMask |= 1u << i;
     auto existing = g.pipelines.find(key);
     if (existing != g.pipelines.end()) return existing->second;
@@ -849,12 +852,12 @@ VkPipeline pipeline(VulkanDrawState const &state, bool voxelIdWrite)
     attachment.dstAlphaBlendFactor = attachment.dstColorBlendFactor;
     attachment.alphaBlendOp = attachment.colorBlendOp;
     attachment.colorWriteMask = key.colorMask;
-    // The stencil marker identifies ID texels belonging to the current depth
-    // surface. Only a voxel depth write needs to update the integer target.
+    // The stencil markers identify which depth surface owns the shared
+    // integer target. Voxel draws store IDs; lit world draws store material.
     auto &idAttachment = attachments[kVoxelIdColorLocation];
     if (!g.ao.voxelIdsSupported)
         idAttachment = attachment;
-    else if (voxelIdWrite)
+    else if (surfaceDataWrite)
         idAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT;
     VkPipelineColorBlendStateCreateInfo blending = {};
     blending.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
@@ -966,7 +969,7 @@ bool allocateWorkerDescriptor(RecordingWorker &worker, VkDescriptorSet &set)
     if (worker.resources->descriptorPoolIndex == worker.resources->descriptorPools.size())
     {
         VkDescriptorPoolSize sizes[] = { { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kWorkerDescriptorPageSets },
-                                        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kWorkerDescriptorPageSets * 5 } };
+            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kWorkerDescriptorPageSets * (kSceneDescriptorCount - 1) } };
         VkDescriptorPoolCreateInfo info = {};
         info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         info.maxSets = kWorkerDescriptorPageSets;
@@ -1023,23 +1026,23 @@ bool recordWorkerCommands(RecordingWorker &worker)
         VkDescriptorSet set;
         if (!allocateWorkerDescriptor(worker, set)) return false;
         VkDescriptorBufferInfo uniform = { context.stream, packet.uniformOffset, sizeof(VulkanUniforms) };
-        VkWriteDescriptorSet writes[6] = {};
+        VkWriteDescriptorSet writes[kSceneDescriptorCount] = {};
         writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[0].dstSet = set;
         writes[0].dstBinding = 0;
         writes[0].descriptorCount = 1;
         writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         writes[0].pBufferInfo = &uniform;
-        for (unsigned i = 0; i < 5; ++i)
+        for (uint32_t binding = 1; binding < kSceneDescriptorCount; ++binding)
         {
-            writes[i + 1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            writes[i + 1].dstSet = set;
-            writes[i + 1].dstBinding = i + 1;
-            writes[i + 1].descriptorCount = 1;
-            writes[i + 1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            writes[i + 1].pImageInfo = &packet.images[i];
+            writes[binding].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[binding].dstSet = set;
+            writes[binding].dstBinding = binding;
+            writes[binding].descriptorCount = 1;
+            writes[binding].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[binding].pImageInfo = &packet.images[binding - 1];
         }
-        vkUpdateDescriptorSets(context.device, 6, writes, 0, nullptr);
+        vkUpdateDescriptorSets(context.device, kSceneDescriptorCount, writes, 0, nullptr);
         VkCommandBuffer command = worker.result;
         vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, packet.pipeline);
         vkCmdSetViewport(command, 0, 1, &packet.viewport);
@@ -1452,8 +1455,8 @@ bool createRealtimeLightingResources()
     }
     if (g.lighting.shadowFormat == VK_FORMAT_UNDEFINED) return true;
 
-    VkDescriptorSetLayoutBinding bindings[4] = {};
-    for (uint32_t i = 0; i < 4; ++i)
+    VkDescriptorSetLayoutBinding bindings[5] = {};
+    for (uint32_t i = 0; i < 5; ++i)
     {
         bindings[i].binding = i;
         bindings[i].descriptorType = i ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -1462,7 +1465,7 @@ bool createRealtimeLightingResources()
     }
     VkDescriptorSetLayoutCreateInfo descriptor = {};
     descriptor.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    descriptor.bindingCount = 4;
+    descriptor.bindingCount = 5;
     descriptor.pBindings = bindings;
     if (!check(vkCreateDescriptorSetLayout(g.device, &descriptor, nullptr, &g.lighting.descriptorLayout), "create lighting descriptor layout")) return false;
     VkPipelineLayoutCreateInfo layout = {};
@@ -1694,6 +1697,7 @@ void destroyTargets()
     destroyImage(g.depth);
     destroyImage(g.ao.voxelIds);
     g.ao.voxelIdsWritten = false;
+    g.lighting.materialWritten = false;
     if (g.swapchain) vkDestroySwapchainKHR(g.device, g.swapchain, nullptr);
     g.swapchain = VK_NULL_HANDLE;
     g.swapImages.clear();
@@ -2188,12 +2192,12 @@ bool initialize(SDL_Window *window, int width, int height, int vsync, char const
           && vkGetPhysicalDeviceImageFormatProperties(g.physical, kVoxelIdFormat, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, kVoxelIdUsage, 0, &imageProperties)
              == VK_SUCCESS;
     }
-    VkDescriptorSetLayoutBinding bindings[6] = {};
+    VkDescriptorSetLayoutBinding bindings[kSceneDescriptorCount] = {};
     bindings[0].binding = 0;
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     bindings[0].descriptorCount = 1;
     bindings[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-    for (uint32_t i = 1; i < 6; ++i)
+    for (uint32_t i = 1; i < kSceneDescriptorCount; ++i)
     {
         bindings[i].binding = i;
         bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -2202,7 +2206,7 @@ bool initialize(SDL_Window *window, int width, int height, int vsync, char const
     }
     VkDescriptorSetLayoutCreateInfo descriptorLayout = {};
     descriptorLayout.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    descriptorLayout.bindingCount = 6;
+    descriptorLayout.bindingCount = kSceneDescriptorCount;
     descriptorLayout.pBindings = bindings;
     if (!check(vkCreateDescriptorSetLayout(g.device, &descriptorLayout, nullptr, &g.descriptorLayout), "create descriptor layout")) return false;
     VkPipelineLayoutCreateInfo pipelineLayout = {};
@@ -2582,7 +2586,8 @@ bool vulkanAmbientOcclusion(float const projection[16], int const worldViewport[
 
 bool vulkanRealtimeLighting(float const projection[16], float const eyeToWorld[16], int const worldViewport[4],
                             VulkanLight const *lights, unsigned lightCount,
-                            VulkanShadowVertex const *shadowVertices, unsigned shadowVertexCount, bool shadows)
+                            VulkanShadowVertex const *shadowVertices, unsigned shadowVertexCount, bool shadows,
+                            bool materialColors)
 {
     if (!vulkanActive() || g.failed) return false;
     // Disabling lighting, or visiting a sector without lights, leaves packet
@@ -2630,6 +2635,8 @@ bool vulkanRealtimeLighting(float const projection[16], float const eyeToWorld[1
     uniforms.depth[0] = projection[10]; uniforms.depth[1] = projection[14];
     for (unsigned i = 0; i < 4; ++i) uniforms.viewport[i] = float(worldViewport[i]);
     uniforms.target[0] = 1.f / g.renderExtent.width; uniforms.target[1] = 1.f / g.renderExtent.height;
+    bool const sampleMaterial = materialColors && g.lighting.materialWritten;
+    uniforms.target[3] = sampleMaterial ? 1.f : 0.f;
     std::memcpy(uniforms.eyeToWorld, eyeToWorld, sizeof(uniforms.eyeToWorld));
     uniforms.lightParams[0] = float(lightCount);
     uniforms.lightParams[1] = shadows ? 1.f : 0.f;
@@ -2648,13 +2655,15 @@ bool vulkanRealtimeLighting(float const projection[16], float const eyeToWorld[1
     if (!allocateWorkerDescriptor(allocator, set)) return check(allocator.error, allocator.operation);
     ++currentSlot().descriptorCount;
     VkDescriptorBufferInfo uniform = { currentSlot().stream.handle, offset, sizeof(uniforms) };
-    VkDescriptorImageInfo images[3] = {
+    VkDescriptorImageInfo images[4] = {
         { g.ao.sampler, g.ao.depthView, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL },
         { g.ao.sampler, g.ao.stencilView, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL },
         { g.ao.sampler, g.lighting.atlas.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL },
+        { g.ao.sampler, sampleMaterial ? g.ao.voxelIds.view : g.ao.stencilView,
+          sampleMaterial ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL },
     };
-    VkWriteDescriptorSet writes[4] = {};
-    for (uint32_t i = 0; i < 4; ++i)
+    VkWriteDescriptorSet writes[5] = {};
+    for (uint32_t i = 0; i < 5; ++i)
     {
         writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[i].dstSet = set;
@@ -2664,7 +2673,7 @@ bool vulkanRealtimeLighting(float const projection[16], float const eyeToWorld[1
         if (i) writes[i].pImageInfo = &images[i - 1];
         else writes[i].pBufferInfo = &uniform;
     }
-    vkUpdateDescriptorSets(g.device, 4, writes, 0, nullptr);
+    vkUpdateDescriptorSets(g.device, 5, writes, 0, nullptr);
 
     VkCommandBuffer const command = currentSlot().command;
     if (shadows || !g.lighting.atlasInitialized)
@@ -2708,6 +2717,10 @@ bool vulkanRealtimeLighting(float const projection[16], float const eyeToWorld[1
                  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    if (sampleMaterial)
+        imageBarrier(g.ao.voxelIds.handle, VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     VkRenderPassBeginInfo begin = {};
     begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     begin.renderPass = g.ao.renderPass;
@@ -2727,6 +2740,11 @@ bool vulkanRealtimeLighting(float const projection[16], float const eyeToWorld[1
                  VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
+    if (sampleMaterial)
+        imageBarrier(g.ao.voxelIds.handle, VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                     VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
+                     VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
     return true;
 }
 
@@ -2822,9 +2840,12 @@ void vulkanDraw(VulkanVertex const *vertices, unsigned count, VulkanDrawState co
     VkDeviceSize uniformRelative = (vertexBytes + alignment - 1) & ~(alignment - 1);
     VkDeviceSize offset;
     if (!reserveStream(uniformRelative + sizeof(VulkanUniforms), alignment, offset)) return;
-    bool const markedVoxelDepth = state.depthWrite && state.depthTest && state.stencilTest && state.stencilPass == GL_REPLACE && state.uniforms.voxelId[0]
-                                  && (state.stencilReference & state.stencilWriteMask & kAmbientOcclusionVoxelStencil);
+    uint32_t const surfaceStencil = state.stencilReference & state.stencilWriteMask;
+    bool const markedDepthWrite = state.depthWrite && state.depthTest && state.stencilTest && state.stencilPass == GL_REPLACE;
+    bool const markedVoxelDepth = markedDepthWrite && state.uniforms.voxelId[0] && (surfaceStencil & kAmbientOcclusionVoxelStencil);
     bool const writeVoxelId = markedVoxelDepth && g.ao.voxelIdsSupported;
+    bool const writeMaterial = g.lighting.supported && g.ao.voxelIdsSupported && markedDepthWrite && state.uniforms.voxelId[1]
+        && (surfaceStencil & (kAmbientOcclusionWorldStencil | kAmbientOcclusionVoxelStencil)) == kAmbientOcclusionWorldStencil;
     if (markedVoxelDepth && !g.ao.voxelIdsSupported && g.ao.supported && !g.ao.voxelIdsWarned)
     {
         std::fprintf(stderr, "Vulkan: voxel ambient-occlusion IDs require independent blending and a sampled integer attachment\n");
@@ -2832,10 +2853,12 @@ void vulkanDraw(VulkanVertex const *vertices, unsigned count, VulkanDrawState co
     }
     DrawPacket packet = {};
     packet.state = state;
-    packet.pipeline   = pipeline(state, writeVoxelId);
+    packet.state.uniforms.voxelId[1] = writeMaterial ? 1u : 0u;
+    packet.pipeline = pipeline(state, writeVoxelId || writeMaterial);
     if (!packet.pipeline) return;
     g.ao.voxelIdsWritten |= writeVoxelId;
-    for (unsigned i = 0; i < 5; ++i)
+    g.lighting.materialWritten |= writeMaterial;
+    for (uint32_t i = 0; i < kMaterialSamplerBinding - 1; ++i)
     {
         auto texture = g.textures.find(state.samplers[i].texture);
         if (texture == g.textures.end()) texture = g.textures.find(0);
@@ -2844,6 +2867,20 @@ void vulkanDraw(VulkanVertex const *vertices, unsigned count, VulkanDrawState co
         packet.images[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         packet.images[i].sampler = sampler(state.samplers[i]);
         if (!packet.images[i].sampler) return;
+    }
+    auto &materialImage = packet.images[kMaterialSamplerBinding - 1];
+    materialImage = packet.images[0];
+    if (writeMaterial && state.uniforms.voxelId[2])
+    {
+        auto const material = g.textures.find(state.lightingMaterialSampler.texture);
+        if (material != g.textures.end())
+        {
+            materialImage.imageView = material->second.view;
+            materialImage.sampler = sampler(state.lightingMaterialSampler);
+            if (!materialImage.sampler) return;
+        }
+        else
+            packet.state.uniforms.voxelId[1] = 0u;
     }
     packet.viewport.x = static_cast<float>(state.viewport[0]);
     packet.viewport.y = static_cast<float>(static_cast<int>(g.renderExtent.height) - state.viewport[1] - state.viewport[3]);
@@ -2878,8 +2915,14 @@ void vulkanClear(uint32_t mask, float const color[4], float depth, uint32_t sten
     bool const clearVoxelIds = g.ao.voxelIdsWritten && (mask & GL_DEPTH_BUFFER_BIT);
     bool const clearVoxelStencil
     = (mask & GL_STENCIL_BUFFER_BIT) && (state.stencilWriteMask & kAmbientOcclusionVoxelStencil) && !(stencil & kAmbientOcclusionVoxelStencil);
-    if ((clearVoxelIds || clearVoxelStencil) && rect.extent.width == g.renderExtent.width && rect.extent.height == g.renderExtent.height)
-        g.ao.voxelIdsWritten = false;
+    if (rect.extent.width == g.renderExtent.width && rect.extent.height == g.renderExtent.height)
+    {
+        if (clearVoxelIds || clearVoxelStencil)
+            g.ao.voxelIdsWritten = false;
+        if ((mask & GL_DEPTH_BUFFER_BIT) || ((mask & GL_STENCIL_BUFFER_BIT)
+            && (state.stencilWriteMask & kAmbientOcclusionWorldStencil) && !(stencil & kAmbientOcclusionWorldStencil)))
+            g.lighting.materialWritten = false;
+    }
     // vkCmdClearAttachments has no per-channel/per-bit mask. A native fullscreen
     // draw preserves the exact OpenGL masks for the uncommon masked clear case.
     if (((mask & GL_COLOR_BUFFER_BIT) && !allColor) || ((mask & GL_STENCIL_BUFFER_BIT) && (state.stencilWriteMask & 255u) != 255u))

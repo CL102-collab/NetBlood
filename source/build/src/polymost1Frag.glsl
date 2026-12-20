@@ -11,6 +11,11 @@ uniform sampler2D s_palswap;
 //s_palette is the base palette texture where u is the color index
 uniform sampler2D s_palette;
 
+#ifdef POLYMOST_LIGHTING_MATERIAL
+uniform sampler2D s_lightingMaterial;
+uniform float u_lightingMaterialMode;
+#endif
+
 #ifdef POLYMOST1_EXTENDED
 uniform sampler2D s_detail;
 uniform sampler2D s_glow;
@@ -59,6 +64,21 @@ uniform vec3 u_voxelColor;
 const vec2 c_vec2_zero_one = vec2(c_zero, c_one);
 const vec4 c_vec4_luma_709 = vec4(0.2126, 0.7152, 0.0722, 0.0);
 
+#ifndef POLYMOST_VOXEL_IDS
+vec4 colorCorrection(vec4 color)
+{
+    color.rgb = pow(color.rgb, vec3(u_brightness));
+    vec4 v_cc = vec4(u_colorCorrection.x - c_one, 0.5 * -(u_colorCorrection.y-c_one), -(u_colorCorrection.z-c_one), 1.0);
+    return mat4(c_vec2_zero_one.yxxx, c_vec2_zero_one.xyxx, c_vec2_zero_one.xxyx, v_cc.xxxw)
+           * mat4(u_colorCorrection.ywww, u_colorCorrection.wyww, u_colorCorrection.wwyw, v_cc.yyyw)
+           * mat4((c_vec4_luma_709.xxxw * v_cc.z) + u_colorCorrection.zwww,
+                  (c_vec4_luma_709.yyyw * v_cc.z) + u_colorCorrection.wzww,
+                  (c_vec4_luma_709.zzzw * v_cc.z) + u_colorCorrection.wwzw,
+                  c_vec2_zero_one.xxxy)
+           * color;
+}
+#endif
+
 void main()
 {
     vec2 coord = mix(gl_TexCoord[0].xy,gl_TexCoord[0].yx,u_usePalette);
@@ -75,6 +95,28 @@ void main()
     vec2 texCoord = mix(mix(fract(newCoord.xy), abs(c_one-mod(newCoord.xy+c_one, c_two)), transitionBlend), clamp(newCoord.xy, c_zero, c_one), u_clamp);
     texCoord = clamp(u_texturePosSize.zw*texCoord, u_halfTexelSize, u_texturePosSize.zw-u_halfTexelSize);
     vec4 color = texture2D(s_texture, u_texturePosSize.xy+texCoord);
+#endif
+
+#ifdef POLYMOST_LIGHTING_MATERIAL
+    // Sample the material before the sector shade and fog remove its color.
+    vec3 lightingMaterial = color.rgb;
+    if (u_lightingMaterialMode > 0.5)
+    {
+        if (u_usePalette > 0.5)
+        {
+            float index = texture2D(s_palswap, vec2(color.r, 0.0) * u_palswapSize + u_palswapPos).r;
+            lightingMaterial = texture2D(s_palette, vec2(index * c_basepalScale + c_basepalOffset, 0.0)).rgb;
+        }
+        else if (u_lightingMaterialMode > 1.5)
+        {
+#ifdef GL_ARB_shader_texture_lod
+            lightingMaterial = texture2DGradARB(s_lightingMaterial, u_texturePosSize.xy + texCoord,
+                                                dFdx(gl_TexCoord[0].xy), dFdy(gl_TexCoord[0].xy)).rgb;
+#else
+            lightingMaterial = texture2D(s_lightingMaterial, u_texturePosSize.xy + texCoord).rgb;
+#endif
+        }
+    }
 #endif
 
     float shade = clamp((u_shade+clamp(u_visFactor*v_distance-0.5*u_shadeInterpolate,c_zero,u_numShades.x)), c_zero, u_numShades.x-c_one);
@@ -122,15 +164,19 @@ void main()
 #ifdef POLYMOST_VOXEL_IDS
     gl_FragColor = vec4(u_voxelColor, color.a);
 #else
-    color.rgb = pow(color.rgb, vec3(u_brightness));
-
-    vec4 v_cc = vec4(u_colorCorrection.x - c_one, 0.5 * -(u_colorCorrection.y-c_one), -(u_colorCorrection.z-c_one), 1.0);
-    gl_FragData[0] = mat4(c_vec2_zero_one.yxxx, c_vec2_zero_one.xyxx, c_vec2_zero_one.xxyx, v_cc.xxxw)
-                   * mat4(u_colorCorrection.ywww, u_colorCorrection.wyww, u_colorCorrection.wwyw, v_cc.yyyw)
-                   * mat4((c_vec4_luma_709.xxxw * v_cc.z) + u_colorCorrection.zwww,
-                          (c_vec4_luma_709.yyyw * v_cc.z) + u_colorCorrection.wzww,
-                          (c_vec4_luma_709.zzzw * v_cc.z) + u_colorCorrection.wwzw,
-                          c_vec2_zero_one.xxxy)
-                   * color;
+    gl_FragData[0] = colorCorrection(color);
+#ifdef POLYMOST_LIGHTING_MATERIAL
+    vec4 material = vec4(0.0);
+    if (u_lightingMaterialMode > 0.5 && u_useColorOnly < 0.5)
+    {
+#ifdef POLYMOST1_EXTENDED
+        lightingMaterial *= detailColor.rgb;
+#endif
+        // The middle alpha code distinguishes captured material from legacy
+        // opaque colors that can be broadcast to both framebuffer targets.
+        material = vec4(colorCorrection(vec4(lightingMaterial, 1.0)).rgb, 128.0 / 255.0);
+    }
+    gl_FragData[1] = material;
+#endif
 #endif
 }

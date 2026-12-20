@@ -128,7 +128,7 @@ struct Backend
     int width = 0, height = 0, vsync = 1;
     int presentationWidth = 0, presentationHeight = 0;
     bool ready = false, failed = false, initialized = false, suspended = false;
-    bool upscale = false;
+    bool upscale = false, lightingMaterialBound = false;
 };
 Backend g;
 
@@ -330,6 +330,7 @@ bool beginRender()
     if (g.blit) { [g.blit endEncoding]; g.blit = nil; }
     g.render = [g.command renderCommandEncoderWithDescriptor:scenePass()];
     if (!g.render) return fail("Cannot create a scene encoder");
+    g.lightingMaterialBound = false;
     g.render.label = @"Polymost scene through native Metal";
     g.initialized = true;
     return true;
@@ -440,16 +441,17 @@ MTLSamplerAddressMode addressMode(uint32_t value)
     }
 }
 
-id<MTLRenderPipelineState> pipeline(NativeDrawState const &state)
+id<MTLRenderPipelineState> pipeline(NativeDrawState const &state, bool captureMaterial)
 {
     uint32_t mask = 0;
     if (state.colorWrite[0]) mask |= MTLColorWriteMaskRed;
     if (state.colorWrite[1]) mask |= MTLColorWriteMaskGreen;
     if (state.colorWrite[2]) mask |= MTLColorWriteMaskBlue;
     if (state.colorWrite[3]) mask |= MTLColorWriteMaskAlpha;
-    // The stencil marker identifies valid voxel IDs when the AO pass samples them.
-    bool const writeVoxelId = state.depthTest && state.depthWrite && state.uniforms.voxelId[0] != 0;
-    PipelineKey key = {{state.blend, state.blendSrc, state.blendDst, state.blendEquation, mask, writeVoxelId}};
+    // Eligible world draws replace the pixel's shared material/voxel value.
+    bool const writeSurfaceData = captureMaterial ||
+        (state.depthTest && state.depthWrite && state.uniforms.voxelId[0] != 0);
+    PipelineKey key = {{state.blend, state.blendSrc, state.blendDst, state.blendEquation, mask, writeSurfaceData}};
     auto found = g.pipelines.find(key);
     if (found != g.pipelines.end()) return found->second;
     MTLRenderPipelineDescriptor *descriptor = [MTLRenderPipelineDescriptor new];
@@ -459,7 +461,7 @@ id<MTLRenderPipelineState> pipeline(NativeDrawState const &state)
     descriptor.colorAttachments[0].pixelFormat = kColorFormat;
     auto voxelIds = descriptor.colorAttachments[kVoxelIdAttachment];
     voxelIds.pixelFormat = kVoxelIdFormat;
-    voxelIds.writeMask = writeVoxelId ? MTLColorWriteMaskRed : MTLColorWriteMaskNone;
+    voxelIds.writeMask = writeSurfaceData ? MTLColorWriteMaskRed : MTLColorWriteMaskNone;
     descriptor.depthAttachmentPixelFormat = kDepthFormat;
     descriptor.stencilAttachmentPixelFormat = kDepthFormat;
     auto attachment = descriptor.colorAttachments[0];
@@ -638,7 +640,7 @@ bool createTargets(int width, int height)
     if (!color || !depth || !stencil || !voxelIds) return fail("Cannot allocate the scene render targets");
     color.label = @"NetBlood logical-resolution scene color";
     depth.label = @"NetBlood world depth and room-over-room stencil";
-    voxelIds.label = @"NetBlood voxel instance IDs for ambient occlusion";
+    voxelIds.label = @"NetBlood packed world materials and voxel instance IDs";
     g.color = color;
     g.depth = depth;
     g.stencil = stencil;
@@ -977,7 +979,14 @@ void metalDraw(NativeVertex const *vertices, unsigned count, NativeDrawState con
             vertices = points.data();
             count = static_cast<unsigned>(points.size());
         }
-        id<MTLRenderPipelineState> material = pipeline(state);
+        uint32_t const surfaceStencil = state.stencilReference & state.stencilWriteMask;
+        bool const captureMaterial = state.uniforms.voxelId[1] && state.depthTest && state.depthWrite && state.stencilTest
+            && state.stencilPass == GL_REPLACE
+            && (surfaceStencil & (kAmbientOcclusionWorldStencil | kAmbientOcclusionVoxelStencil)) == kAmbientOcclusionWorldStencil;
+        bool const legacyMaterial = captureMaterial && state.uniforms.voxelId[2];
+        auto const legacyTexture = legacyMaterial ? g.textures.find(state.lightingMaterialSampler.texture) : g.textures.end();
+        bool const useLegacyMaterial = legacyTexture != g.textures.end();
+        id<MTLRenderPipelineState> material = pipeline(state, captureMaterial);
         id<MTLDepthStencilState> depth = depthState(state);
         if (!material || !depth) return;
         // Reserve vertices and uniforms atomically: crossing the stream limit
@@ -989,6 +998,9 @@ void metalDraw(NativeVertex const *vertices, unsigned count, NativeDrawState con
         if (!reserveStream(uniformOffset + sizeof(NativeUniforms), 256, allocation)) return;
         std::memcpy(allocation.data, vertices, vertexBytes);
         std::memcpy(allocation.data + uniformOffset, &state.uniforms, sizeof(NativeUniforms));
+        if (state.uniforms.voxelId[1] && (!captureMaterial || (legacyMaterial && !useLegacyMaterial)))
+            std::memset(allocation.data + uniformOffset + offsetof(NativeUniforms, voxelId) + sizeof(uint32_t), 0,
+                        sizeof(uint32_t));
         if (!beginRender()) return;
         [g.render setRenderPipelineState:material];
         [g.render setDepthStencilState:depth];
@@ -1021,6 +1033,20 @@ void metalDraw(NativeVertex const *vertices, unsigned count, NativeDrawState con
             if (!sampling) return;
             [g.render setFragmentTexture:texture->second.image atIndex:i];
             [g.render setFragmentSamplerState:sampling atIndex:i];
+            if (i == 0 && !g.lightingMaterialBound && !useLegacyMaterial)
+            {
+                [g.render setFragmentTexture:texture->second.image atIndex:5];
+                [g.render setFragmentSamplerState:sampling atIndex:5];
+                g.lightingMaterialBound = true;
+            }
+        }
+        if (useLegacyMaterial)
+        {
+            auto sampling = sampler(state.lightingMaterialSampler);
+            if (!sampling) return;
+            [g.render setFragmentTexture:legacyTexture->second.image atIndex:5];
+            [g.render setFragmentSamplerState:sampling atIndex:5];
+            g.lightingMaterialBound = true;
         }
         [g.render drawPrimitives:pointPolygons ? MTLPrimitiveTypePoint : topology(state.topology) vertexStart:0 vertexCount:count];
     }
@@ -1064,6 +1090,7 @@ void metalClear(uint32_t mask, float const color[4], float depth, uint32_t stenc
             }
             g.render = [g.command renderCommandEncoderWithDescriptor:pass];
             if (!g.render) { fail("Cannot create the clear encoder"); return; }
+            g.lightingMaterialBound = false;
             g.initialized = true;
             return;
         }
@@ -1164,7 +1191,8 @@ bool metalAmbientOcclusion(float const projection[16], int const worldViewport[4
 
 bool metalRealtimeLighting(float const projection[16], float const eyeToWorld[16], int const worldViewport[4],
                            RealtimeLight const *lights, unsigned lightCount,
-                           RealtimeShadowVertex const *shadowVertices, unsigned shadowVertexCount, bool shadows)
+                           RealtimeShadowVertex const *shadowVertices, unsigned shadowVertexCount,
+                           bool shadows, bool materialColors)
 {
     @autoreleasepool
     {
@@ -1207,6 +1235,7 @@ bool metalRealtimeLighting(float const projection[16], float const eyeToWorld[16
         uniforms.ao.depth[0] = projection[10]; uniforms.ao.depth[1] = projection[14];
         for (unsigned i = 0; i < 4; ++i) uniforms.ao.viewport[i] = float(worldViewport[i]);
         uniforms.ao.target[0] = 1.f / g.width; uniforms.ao.target[1] = 1.f / g.height;
+        uniforms.ao.target[3] = materialColors ? 1.f : 0.f;
         std::memcpy(uniforms.eyeToWorld, eyeToWorld, sizeof(uniforms.eyeToWorld));
         uniforms.params[0] = float(lightCount);
         uniforms.params[1] = shadows ? 1.f : 0.f;
@@ -1269,6 +1298,7 @@ bool metalRealtimeLighting(float const projection[16], float const eyeToWorld[16
         [encoder setFragmentTexture:g.depth atIndex:0];
         [encoder setFragmentTexture:g.stencil atIndex:1];
         [encoder setFragmentTexture:g.lighting.atlas atIndex:2];
+        [encoder setFragmentTexture:g.voxelIds atIndex:3];
         [encoder setFragmentSamplerState:g.nearestSampler atIndex:0];
         [encoder setViewport:MTLViewport{0, 0, double(g.width), double(g.height), 0, 1}];
         [encoder setScissorRect:scissor];

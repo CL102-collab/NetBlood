@@ -339,6 +339,8 @@ struct LightingScene
     bool apply = true, shadows = true, eligible = true, hud = false, inset = false;
     bool offscreen = false, emptyMesh = false, zeroLights = false, zeroColor = false;
     bool movedLight = false, translatedWorld = false, darkSurfaces = false;
+    bool legacyMaterial = false;
+    unsigned materialTexture = 0;
     float lightRadius = 8.f;
 };
 
@@ -365,6 +367,24 @@ void lightingFrame(int width, int height, LightingScene const &scene)
     state.uniforms.projection[10] = 17.f / 15.f;
     state.uniforms.projection[11] = 1.f;
     state.uniforms.projection[14] = -32.f / 15.f;
+    if (scene.materialTexture)
+    {
+        state.uniforms.misc[0] = state.uniforms.misc[3] = 1.f;
+        state.uniforms.correction[0] = state.uniforms.correction[1] = state.uniforms.correction[2] = 1.f;
+        state.uniforms.texturePosSize[2] = state.uniforms.texturePosSize[3] = 1.f;
+        state.uniforms.npot[1] = state.uniforms.npot[3] = 1.f;
+        state.uniforms.shadeNumVis[1] = 32.f;
+        state.uniforms.fog[0] = state.uniforms.fog[2] = 1.f;
+        state.uniforms.voxelId[1] = 1;
+        if (scene.legacyMaterial)
+        {
+            state.uniforms.voxelId[2] = 1;
+            state.lightingMaterialSampler = state.samplers[0];
+            state.lightingMaterialSampler.texture = scene.materialTexture;
+        }
+        else
+            state.samplers[0].texture = scene.materialTexture;
+    }
     float eyeToWorld[16] = {};
     for (unsigned i = 0; i < 4; ++i) eyeToWorld[i * 5] = 1.f;
     if (scene.translatedWorld)
@@ -396,6 +416,9 @@ void lightingFrame(int width, int height, LightingScene const &scene)
                 vertices[i].color[2] = 0.55f;
             }
             vertices[i].color[3] = 0.7f;
+            vertices[i].texcoord[0][0] = indices[i] == 1 || indices[i] == 2 ? 1.f : 0.f;
+            vertices[i].texcoord[0][1] = 0.5f;
+            vertices[i].texcoord[0][3] = 1.f;
             shadowMesh.push_back(shadow);
         }
         metalDraw(vertices, 6, state);
@@ -416,7 +439,8 @@ void lightingFrame(int width, int height, LightingScene const &scene)
         require(metalRealtimeLighting(state.uniforms.projection, eyeToWorld, state.viewport,
                                        scene.zeroLights ? nullptr : &light, scene.zeroLights ? 0 : 1,
                                        scene.emptyMesh ? nullptr : shadowMesh.data(),
-                                       scene.emptyMesh ? 0 : static_cast<unsigned>(shadowMesh.size()), scene.shadows),
+                                       scene.emptyMesh ? 0 : static_cast<unsigned>(shadowMesh.size()),
+                                       scene.shadows, scene.materialTexture != 0),
                 "apply native point lighting and geometry shadows");
     if (scene.hud)
     {
@@ -531,6 +555,35 @@ void lightingSceneChecks(int width, int height)
         }
     require(unblockedDarkPixels > unsigned(width * height / 400),
             "the unblocked black receiver remains lit with shadows enabled");
+
+    // Both samples lie outside the visible caster and see different texels of
+    // the same black receiver. The warm light alone cannot make either green-only.
+    LightingScene texturedScene;
+    texturedScene.materialTexture = 45;
+    texturedScene.shadows = false;
+    unsigned char const materialTexels[] = {255, 0, 0, 255, 0, 255, 0, 255};
+    metalUploadTexture(texturedScene.materialTexture, 0, 2, 1, materialTexels);
+    size_t const left = (row + width / 4) * 4;
+    size_t const right = (row + width * 5 / 8) * 4;
+    for (bool legacy : {false, true})
+    {
+        texturedScene.legacyMaterial = legacy;
+        texturedScene.apply = false;
+        auto const blackTexture = capture(texturedScene);
+        texturedScene.apply = true;
+        auto const litTexture = capture(texturedScene);
+        for (size_t const pixel : {left, right})
+        {
+            require(!blackTexture[pixel] && !blackTexture[pixel + 1] && !blackTexture[pixel + 2],
+                    "fog hides the wall texture before realtime lighting");
+            require(litTexture[pixel + 3] == blackTexture[pixel + 3], "material lighting preserves alpha");
+        }
+        require(litTexture[left] >= 8 && !litTexture[left + 1] && !litTexture[left + 2],
+                "the lit wall reveals the red texel");
+        require(!litTexture[right] && litTexture[right + 1] >= 8 && !litTexture[right + 2],
+                "the same light reveals the green texel");
+    }
+    metalDeleteTexture(texturedScene.materialTexture);
 
     scene.movedLight = true;
     auto const moved = capture(scene);

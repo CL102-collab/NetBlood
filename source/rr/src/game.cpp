@@ -967,7 +967,11 @@ void G_RecordWeaponLight(int playerNum, int lightColor)
 
 unsigned G_CollectRealtimeLights(RealtimeLight *lights, vec3_t const &viewPos, int32_t smoothRatio, uint8_t *lightSources)
 {
-    float scores[kMaxRealtimeLights] = {};
+    struct
+    {
+        float score;
+        bool smallRocket;
+    } selected[kMaxRealtimeLights] = {};
     unsigned count = 0;
     if (DEER)
         return count;
@@ -986,6 +990,7 @@ unsigned G_CollectRealtimeLights(RealtimeLight *lights, vec3_t const &viewPos, i
         float radius = 0.f, intensity = 1.f;
         int color = 0x2870ff;
         bool flame = false, atTop = false, marker = false, muzzleFlash = false;
+        bool smallRocket = false;
         bool const projectile = source.statnum == STAT_PROJECTILE;
         int const tile = DYNAMICTILEMAP(source.picnum);
         switch (tile)
@@ -1025,8 +1030,11 @@ unsigned G_CollectRealtimeLights(RealtimeLight *lights, vec3_t const &viewPos, i
             fallthrough__;
         case EXPLOSION3__STATICRR:
         case EXPLOSION2__STATIC:
-            radius = 2800.f;
-            intensity = 1.6f;
+            // The impact keeps the original rocket's tile even after its sprite is deleted.
+            smallRocket = !RR && !REALITY && tile == EXPLOSION2__STATIC && source.xrepeat == 6 && source.yrepeat == 6
+                && actor[spriteNum].picnum == RPG;
+            radius = smallRocket ? 1300.f : 2800.f;
+            intensity = smallRocket ? .42f : 1.6f;
             break;
         case RPG2__STATICRR:
         case RRTILE1790__STATICRR:
@@ -1034,8 +1042,10 @@ unsigned G_CollectRealtimeLights(RealtimeLight *lights, vec3_t const &viewPos, i
             fallthrough__;
         case RPG__STATIC:
             if (!projectile) break;
-            radius = 1800.f;
-            intensity = 1.2f;
+            // Devastator rockets share the RPG tile and use the small-rocket size.
+            smallRocket = !RR && !REALITY && tile == RPG__STATIC && source.xrepeat < 10;
+            radius = smallRocket ? 1100.f : 1800.f;
+            intensity = smallRocket ? .32f : 1.2f;
             flame = true;
             break;
         case DN64TILE3841__STATIC:
@@ -1112,6 +1122,8 @@ unsigned G_CollectRealtimeLights(RealtimeLight *lights, vec3_t const &viewPos, i
             break;
         }
 
+        if (smallRocket)
+            color = 0x6098ff;
         if (radius <= 0.f || !color
             || (!marker && !muzzleFlash && ((source.cstat & 32768) || !source.xrepeat || !source.yrepeat)))
             continue;
@@ -1162,7 +1174,7 @@ unsigned G_CollectRealtimeLights(RealtimeLight *lights, vec3_t const &viewPos, i
             continue;
         float const score = intensity * radius * radius / (distanceSquared + radius * radius);
         unsigned slot = 0;
-        while (slot < count && scores[slot] >= score)
+        while (slot < count && selected[slot].score >= score)
             ++slot;
         if (slot == kMaxRealtimeLights)
             continue;
@@ -1171,9 +1183,9 @@ unsigned G_CollectRealtimeLights(RealtimeLight *lights, vec3_t const &viewPos, i
         for (unsigned i = count - 1; i > slot; --i)
         {
             lights[i] = lights[i - 1];
-            scores[i] = scores[i - 1];
+            selected[i] = selected[i - 1];
         }
-        scores[slot] = score;
+        selected[slot] = { score, smallRocket };
         // Selection is independent of flicker to keep nearby lights stable.
         if (flame)
         {
@@ -1182,6 +1194,27 @@ unsigned G_CollectRealtimeLights(RealtimeLight *lights, vec3_t const &viewPos, i
         }
         lights[slot] = { { x, y, z, radius },
                         { (color & 255) / 255.f, ((color >> 8) & 255) / 255.f, ((color >> 16) & 255) / 255.f, intensity } };
+    }
+
+    // Let nearby small rockets and their impacts share a light contribution.
+    // Coincident bursts average their intensity, with a smooth transition to
+    // independent lights as the sources move apart.
+    for (unsigned i = 0; i < count; ++i)
+    {
+        if (!selected[i].smallRocket) continue;
+        auto &light = lights[i];
+        float overlap = 1.f;
+        for (unsigned j = 0; j < count; ++j)
+        {
+            if (i == j || !selected[j].smallRocket) continue;
+            auto const &other = lights[j];
+            float const dx = light.positionRadius[0] - other.positionRadius[0];
+            float const dy = light.positionRadius[1] - other.positionRadius[1];
+            float const dz = light.positionRadius[2] - other.positionRadius[2];
+            float const radius = min(light.positionRadius[3], other.positionRadius[3]);
+            overlap += max(0.f, 1.f - (dx * dx + dy * dy + dz * dz) / (radius * radius));
+        }
+        light.color[3] /= overlap;
     }
     return count;
 }
@@ -1204,7 +1237,7 @@ public:
         if (aoLightSources)
             Bmemset(lightSources, 0, sizeof(lightSources));
         lightCount = realtimeLighting ? G_CollectRealtimeLights(lights, viewPos, smoothRatio, aoLightSources) : 0;
-        polymost_beginAmbientOcclusion(aoLightSources);
+        polymost_beginAmbientOcclusion(aoLightSources, lightCount != 0);
     }
 
     void finish()

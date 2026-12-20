@@ -36,7 +36,7 @@ struct NativeUniforms
     float correction[4];
     float misc[4]; // brightness (Duke64: combiner), shade interpolation, alpha test, program mode
     float fixed[4]; // texture enabled, fog enabled, alpha comparison, fog mode
-    // AO instance ID in the first component, zero for non-voxels.
+    // AO voxel ID, lighting material capture flag, and shade-zero ART flag.
     uint32_t voxelId[4];
 };
 
@@ -62,6 +62,7 @@ struct NativeDrawState
     float depthRange[2], depthBiasFactor, depthBiasUnits, lineWidth;
     bool depthTest, depthWrite, blend, cull, scissorTest, stencilTest, depthBias, depthClamp;
     bool colorWrite[4];
+    NativeSamplerState lightingMaterialSampler; // Shade-zero ART on frontend texture unit 5.
 };
 
 static_assert(sizeof(NativeVertex) == 80, "Native vertex shader ABI");
@@ -89,7 +90,7 @@ bool nativeAmbientOcclusion(const float projection[16], const int viewport[4],
 bool nativeRealtimeLighting(const float projection[16], const float eyeToWorld[16], const int viewport[4],
                             const RealtimeLight *lights, unsigned lightCount,
                             const RealtimeShadowVertex *shadowVertices, unsigned shadowVertexCount,
-                            bool shadows = true);
+                            bool shadows = true, bool materialColors = false);
 void nativeDraw(const NativeVertex *vertices, unsigned count, const NativeDrawState &state);
 void nativeClear(uint32_t mask, const float color[4], float depth, uint32_t stencil,
                  const NativeDrawState &state);
@@ -107,6 +108,8 @@ void nativeFrontendInstall(int width, int height);
 void nativeFrontendUninstall();
 void nativeFrontendResize(int width, int height);
 void nativeFrontendSetVoxelId(uint32_t id);
+void nativeFrontendSetLightingMaterialCapture(bool enable);
+void nativeFrontendSetLightingMaterialTexture(bool enable);
 #else
 static inline bool nativeActive() { return false; }
 static inline int nativeRendererMode() { return REND_CLASSIC; }

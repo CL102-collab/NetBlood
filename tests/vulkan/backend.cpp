@@ -1223,12 +1223,18 @@ void ambientOcclusion(SDL_Window *window)
 // light. In the offscreen case the complete caster lies outside the camera's
 // frustum, but still blocks rays to the visible wall. Screen-space occlusion
 // cannot satisfy this test.
+enum class LightingMaterial { None, Indexed, Legacy };
+
+constexpr uint32_t kLightingArt = 1101, kLightingPalswap = 1102, kLightingPalette = 1103;
+constexpr uint32_t kLightingDarkArt = 1104, kLightingUnshadedArt = 1105;
+
 struct LightingScene
 {
     bool apply = true, shadows = true, eligible = true, hud = false, inset = false;
     bool offscreen = false, emptyMesh = false, zeroLights = false, zeroColor = false;
     bool movedLight = false, translatedWorld = false, darkSurfaces = false;
     float lightRadius = 8.f;
+    LightingMaterial material = LightingMaterial::None;
 };
 
 void lightingFrame(int width, int height, LightingScene const &scene)
@@ -1254,6 +1260,40 @@ void lightingFrame(int width, int height, LightingScene const &scene)
     state.uniforms.projection[10] = 17.f / 15.f;
     state.uniforms.projection[11] = 1.f;
     state.uniforms.projection[14] = -32.f / 15.f;
+    bool const textured = scene.material != LightingMaterial::None;
+    if (textured)
+    {
+        bool const indexed = scene.material == LightingMaterial::Indexed;
+        state.uniforms.misc[0] = state.uniforms.misc[3] = 1.f;
+        state.uniforms.correction[0] = state.uniforms.correction[1] = state.uniforms.correction[2] = 1.f;
+        state.uniforms.npot[1] = state.uniforms.npot[3] = 1.f;
+        state.uniforms.texturePosSize[2] = state.uniforms.texturePosSize[3] = 1.f;
+        state.uniforms.palswapSizeClamp[2] = state.uniforms.palswapSizeClamp[3] = 1.f;
+        state.uniforms.halfTexelPalswapPos[0] = indexed ? 0.5f : 0.25f;
+        state.uniforms.halfTexelPalswapPos[1] = indexed ? 0.25f : 0.5f;
+        state.uniforms.shadeNumVis[0] = 1.f;
+        state.uniforms.shadeNumVis[1] = 2.f;
+        state.uniforms.shadeNumVis[2] = 1.f;
+        state.uniforms.voxelId[1] = 1u;
+        if (indexed)
+        {
+            state.samplers[0].texture = kLightingArt;
+            state.samplers[1].texture = kLightingPalswap;
+            state.samplers[2].texture = kLightingPalette;
+            state.uniforms.effects[1] = 1.f;
+            state.uniforms.halfTexelPalswapPos[2] = 0.5f / 256.f;
+            state.uniforms.halfTexelPalswapPos[3] = 0.25f;
+            state.uniforms.palswapSizeClamp[0] = 255.f / 256.f;
+            state.uniforms.palswapSizeClamp[1] = 0.5f;
+        }
+        else
+        {
+            state.samplers[0].texture = kLightingDarkArt;
+            state.lightingMaterialSampler = state.samplers[0];
+            state.lightingMaterialSampler.texture = kLightingUnshadedArt;
+            state.uniforms.voxelId[2] = 1u;
+        }
+    }
     float eyeToWorld[16] = {};
     for (unsigned i = 0; i < 4; ++i) eyeToWorld[i * 5] = 1.f;
     if (scene.translatedWorld)
@@ -1278,6 +1318,8 @@ void lightingFrame(int width, int height, LightingScene const &scene)
                 shadow.position[axis] = positions[indices[i]][axis] + eyeToWorld[12 + axis];
             }
             vertices[i].position[3] = 1.f;
+            vertices[i].texcoord[0][0] = indices[i] == 1 || indices[i] == 2 ? 1.f : 0.f;
+            vertices[i].texcoord[0][1] = 0.5f;
             if (!scene.darkSurfaces)
             {
                 vertices[i].color[0] = 0.35f;
@@ -1297,15 +1339,15 @@ void lightingFrame(int width, int height, LightingScene const &scene)
     light.positionRadius[2] = scene.offscreen ? 0.f : 1.f;
     light.positionRadius[3] = scene.offscreen ? 16.f : scene.lightRadius;
     for (unsigned axis = 0; axis < 3; ++axis) light.positionRadius[axis] += eyeToWorld[12 + axis];
-    light.color[0] = scene.zeroColor ? 0.f : 0.8f;
-    light.color[1] = scene.zeroColor ? 0.f : 0.5f;
-    light.color[2] = scene.zeroColor ? 0.f : 0.2f;
+    light.color[0] = textured ? 1.f : scene.zeroColor ? 0.f : 0.8f;
+    light.color[1] = textured ? 1.f : scene.zeroColor ? 0.f : 0.5f;
+    light.color[2] = textured ? 1.f : scene.zeroColor ? 0.f : 0.2f;
     light.color[3] = 1.f;
     if (scene.apply)
         require(vulkanRealtimeLighting(state.uniforms.projection, eyeToWorld, state.viewport,
                                        scene.zeroLights ? nullptr : &light, scene.zeroLights ? 0 : 1,
                                        scene.emptyMesh ? nullptr : shadowMesh.data(),
-                                       scene.emptyMesh ? 0 : static_cast<unsigned>(shadowMesh.size()), scene.shadows),
+                                       scene.emptyMesh ? 0 : static_cast<unsigned>(shadowMesh.size()), scene.shadows, textured),
                 "apply native point lighting and geometry shadows");
     if (scene.hud)
     {
@@ -1341,6 +1383,70 @@ void lightingWriteImage(char const *label, int width, int height, std::vector<un
             require(std::fwrite(&image[(size_t(y) * width + x) * 4], 1, 3, file) == 3,
                     "write lighting evidence pixels");
     require(std::fclose(file) == 0, "close lighting evidence image");
+}
+
+void lightingMaterialChecks(int width, int height)
+{
+    uint8_t const art[] = {64, 0, 0, 255, 192, 0, 0, 255};
+    uint8_t const unshaded[] = {16, 240, 64, 255, 80, 24, 248, 255};
+    uint8_t const dark[] = {0, 0, 0, 255, 0, 0, 0, 255};
+    uint8_t palswap[256 * 2 * 4] = {};
+    uint8_t palette[256 * 4] = {};
+    // Both texels map to black at shade one and to distinct palette entries
+    // at shade zero. The offsets differ from the original indices in the art.
+    palswap[64 * 4] = 19;
+    palswap[192 * 4] = 93;
+    std::copy(unshaded, unshaded + 3, palette + 19 * 4);
+    std::copy(unshaded + 4, unshaded + 7, palette + 93 * 4);
+    vulkanUploadTexture(kLightingArt, 0, 1, 2, art);
+    vulkanUploadTexture(kLightingPalswap, 0, 256, 2, palswap);
+    vulkanUploadTexture(kLightingPalette, 0, 256, 1, palette);
+    vulkanUploadTexture(kLightingDarkArt, 0, 2, 1, dark);
+    vulkanUploadTexture(kLightingUnshadedArt, 0, 2, 1, unshaded);
+
+    size_t const row = size_t(height / 2) * width;
+    size_t const left = (row + width * 9 / 32) * 4;
+    size_t const right = (row + width * 9 / 16) * 4;
+    size_t const distant = (row + width * 15 / 16) * 4;
+    for (auto material : { LightingMaterial::Indexed, LightingMaterial::Legacy })
+    {
+        LightingScene scene;
+        scene.material = material;
+        scene.lightRadius = 5.f;
+        scene.apply = false;
+        lightingFrame(width, height, scene);
+        auto const unlit = lightingImage(width, height);
+        scene.apply = true;
+        scene.shadows = false;
+        lightingFrame(width, height, scene);
+        auto const lit = lightingImage(width, height);
+        scene.shadows = true;
+        lightingFrame(width, height, scene);
+        auto const shadowed = lightingImage(width, height);
+
+        if (width == 160)
+        {
+            lightingWriteImage(material == LightingMaterial::Indexed ? "indexed-lit" : "legacy-lit", width, height, lit);
+            lightingWriteImage(material == LightingMaterial::Indexed ? "indexed-shadowed" : "legacy-shadowed", width, height, shadowed);
+        }
+
+        for (size_t const pixel : { left, right, distant })
+        {
+            require(unlit[pixel] == 0 && unlit[pixel + 1] == 0 && unlit[pixel + 2] == 0,
+                    "shaded textured receiver starts black");
+            require(lit[pixel + 3] == unlit[pixel + 3], "material lighting preserves alpha");
+        }
+        require(lit[left + 1] >= 5 && lit[left + 1] > lit[left] && lit[left + 1] > lit[left + 2],
+                "the light reveals the green texel on the shaded receiver");
+        require(lit[right + 2] >= 5 && lit[right + 2] > lit[right] && lit[right + 2] > lit[right + 1],
+                "the light reveals the blue texel on the shaded receiver");
+        require(std::equal(unlit.begin() + right, unlit.begin() + right + 4, shadowed.begin() + right),
+                "a shadow hides the shaded receiver's material under the light");
+        require(std::equal(unlit.begin() + distant, unlit.begin() + distant + 4, lit.begin() + distant),
+                "material color is not revealed outside the light radius");
+    }
+    for (auto texture : { kLightingArt, kLightingPalswap, kLightingPalette, kLightingDarkArt, kLightingUnshadedArt })
+        vulkanDeleteTexture(texture);
 }
 
 void lightingSceneChecks(int width, int height)
@@ -1420,6 +1526,8 @@ void lightingSceneChecks(int width, int height)
         }
     require(unblockedDarkPixels > unsigned(width * height / 400),
             "the unblocked black receiver remains lit with shadows enabled");
+
+    lightingMaterialChecks(width, height);
 
     scene.movedLight = true;
     auto const moved = capture(scene);

@@ -179,17 +179,19 @@ bool nativeAmbientOcclusion(const float projection[16], const int viewport[4], f
 
 bool nativeRealtimeLighting(const float projection[16], const float eyeToWorld[16], const int viewport[4],
                             const RealtimeLight *lights, unsigned lightCount,
-                            const RealtimeShadowVertex *shadowVertices, unsigned shadowVertexCount, bool shadows)
+                            const RealtimeShadowVertex *shadowVertices, unsigned shadowVertexCount, bool shadows,
+                            bool materialColors)
 {
 #ifdef USE_METAL
     if (metalActive()) return metalRealtimeLighting(projection, eyeToWorld, viewport, lights, lightCount,
-                                                    shadowVertices, shadowVertexCount, shadows);
+                                                    shadowVertices, shadowVertexCount, shadows, materialColors);
 #endif
 #ifdef USE_VULKAN
     if (vulkanActive()) return vulkanRealtimeLighting(projection, eyeToWorld, viewport, lights, lightCount,
-                                                     shadowVertices, shadowVertexCount, shadows);
+                                                     shadowVertices, shadowVertexCount, shadows, materialColors);
 #endif
 #ifdef USE_WEBGL
+    (void)materialColors;
     if (webgpuActive()) return webgpuRealtimeLighting(projection, eyeToWorld, viewport, lights, lightCount,
                                                      shadowVertices, shadowVertexCount, shadows);
     if (webglActive()) return webglRealtimeLighting(projection, eyeToWorld, viewport, lights, lightCount,

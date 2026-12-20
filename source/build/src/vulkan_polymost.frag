@@ -39,6 +39,9 @@ SAMPLER(2) s_palswap;
 SAMPLER(3) s_palette;
 SAMPLER(4) s_detail;
 SAMPLER(5) s_glow;
+#ifndef NBLOOD_WEBGL
+SAMPLER(6) s_lightingMaterial;
+#endif
 
 VARYING(0) vec4 v_color;
 VARYING(1) float v_distance;
@@ -84,6 +87,9 @@ vec4 polymostColor()
                      u.texturePosSize.zw - u.halfTexelPalswapPos.xy);
     vec4 color = textureGrad(s_texture, u.texturePosSize.xy + texCoord,
                              dFdx(v_texcoord0.xy), dFdy(v_texcoord0.xy));
+#ifndef NBLOOD_WEBGL
+    float artIndex = color.r;
+#endif
 
     float shade = clamp(u.shadeNumVis.x + clamp(u.shadeNumVis.w * v_distance
                         - 0.5 * u.misc.y, 0.0, u.shadeNumVis.y), 0.0, u.shadeNumVis.y - 1.0);
@@ -104,6 +110,25 @@ vec4 polymostColor()
 
     vec4 detailColor = texture(s_detail, v_texcoord3.xy);
     detailColor = mix(vec4(1.0), 2.0 * detailColor, u.effects.z * detailColor.a);
+#ifndef NBLOOD_WEBGL
+    if (u.voxelId.y != 0u && u.effects.x == 0.0)
+    {
+        vec3 material = color.rgb;
+        if (u.effects.y != 0.0)
+        {
+            // Read shade zero from this material's palette lookup, including
+            // palette swaps, before the room shade and distance fog are applied.
+            float materialIndex = texture(s_palswap, vec2(artIndex, 0.0) * u.palswapSizeClamp.xy
+                                          + u.halfTexelPalswapPos.zw).r * c_basepalScale + c_basepalOffset;
+            material = texture(s_palette, vec2(materialIndex, 0.0)).rgb;
+        }
+        else if (u.voxelId.z != 0u)
+            material = textureGrad(s_lightingMaterial, u.texturePosSize.xy + texCoord,
+                                   dFdx(v_texcoord0.xy), dFdy(v_texcoord0.xy)).rgb;
+        material = pow(material * detailColor.rgb, vec3(u.misc.x));
+        fragVoxelId = 0x80000000u | packUnorm4x8(vec4(colorCorrection(vec4(material, 1.0)).rgb, 0.0));
+    }
+#endif
     color.rgb *= detailColor.rgb;
     color = mix(color, vec4(1.0), u.effects.x);
     color.rgb = mix(v_color.rgb * color.rgb, color.rgb, fullbright);
@@ -192,6 +217,7 @@ bool alphaTest(float alpha)
 
 void main()
 {
+    fragVoxelId = u.voxelId.x;
     vec4 color;
     switch (int(u.misc.w))
     {
@@ -204,5 +230,4 @@ void main()
     if (u.misc.z != 0.0 && !alphaTest(color.a))
         discard;
     fragColor = color;
-    fragVoxelId = u.voxelId.x;
 }

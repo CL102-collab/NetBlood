@@ -19,7 +19,7 @@
 #include <string>
 
 // The JavaScript backend reads the frontend's packed state from Wasm memory.
-static_assert(sizeof(NativeDrawState) == 860 && offsetof(NativeDrawState, uniforms) == 0 &&
+static_assert(sizeof(NativeDrawState) == 892 && offsetof(NativeDrawState, uniforms) == 0 &&
               offsetof(NativeDrawState, samplers) == 576 && offsetof(NativeDrawState, viewport) == 736 &&
               offsetof(NativeDrawState, scissor) == 752, "WebGPU draw state layout");
 static_assert(offsetof(NativeUniforms, voxelId) == 560, "WebGPU voxel ID layout");

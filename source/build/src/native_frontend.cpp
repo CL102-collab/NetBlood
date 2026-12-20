@@ -171,7 +171,7 @@ NativeDrawState snapshot()
         kind = it->second.kind;
     }
     auto &u = out.uniforms;
-    u.voxelId[0] = state.draw.uniforms.voxelId[0];
+    memcpy(u.voxelId, state.draw.uniforms.voxelId, sizeof(u.voxelId));
     memcpy(u.modelView, state.modelView.back().data(), sizeof(u.modelView));
     // Polymost's compatibility shader consumes gl_ModelViewProjectionMatrix,
     // which OpenGL precomposes on the CPU. Multiplying M*v and then P*result on
@@ -206,11 +206,9 @@ NativeDrawState snapshot()
     u.fixed[2] = float(state.alphaFunc);
     u.fixed[3] = float(state.fogMode);
     if (kind == 0) u.fog[0] = state.fogDensity;
-    for (int i = 0; i < 5; ++i)
+    auto snapshotSampler = [](NativeSamplerState &sampler, int unit)
     {
-        int unit = state.program ? programs[state.program].samplerUnits[i] : i;
         if (unit < 0 || unit >= 16) fail("sampler texture unit");
-        auto &sampler = out.samplers[i];
         sampler.texture = state.textures[unit];
         auto const it = textures.find(sampler.texture);
         if (it != textures.end())
@@ -227,7 +225,10 @@ NativeDrawState snapshot()
             sampler.wrapS = sampler.wrapT = GL_REPEAT;
             sampler.anisotropy = 1.f; sampler.minLod = sampler.maxLod = 0.f;
         }
-    }
+    };
+    for (int i = 0; i < 5; ++i)
+        snapshotSampler(out.samplers[i], state.program ? programs[state.program].samplerUnits[i] : i);
+    if (u.voxelId[2]) snapshotSampler(out.lightingMaterialSampler, 5);
     return out;
 }
 
@@ -1353,6 +1354,16 @@ FRONTEND_DISPATCH(DECLARE_SAVED)
 void nativeFrontendSetVoxelId(uint32_t id)
 {
     state.draw.uniforms.voxelId[0] = id;
+}
+
+void nativeFrontendSetLightingMaterialCapture(bool enable)
+{
+    state.draw.uniforms.voxelId[1] = enable;
+}
+
+void nativeFrontendSetLightingMaterialTexture(bool enable)
+{
+    state.draw.uniforms.voxelId[2] = enable;
 }
 
 void nativeFrontendInstall(int width, int height)

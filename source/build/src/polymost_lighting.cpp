@@ -24,17 +24,26 @@ struct LightingResources
     GLuint depthTexture = 0, depthFramebuffer = 0;
     GLuint shadowTexture = 0, shadowFramebuffer = 0, shadowBuffer = 0, vertexArray = 0;
     GLint projection = -1, depth = -1, viewport = -1, target = -1, eyeToWorld = -1;
-    GLint params = -1, positions = -1, colors = -1, shadowLight = -1, shadowFace = -1;
+    GLint params = -1, positions = -1, colors = -1, shadowLight = -1, shadowFace = -1, materialColors = -1;
     int width = 0, height = 0, depthBits = 0;
     bool atlasInitialized = false, failed = false;
 } g;
+
+struct MaterialCapture
+{
+    GLuint framebuffer = 0, scene = 0, material = 0;
+    GLint readFramebuffer = 0, drawFramebuffer = 0;
+    int width = 0, height = 0;
+    GLenum sceneFormat = GL_RGBA8;
+    bool active = false, ready = false;
+} capture;
 
 // buildgl caches remain untouched: every raw GL mutation is restored to its
 // original driver value, including bindings not covered by the attribute stack.
 struct SavedState
 {
     GLint program = 0, readFramebuffer = 0, drawFramebuffer = 0, activeTexture = 0;
-    GLint arrayBuffer = 0, unpackBuffer = 0, vertexArray = 0, sampler[2] = {};
+    GLint arrayBuffer = 0, unpackBuffer = 0, vertexArray = 0, sampler[3] = {};
     bool samplers, vertexArrays;
 
     SavedState() : samplers(glinfo.samplerobjects && glBindSampler),
@@ -49,7 +58,7 @@ struct SavedState
         if (vertexArrays) glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vertexArray);
         glPushAttrib(GL_ALL_ATTRIB_BITS);
         glPushClientAttrib(GL_CLIENT_ALL_ATTRIB_BITS);
-        for (int unit = 0; unit < 2; ++unit)
+        for (int unit = 0; unit < ARRAY_SSIZE(sampler); ++unit)
         {
             glActiveTexture(GL_TEXTURE0 + unit);
             if (samplers)
@@ -71,15 +80,24 @@ struct SavedState
         glPopClientAttrib();
         glBindBuffer(GL_ARRAY_BUFFER, arrayBuffer);
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, unpackBuffer);
-        for (int unit = 0; unit < 2; ++unit)
+        for (int unit = 0; unit < ARRAY_SSIZE(sampler); ++unit)
             if (samplers) glBindSampler(unit, sampler[unit]);
         glPopAttrib();
         glActiveTexture(activeTexture);
     }
 };
 
+void destroyMaterialCapture()
+{
+    if (capture.framebuffer) glDeleteFramebuffers(1, &capture.framebuffer);
+    if (capture.scene) glDeleteTextures(1, &capture.scene);
+    if (capture.material) glDeleteTextures(1, &capture.material);
+    capture = MaterialCapture();
+}
+
 void destroyResources()
 {
+    destroyMaterialCapture();
     if (g.program) glDeleteProgram(g.program);
     if (g.maskProgram) glDeleteProgram(g.maskProgram);
     if (g.shadowProgram) glDeleteProgram(g.shadowProgram);
@@ -155,7 +173,8 @@ bool createPrograms()
     char const *fullscreen = "#version 120\nvoid main() { gl_Position = gl_Vertex; }\n";
     std::string fragment =
         "#version 120\n"
-        "uniform sampler2D u_depth, s_shadow;\n"
+        "uniform sampler2D u_depth, s_shadow, s_material;\n"
+        "uniform bool u_materialColors;\n"
         "uniform vec4 u_aoProjection, u_aoDepth, u_aoViewport, u_aoTarget;\n"
         "uniform mat4 u_eyeToWorld;\n"
         "uniform vec4 u_lightParams, u_lightPositionRadius[8], u_lightColor[8];\n"
@@ -166,7 +185,16 @@ bool createPrograms()
     fragment += ambient_occlusion;
     fragment += '\n';
     fragment += realtime_lighting;
-    fragment += "\nvoid main() { gl_FragColor = vec4(realtimeLightingScreenColor(gl_FragCoord.xy), 0.0); }\n";
+    fragment +=
+        "\nvoid main() {\n"
+        " vec3 light = realtimeLightingScreenColor(gl_FragCoord.xy);\n"
+        " if (u_materialColors) {\n"
+        "  vec4 material = texture2D(s_material, gl_FragCoord.xy * u_aoTarget.xy);\n"
+        // Legacy drawing can broadcast its ordinary opaque color to both outputs.
+        "  if (abs(material.a - 128.0 / 255.0) < 0.5 / 255.0) light *= material.rgb;\n"
+        " }\n"
+        " gl_FragColor = vec4(light, 0.0);\n"
+        "}\n";
     g.program = program(fullscreen, fragment.c_str());
     g.maskProgram = program(fullscreen,
         "#version 120\nvoid main() { gl_FragColor = vec4(0.0); gl_FragDepth = 1.0; }\n");
@@ -199,11 +227,13 @@ bool createPrograms()
     g.params = glGetUniformLocation(g.program, "u_lightParams");
     g.positions = glGetUniformLocation(g.program, "u_lightPositionRadius[0]");
     g.colors = glGetUniformLocation(g.program, "u_lightColor[0]");
+    g.materialColors = glGetUniformLocation(g.program, "u_materialColors");
     g.shadowLight = glGetUniformLocation(g.shadowProgram, "u_light");
     g.shadowFace = glGetUniformLocation(g.shadowProgram, "u_face");
     glUseProgram(g.program);
     glUniform1i(glGetUniformLocation(g.program, "u_depth"), 0);
     glUniform1i(glGetUniformLocation(g.program, "s_shadow"), 1);
+    glUniform1i(glGetUniformLocation(g.program, "s_material"), 2);
     return true;
 }
 
@@ -226,7 +256,7 @@ bool textureSize(int width, int height)
     return actualWidth == width && actualHeight == height;
 }
 
-bool createTargets(int width, int height, int depthBits, bool vertexArrays)
+bool createDepthTarget(int width, int height, int depthBits)
 {
     if (!g.depthTexture) glGenTextures(1, &g.depthTexture);
     if (!g.depthFramebuffer) glGenFramebuffers(1, &g.depthFramebuffer);
@@ -244,7 +274,12 @@ bool createTargets(int width, int height, int depthBits, bool vertexArrays)
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, g.depthTexture, 0);
     glDrawBuffer(GL_NONE);
     glReadBuffer(GL_NONE);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return false;
+    return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+}
+
+bool createTargets(int width, int height, int depthBits, bool vertexArrays)
+{
+    if (!createDepthTarget(width, height, depthBits)) return false;
     if (!g.shadowTexture)
     {
         glGenTextures(1, &g.shadowTexture);
@@ -266,6 +301,46 @@ bool createTargets(int width, int height, int depthBits, bool vertexArrays)
            (!vertexArrays || g.vertexArray);
 }
 
+bool createMaterialTarget(int width, int height, int depthBits, GLenum sceneFormat)
+{
+    if (!createDepthTarget(width, height, depthBits)) return false;
+    if (!capture.framebuffer) glGenFramebuffers(1, &capture.framebuffer);
+    if (!capture.scene) glGenTextures(1, &capture.scene);
+    if (!capture.material) glGenTextures(1, &capture.material);
+    if (!capture.framebuffer || !capture.scene || !capture.material) return false;
+    if (capture.width != width || capture.height != height || capture.sceneFormat != sceneFormat)
+    {
+        glBindTexture(GL_TEXTURE_2D, capture.scene);
+        glTexImage2D(GL_TEXTURE_2D, 0, sceneFormat, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        textureParameters();
+        if (!textureSize(width, height)) return false;
+        glBindTexture(GL_TEXTURE_2D, capture.material);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        textureParameters();
+        if (!textureSize(width, height)) return false;
+        capture.width = width;
+        capture.height = height;
+        capture.sceneFormat = sceneFormat;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, capture.framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, capture.scene, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, capture.material, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, g.depthTexture, 0);
+    GLenum const buffers[] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+    glDrawBuffers(ARRAY_SSIZE(buffers), buffers);
+    glReadBuffer(GL_COLOR_ATTACHMENT0);
+    return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+}
+
+void blitCapturedScene()
+{
+    bool const srgb = glIsEnabled(GL_FRAMEBUFFER_SRGB);
+    if (srgb) glDisable(GL_FRAMEBUFFER_SRGB);
+    glBlitFramebuffer(0, 0, capture.width, capture.height, 0, 0, capture.width, capture.height,
+                      GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
+    if (srgb) glEnable(GL_FRAMEBUFFER_SRGB);
+}
+
 void triangle()
 {
     glBegin(GL_TRIANGLES);
@@ -277,9 +352,125 @@ void triangle()
 } // namespace
 #endif
 
+bool polymostBeginRealtimeMaterialCapture()
+{
+#ifdef EDUKE32_GLES
+    return false;
+#else
+    if (capture.active) return false;
+    capture.ready = false;
+    if (g.failed || xdim <= 0 || ydim <= 0 || !glGenFramebuffers || !glDeleteFramebuffers || !glBindFramebuffer ||
+        !glBlitFramebuffer || !glFramebufferTexture2D || !glCheckFramebufferStatus || !glDrawBuffers ||
+        !glGetFramebufferAttachmentParameteriv || !glBindBuffer || !glPushAttrib || !glPushClientAttrib)
+        return false;
+
+    GLint depthBits, stencilBits, samples, maxTextureSize, maxDrawBuffers, maxColorAttachments;
+    glGetIntegerv(GL_DEPTH_BITS, &depthBits);
+    glGetIntegerv(GL_STENCIL_BITS, &stencilBits);
+    glGetIntegerv(GL_SAMPLES, &samples);
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTextureSize);
+    glGetIntegerv(GL_MAX_DRAW_BUFFERS, &maxDrawBuffers);
+    glGetIntegerv(GL_MAX_COLOR_ATTACHMENTS, &maxColorAttachments);
+    if ((depthBits != 24 && depthBits != 32) || stencilBits != 8 || samples > 1 ||
+        xdim > maxTextureSize || ydim > maxTextureSize || maxDrawBuffers < 2 || maxColorAttachments < 2)
+        return false;
+
+    GLint drawBuffer, drawFramebuffer;
+    glGetIntegerv(GL_DRAW_BUFFER, &drawBuffer);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFramebuffer);
+    if (drawBuffer == GL_NONE) return false;
+    if (drawFramebuffer)
+    {
+        for (int i = 1; i < maxDrawBuffers; ++i)
+        {
+            GLint extraBuffer;
+            glGetIntegerv(GL_DRAW_BUFFER0 + i, &extraBuffer);
+            if (extraBuffer != GL_NONE) return false;
+        }
+    }
+
+    GLenum colorAttachment = drawBuffer;
+    if (!drawFramebuffer)
+    {
+        if (drawBuffer == GL_BACK) colorAttachment = GL_BACK_LEFT;
+        else if (drawBuffer == GL_FRONT) colorAttachment = GL_FRONT_LEFT;
+        else if (drawBuffer != GL_BACK_LEFT && drawBuffer != GL_FRONT_LEFT) return false;
+    }
+    GLint colorEncoding, colorType, redBits, greenBits, blueBits, alphaBits;
+    glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, colorAttachment, GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING, &colorEncoding);
+    glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, colorAttachment, GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE, &colorType);
+    glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, colorAttachment, GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE, &redBits);
+    glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, colorAttachment, GL_FRAMEBUFFER_ATTACHMENT_GREEN_SIZE, &greenBits);
+    glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, colorAttachment, GL_FRAMEBUFFER_ATTACHMENT_BLUE_SIZE, &blueBits);
+    glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, colorAttachment, GL_FRAMEBUFFER_ATTACHMENT_ALPHA_SIZE, &alphaBits);
+    if (colorType != GL_UNSIGNED_NORMALIZED || redBits != 8 || greenBits != 8 || blueBits != 8 ||
+        (alphaBits != 0 && alphaBits != 8))
+        return false;
+    GLenum const sceneFormat = colorEncoding == GL_SRGB ? (alphaBits ? GL_SRGB8_ALPHA8 : GL_SRGB8)
+                                                       : (alphaBits ? GL_RGBA8 : GL_RGB8);
+
+    {
+        SavedState const saved;
+        if (!createMaterialTarget(xdim, ydim, depthBits, sceneFormat))
+        {
+            destroyMaterialCapture();
+            return false;
+        }
+        capture.readFramebuffer = saved.readFramebuffer;
+        capture.drawFramebuffer = saved.drawFramebuffer;
+
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, capture.drawFramebuffer);
+        GLint readBuffer;
+        glGetIntegerv(GL_READ_BUFFER, &readBuffer);
+        glReadBuffer(drawBuffer);
+        glDrawBuffer(GL_COLOR_ATTACHMENT0);
+        glDisable(GL_SCISSOR_TEST);
+        blitCapturedScene();
+        glReadBuffer(readBuffer);
+
+        glDrawBuffer(GL_COLOR_ATTACHMENT1);
+        GLboolean colorMask[4];
+        bool const indexedMask = glGetBooleani_v && glColorMaski;
+        if (indexedMask)
+        {
+            glGetBooleani_v(GL_COLOR_WRITEMASK, 0, colorMask);
+            glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        }
+        else glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glClearColor(0.f, 0.f, 0.f, 0.f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        if (indexedMask) glColorMaski(0, colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
+        GLenum const buffers[] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+        glDrawBuffers(ARRAY_SSIZE(buffers), buffers);
+    }
+    // Keep only the scene framebuffer change visible to the caller.
+    glBindFramebuffer(GL_FRAMEBUFFER, capture.framebuffer);
+    capture.active = true;
+    return true;
+#endif
+}
+
+void polymostEndRealtimeMaterialCapture()
+{
+#ifndef EDUKE32_GLES
+    if (!capture.active) return;
+    bool const scissor = glIsEnabled(GL_SCISSOR_TEST);
+    if (scissor) glDisable(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, capture.framebuffer);
+    glReadBuffer(GL_COLOR_ATTACHMENT0);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, capture.drawFramebuffer);
+    blitCapturedScene();
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, capture.readFramebuffer);
+    if (scissor) glEnable(GL_SCISSOR_TEST);
+    capture.active = false;
+    capture.ready = true;
+#endif
+}
+
 void polymostResetRealtimeLighting()
 {
 #ifndef EDUKE32_GLES
+    polymostEndRealtimeMaterialCapture();
     destroyResources();
 #endif
 }
@@ -295,15 +486,18 @@ bool polymostRealtimeLightingAvailable()
 
 bool polymostRealtimeLighting(float const projection[16], float const eyeToWorld[16], int const viewport[4],
                               RealtimeLight const *lights, unsigned lightCount,
-                              RealtimeShadowVertex const *shadowVertices, unsigned shadowVertexCount, bool shadows)
+                              RealtimeShadowVertex const *shadowVertices, unsigned shadowVertexCount, bool shadows,
+                              bool materialColors)
 {
     if (!lightCount) return true;
 #ifdef EDUKE32_GLES
     (void)projection; (void)eyeToWorld; (void)viewport; (void)lights;
     (void)shadowVertices; (void)shadowVertexCount; (void)shadows;
+    (void)materialColors;
     return false;
 #else
-    if (g.failed) return false;
+    if (g.failed || capture.active) return false;
+    materialColors = materialColors && capture.ready && capture.width == xdim && capture.height == ydim;
     if (!projection || !eyeToWorld || !viewport || !lights || lightCount > kMaxRealtimeLights) return false;
     if (shadows && (shadowVertexCount > INT_MAX ||
         size_t(shadowVertexCount) > size_t(std::numeric_limits<GLsizeiptr>::max()) / sizeof(RealtimeShadowVertex) ||
@@ -428,6 +622,11 @@ bool polymostRealtimeLighting(float const projection[16], float const eyeToWorld
     glBindTexture(GL_TEXTURE_2D, g.depthTexture);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, g.shadowTexture);
+    if (materialColors)
+    {
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, capture.material);
+    }
     glDisable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
@@ -442,6 +641,7 @@ bool polymostRealtimeLighting(float const projection[16], float const eyeToWorld
     glUniform4f(g.target, 1.f / xdim, 1.f / ydim, 0.f, 0.f);
     glUniformMatrix4fv(g.eyeToWorld, 1, GL_FALSE, eyeToWorld);
     glUniform4f(g.params, float(lightCount), shadows ? 1.f : 0.f, float(kFaceSize), float(kMaxRealtimeLights));
+    glUniform1i(g.materialColors, materialColors);
     float positions[kMaxRealtimeLights][4], colors[kMaxRealtimeLights][4];
     for (unsigned i = 0; i < lightCount; ++i)
         for (unsigned j = 0; j < 4; ++j)

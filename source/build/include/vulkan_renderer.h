@@ -74,7 +74,7 @@ bool vulkanAmbientOcclusion(const float projection[16], const int viewport[4],
 bool vulkanRealtimeLighting(const float projection[16], const float eyeToWorld[16], const int viewport[4],
                             const VulkanLight *lights, unsigned lightCount,
                             const VulkanShadowVertex *shadowVertices, unsigned shadowVertexCount,
-                            bool shadows = true);
+                            bool shadows = true, bool materialColors = false);
 void vulkanDraw(const VulkanVertex *vertices, unsigned count, const VulkanDrawState &state);
 void vulkanClear(uint32_t mask, const float color[4], float depth, uint32_t stencil,
                  const VulkanDrawState &state);

@@ -45,6 +45,16 @@ screenshots, difference images and `results.json`. Use `--output` to select a ne
 directory, `--mode opengl` or `--mode vulkan` to select one renderer, and
 `--initial-delay-ms` to allow longer initialization on slower machines.
 
+Run the dark-wall fixture with `--dark-material indexed` to check that a
+Shrinker bolt reveals the colors of a completely shaded ART wall.
+`--dark-material filtered` uses the filtered ART path for the same texture.
+`--dark-material highres` uses a high-resolution replacement texture for the
+same wall. Each selected renderer captures lighting off, on, then off again
+with two checker textures. The rooms and projectile are identical and the
+checker colors trade places. The illuminated wall must reproduce the alternating
+color changes. The test also checks that the wall returns to black and that the
+distant wall and opaque status bar stay unchanged.
+
 On macOS with SDL 2.0.14+, use an unbundled development executable and native Metal:
 
 ```sh

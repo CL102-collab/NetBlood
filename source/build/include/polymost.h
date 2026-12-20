@@ -43,7 +43,7 @@ void polymost_prepareMirror(int32_t dax, int32_t day, int32_t daz, fix16_t daang
 void polymost_completeMirror();
 // Bracket only the main world view, excluding mirror/portal/camera prepasses.
 // The optional sprite-index bitmap remains valid until the view finishes.
-void polymost_beginAmbientOcclusion(uint8_t const *lightSources = nullptr);
+void polymost_beginAmbientOcclusion(uint8_t const *lightSources = nullptr, bool captureLightingMaterials = false);
 void polymost_cancelAmbientOcclusion(void);
 void polymost_applyAmbientOcclusion(void);
 void polymost_ambientOcclusionDepthWrite(bool enabled);

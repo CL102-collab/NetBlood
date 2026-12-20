@@ -211,6 +211,9 @@ static GLuint           ambientOcclusionSpriteStencil    = 0;
 static constexpr GLuint kAmbientOcclusionVoxelMask       = kAmbientOcclusionWorldStencil | kAmbientOcclusionVoxelStencil;
 static constexpr GLuint kAmbientOcclusionStencil         = kAmbientOcclusionVoxelMask | kAmbientOcclusionEmitterStencil;
 static bool realtimeLightingView = false;
+static bool realtimeLightingMaterials = false;
+static bool polymost1LightingMaterialSupported = false;
+static GLint polymost1LightingMaterialModeLoc = -1;
 static bool customWorldEffectsView = false;
 static float realtimeLightingEyeToWorld[16], realtimeLightingProjection[16];
 static int realtimeLightingViewport[4];
@@ -545,11 +548,6 @@ GLuint polymost2_compileShader(GLenum shaderType, const char* const source, int 
     return shaderID;
 }
 
-static GLuint polymost2_compileShader(GLenum shaderType, const char* const source, int length)
-{
-    return polymost2_compileShader(shaderType, source, &length);
-}
-
 static void polymost_resetAmbientOcclusion()
 {
     if (ambientOcclusionTexture) glDeleteTextures(1, &ambientOcclusionTexture);
@@ -570,8 +568,23 @@ static void polymost_resetAmbientOcclusion()
     ambientOcclusionLightSources                                            = nullptr;
 }
 
+static void polymost_endLightingMaterialCapture()
+{
+    if (!realtimeLightingMaterials) return;
+    realtimeLightingMaterials = false;
+#if defined(USE_VULKAN) || defined(USE_METAL) || defined(USE_WEBGL)
+    if (nativeActive())
+    {
+        nativeFrontendSetLightingMaterialCapture(false);
+        return;
+    }
+#endif
+    polymostEndRealtimeMaterialCapture();
+}
+
 void polymost_cancelAmbientOcclusion()
 {
+    polymost_endLightingMaterialCapture();
     realtimeLightingView = false;
     customWorldEffectsView = false;
     ambientOcclusionLightSources = nullptr;
@@ -583,7 +596,7 @@ void polymost_cancelAmbientOcclusion()
     glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
 }
 
-void polymost_beginAmbientOcclusion(uint8_t const *lightSources)
+void polymost_beginAmbientOcclusion(uint8_t const *lightSources, bool captureLightingMaterials)
 {
     polymost_cancelAmbientOcclusion();
 #ifndef EDUKE32_GLES
@@ -593,6 +606,19 @@ void polymost_beginAmbientOcclusion(uint8_t const *lightSources)
     // The high stencil bit is also the lighting mask. Keep recording it with
     // AO disabled, so lighting never reaches skies, portals or the HUD.
     if ((!r_ambientocclusion && !lighting) || !videoUsesPolymost() || (ambientOcclusionFailed && !lighting)) return;
+    if (lighting && captureLightingMaterials)
+    {
+        int const renderer = videoGetRenderMode();
+#if defined(USE_VULKAN) || defined(USE_METAL) || defined(USE_WEBGL)
+        if (renderer == REND_VULKAN || renderer == REND_METAL)
+        {
+            nativeFrontendSetLightingMaterialCapture(true);
+            realtimeLightingMaterials = true;
+        }
+#endif
+        if (renderer == REND_POLYMOST && polymost1LightingMaterialSupported)
+            realtimeLightingMaterials = polymostBeginRealtimeMaterialCapture();
+    }
     ambientOcclusionWorld = true;
     ambientOcclusionLightSources = r_ambientocclusion && lighting ? lightSources : nullptr;
     // Keep the low stencil bits used by mirror clip masks intact.
@@ -742,6 +768,8 @@ static void polymost_captureLightingView()
 
 void polymost_applyRealtimeLighting(RealtimeLight const *lights, unsigned lightCount)
 {
+    bool const materialColors = realtimeLightingMaterials;
+    polymost_endLightingMaterialCapture();
     if (!realtimeLightingView || !r_realtimelighting || !videoUsesPolymost() || !lightCount) return;
     if (!videoIsNativeRenderer(videoGetRenderMode()) && !polymostRealtimeLightingAvailable()) return;
     lightCount = min(lightCount, kMaxRealtimeLights);
@@ -751,12 +779,12 @@ void polymost_applyRealtimeLighting(RealtimeLight const *lights, unsigned lightC
     if (videoIsNativeRenderer(videoGetRenderMode()))
     {
         nativeRealtimeLighting(realtimeLightingProjection, realtimeLightingEyeToWorld, realtimeLightingViewport,
-                               lights, lightCount, shadowVertices.data(), unsigned(shadowVertices.size()));
+                               lights, lightCount, shadowVertices.data(), unsigned(shadowVertices.size()), true, materialColors);
         return;
     }
 #endif
     polymostRealtimeLighting(realtimeLightingProjection, realtimeLightingEyeToWorld, realtimeLightingViewport,
-                             lights, lightCount, shadowVertices.data(), unsigned(shadowVertices.size()));
+                             lights, lightCount, shadowVertices.data(), unsigned(shadowVertices.size()), true, materialColors);
 }
 
 #ifndef EDUKE32_GLES
@@ -1436,6 +1464,12 @@ static void polymost_setCurrentShaderProgram(uint32_t programID)
     polymost1RotMatrixLoc = glGetUniformLocation(polymost1CurrentShaderProgramID, "u_rotMatrix");
     polymost1ShadeInterpolateLoc = glGetUniformLocation(polymost1CurrentShaderProgramID, "u_shadeInterpolate");
     polymost1ColorCorrectionLoc = glGetUniformLocation(polymost1CurrentShaderProgramID, "u_colorCorrection");
+    polymost1LightingMaterialModeLoc = -1;
+    if (polymost1LightingMaterialSupported)
+    {
+        polymost1LightingMaterialModeLoc = glGetUniformLocation(polymost1CurrentShaderProgramID, "u_lightingMaterialMode");
+        glUniform1i(glGetUniformLocation(polymost1CurrentShaderProgramID, "s_lightingMaterial"), 5);
+    }
 
     //set the uniforms to the current values
     glUniform4f(polymost1TexturePosSizeLoc, polymost1TexturePosSize.x, polymost1TexturePosSize.y, polymost1TexturePosSize.z, polymost1TexturePosSize.w);
@@ -1919,13 +1953,27 @@ void polymost_glinit()
     GLuint polymost1BasicVertexShaderID = 0;
     GLuint polymost1ExtendedFragmentShaderID = 0;
     GLuint polymost1BasicFragmentShaderID = 0;
+    std::string materialFragmentSource(polymost1Frag);
+    polymost1LightingMaterialSupported = false;
+#ifndef EDUKE32_GLES
+    if (!nativeActive() && glDrawBuffers)
+    {
+        GLint drawBuffers = 0, textureUnits = 0;
+        glGetIntegerv(GL_MAX_DRAW_BUFFERS, &drawBuffers);
+        glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &textureUnits);
+        auto const versionEnd = materialFragmentSource.find('\n', materialFragmentSource.find("#version"));
+        polymost1LightingMaterialSupported = drawBuffers >= 2 && textureUnits >= 6 && versionEnd != std::string::npos;
+        if (polymost1LightingMaterialSupported)
+            materialFragmentSource.insert(versionEnd + 1, "#define POLYMOST_LIGHTING_MATERIAL\n");
+    }
+#endif
 
     if (!glIsProgram(polymost1ExtendedShaderProgramID))
     {
         polymost1ExtendedShaderProgramID = glCreateProgram();
 
         polymost1BasicVertexShaderID = polymost2_compileShader(GL_VERTEX_SHADER, polymost1Vert);
-        polymost1ExtendedFragmentShaderID = polymost2_compileShader(GL_FRAGMENT_SHADER, polymost1Frag);
+        polymost1ExtendedFragmentShaderID = polymost2_compileShader(GL_FRAGMENT_SHADER, materialFragmentSource.c_str());
 
         glAttachShader(polymost1ExtendedShaderProgramID, polymost1BasicVertexShaderID);
         glAttachShader(polymost1ExtendedShaderProgramID, polymost1ExtendedFragmentShaderID);
@@ -1938,23 +1986,13 @@ void polymost_glinit()
 
     if (!glIsProgram(polymost1BasicShaderProgramID))
     {
-        int const polymost1BasicFragLen = Bstrlen(polymost1Frag);
-        auto      polymost1BasicFrag    = (char *)Xmalloc(polymost1BasicFragLen);
-
-        Bmemcpy(polymost1BasicFrag, polymost1Frag, polymost1BasicFragLen);
-
-        char *extDefineSubstr = Bstrstr(polymost1BasicFrag, " #define POLYMOST1_EXTENDED");
-
-        if (extDefineSubstr)
-        {
-            //Disable extensions for basic fragment shader
-            extDefineSubstr[0] = '/';
-            extDefineSubstr[1] = '/';
-        }
+        auto const extended = materialFragmentSource.find(" #define POLYMOST1_EXTENDED");
+        if (extended != std::string::npos)
+            materialFragmentSource.replace(extended, 2, "//");
 
         polymost1BasicShaderProgramID = glCreateProgram();
 
-        polymost1BasicFragmentShaderID = polymost2_compileShader(GL_FRAGMENT_SHADER, polymost1BasicFrag, polymost1BasicFragLen);
+        polymost1BasicFragmentShaderID = polymost2_compileShader(GL_FRAGMENT_SHADER, materialFragmentSource.c_str());
 
         glAttachShader(polymost1BasicShaderProgramID, polymost1BasicVertexShaderID);
         glAttachShader(polymost1BasicShaderProgramID, polymost1BasicFragmentShaderID);
@@ -1964,7 +2002,6 @@ void polymost_glinit()
         glDetachShader(polymost1BasicShaderProgramID, polymost1BasicVertexShaderID);
         glDetachShader(polymost1BasicShaderProgramID, polymost1BasicFragmentShaderID);
 
-        DO_FREE_AND_NULL(polymost1BasicFrag);
     }
 
     // GL spec says glDeleteShader() on a shader attached to a program or on a value of 0 are both fine.
@@ -3977,6 +4014,42 @@ static void polymost_flatskyrender(vec2f_t const* const dpxy, int32_t const n, i
 static void polymost_classicSkyRender(vec2f_t const *polygon, int count);
 static void polymost_drawpoly(vec2f_t const *dpxy, int32_t n, int32_t method);
 
+static int polymost_lightingMaterialMode(pthtyp const &texture, int method)
+{
+    if ((texture.flags & (PTH_INDEXED | PTH_HIGHTILE)) || !texture.shade)
+        return 1;
+
+    // Filtered ART can have the shade table baked into its RGB texture.
+    // Sample the matching shade-zero upload using the same UVs and filter.
+    buildgl_activeTexture(GL_TEXTURE5);
+    pthtyp const *const material = texcache_fetch(globalpicnum, globalpal, 0, method);
+    if (material)
+    {
+        buildgl_bindTexture(GL_TEXTURE_2D, material->glpic);
+        if (buildgl_samplerObjectsEnabled())
+            buildgl_bindSamplerObject(5, material->flags | PTH_HIGHTILE);
+        else
+        {
+            if (drawpoly_srepeat) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+            if (drawpoly_trepeat) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        }
+    }
+    buildgl_activeTexture(GL_TEXTURE0);
+    return material ? 2 : 1;
+}
+
+static void polymost_setLightingMaterialMode(int mode)
+{
+#if defined(USE_VULKAN) || defined(USE_METAL) || defined(USE_WEBGL)
+    if (nativeActive())
+    {
+        nativeFrontendSetLightingMaterialTexture(mode == 2);
+        return;
+    }
+#endif
+    glUniform1f(polymost1LightingMaterialModeLoc, float(mode));
+}
+
 static void polymost_drawSkyDepth(vec2f_t const *polygon, int count)
 {
     vec3d_t const savedX = xtex, savedY = ytex, savedOrigin = otex;
@@ -4152,12 +4225,10 @@ static void polymost_drawpoly(vec2f_t const* const dpxy, int32_t const n, int32_
         return;
     }
 
+    bool const validWorldDepth = ambientOcclusionWorld && !skyzbufferhack && !drawingskybox && waloff[globalpicnum] &&
+        !(globalpicnum >= r_rortexture && globalpicnum < r_rortexture + r_rortexturerange);
     if (ambientOcclusionWorld)
-    {
-        bool const validWorldDepth = !skyzbufferhack && !drawingskybox && waloff[globalpicnum] &&
-            !(globalpicnum >= r_rortexture && globalpicnum < r_rortexture + r_rortexturerange);
         glStencilFunc(GL_ALWAYS, validWorldDepth ? kAmbientOcclusionWorldStencil | ambientOcclusionSpriteStencil : 0, kAmbientOcclusionStencil);
-    }
 
     if (!waloff[globalpicnum])
     {
@@ -4358,6 +4429,12 @@ static void polymost_drawpoly(vec2f_t const* const dpxy, int32_t const n, int32_
 
     glColor4f(pc[0], pc[1], pc[2], pc[3]);
 
+    bool const captureMaterial = realtimeLightingMaterials && validWorldDepth && ambientOcclusionDepthWritable && pc[3] >= 1.f &&
+        fullbright_pass != 2 && gl.currentShaderProgramID == polymost1CurrentShaderProgramID;
+    int const materialMode = captureMaterial ? polymost_lightingMaterialMode(*pth, method) : 0;
+    if (materialMode)
+        polymost_setLightingMaterialMode(materialMode);
+
     //POGOTODO: remove this, replace it with a shader implementation
     //Hack for walls&masked walls which use textures that are not a power of 2
     if ((pow2xsplit) && (tsiz.x != tsiz2.x))
@@ -4493,6 +4570,16 @@ static void polymost_drawpoly(vec2f_t const* const dpxy, int32_t const n, int32_
 
         polymost_finishBufferedDrawing(GL_TRIANGLE_FAN);
 
+    }
+
+    if (materialMode)
+        polymost_setLightingMaterialMode(0);
+    if (materialMode == 2 && !buildgl_samplerObjectsEnabled() && (drawpoly_srepeat || drawpoly_trepeat))
+    {
+        buildgl_activeTexture(GL_TEXTURE5);
+        if (drawpoly_srepeat) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        if (drawpoly_trepeat) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        buildgl_activeTexture(GL_TEXTURE0);
     }
 
     if (!videoUsesPolymost())
