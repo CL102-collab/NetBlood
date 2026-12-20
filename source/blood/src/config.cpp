@@ -29,6 +29,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "hash.h"
 #include "scriplib.h"
 #include "renderlayer.h"
+#include "video_gpu.h"
 #include "function.h"
 #include "blood.h"
 #include "config.h"
@@ -823,6 +824,17 @@ int CONFIG_ReadSetup(void)
     SCRIPT_GetNumber(scripthandle, "Screen Setup", "ScreenMode", &gSetup.fullscreen);
     SCRIPT_GetNumber(scripthandle, "Screen Setup", "ScreenWidth", &gSetup.xdim);
 
+#if defined(USE_VULKAN) || defined(USE_METAL)
+    for (int renderer : { REND_VULKAN, REND_METAL })
+    {
+        char *gpu = nullptr;
+        char const *key = renderer == REND_VULKAN ? "VulkanGPU" : "MetalGPU";
+        SCRIPT_GetStringPtr(scripthandle, "Screen Setup", key, &gpu);
+        videoSetGpuPreference(renderer, gpu);
+        Xfree(gpu);
+    }
+#endif
+
     vec2_t windowPos;
     if (!SCRIPT_GetNumber(scripthandle, "Screen Setup", "WindowPosX", &windowPos.x)
         && !SCRIPT_GetNumber(scripthandle, "Screen Setup", "WindowPosY", &windowPos.y))
@@ -979,6 +991,11 @@ void CONFIG_WriteSetup(uint32_t flags)
     SCRIPT_PutNumber(scripthandle, "Screen Setup", "ScreenHeight", gSetup.ydim, FALSE, FALSE);
     SCRIPT_PutNumber(scripthandle, "Screen Setup", "ScreenMode", gSetup.fullscreen, FALSE, FALSE);
     SCRIPT_PutNumber(scripthandle, "Screen Setup", "ScreenWidth", gSetup.xdim, FALSE, FALSE);
+
+#if defined(USE_VULKAN) || defined(USE_METAL)
+    SCRIPT_PutString(scripthandle, "Screen Setup", "VulkanGPU", videoGetGpuPreference(REND_VULKAN));
+    SCRIPT_PutString(scripthandle, "Screen Setup", "MetalGPU", videoGetGpuPreference(REND_METAL));
+#endif
 
     //if (g_grpNamePtr && !g_addonNum)
     //    SCRIPT_PutString(scripthandle, "Setup", "SelectedGRP", g_grpNamePtr);

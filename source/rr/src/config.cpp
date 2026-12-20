@@ -27,6 +27,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "scriplib.h"
 #include "osdcmds.h"
 #include "renderlayer.h"
+#include "video_gpu.h"
 #include "cmdline.h"
 #include "../../blood/src/netlag.h"
 #ifndef NETCODE_DISABLE
@@ -865,6 +866,17 @@ int32_t CONFIG_ReadSetup(void)
     SCRIPT_GetNumber(ud.config.scripthandle, "Screen Setup", "ScreenMode", &ud.setup.fullscreen);
     SCRIPT_GetNumber(ud.config.scripthandle, "Screen Setup", "ScreenWidth", &ud.setup.xdim);
 
+#if defined(USE_VULKAN) || defined(USE_METAL)
+    for (int renderer : { REND_VULKAN, REND_METAL })
+    {
+        char *gpu = nullptr;
+        char const *key = renderer == REND_VULKAN ? "VulkanGPU" : "MetalGPU";
+        SCRIPT_GetStringPtr(ud.config.scripthandle, "Screen Setup", key, &gpu);
+        videoSetGpuPreference(renderer, gpu);
+        Xfree(gpu);
+    }
+#endif
+
     vec2_t windowPos;
     if (!SCRIPT_GetNumber(ud.config.scripthandle, "Screen Setup", "WindowPosX", &windowPos.x)
         && !SCRIPT_GetNumber(ud.config.scripthandle, "Screen Setup", "WindowPosY", &windowPos.y))
@@ -1036,6 +1048,11 @@ void CONFIG_WriteSetup(uint32_t flags)
     SCRIPT_PutNumber(ud.config.scripthandle, "Screen Setup", "ScreenHeight", ud.setup.ydim, FALSE, FALSE);
     SCRIPT_PutNumber(ud.config.scripthandle, "Screen Setup", "ScreenMode", ud.setup.fullscreen, FALSE, FALSE);
     SCRIPT_PutNumber(ud.config.scripthandle, "Screen Setup", "ScreenWidth", ud.setup.xdim, FALSE, FALSE);
+
+#if defined(USE_VULKAN) || defined(USE_METAL)
+    SCRIPT_PutString(ud.config.scripthandle, "Screen Setup", "VulkanGPU", videoGetGpuPreference(REND_VULKAN));
+    SCRIPT_PutString(ud.config.scripthandle, "Screen Setup", "MetalGPU", videoGetGpuPreference(REND_METAL));
+#endif
 
     if (g_grpNamePtr && !g_addonNum)
         SCRIPT_PutString(ud.config.scripthandle, "Setup","SelectedGRP",g_grpNamePtr);

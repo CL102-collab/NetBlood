@@ -11,6 +11,7 @@
 #include "build.h"
 #include "compat.h"
 #include "baselayer.h"
+#include "video_gpu.h"
 #include "globals.h"
 
 #ifndef MAC_OS_X_VERSION_10_5
@@ -328,6 +329,7 @@ static struct
     INICHAIN const * ini;
     ud_setup_t shared;
     int renderer;
+    int gpuChoices[REND_METAL + 1];
 }
 settings;
 
@@ -360,6 +362,9 @@ static const struct { const char *name; int mode; } renderers[] = {
     NSTabViewItem *tabViewItemMessageLog;
     NSPopUpButton *videoMode3DPUButton;
     NSPopUpButton *rendererPUButton;
+    NSPopUpButton *gpuPUButton;
+    NSTextField *labelGpu;
+    NSTextField *labelGame;
     NSScrollView *gameList;
 
     NSButton *cancelButton;
@@ -370,6 +375,7 @@ static const struct { const char *name; int mode; } renderers[] = {
 
 - (void)dealloc;
 - (void)populateVideoModes:(BOOL)firstTime;
+- (void)populateGpus;
 
 - (void)fullscreenClicked:(id)sender;
 - (void)rendererClicked:(id)sender;
@@ -507,8 +513,23 @@ static const struct { const char *name; int mode; } renderers[] = {
             [[rendererPUButton lastItem] setTag:renderer.mode];
         }
 
+        NSRect gpuFrame = rendererFrame;
+        gpuFrame.origin.y -= rendererFrame.size.height + 3;
+        gpuPUButton = makeComboBox();
+        [[tabViewItemSetup view] addSubview:gpuPUButton];
+        [gpuPUButton release];
+        [gpuPUButton setFrame:gpuFrame];
+        [gpuPUButton setAutoresizingMask:NSViewWidthSizable | NSViewMinYMargin];
+        [gpuPUButton setHidden:YES];
+        labelGpu = makeLabel(@"GPU:");
+        [[tabViewItemSetup view] addSubview:labelGpu];
+        [labelGpu release];
+        [labelGpu setFrame:NSSizeAddXY([labelGpu frame].size, 0, gpuFrame.origin.y + 4)];
+        [labelGpu setAutoresizingMask:NSViewMaxXMargin | NSViewMinYMargin];
+        [labelGpu setHidden:YES];
+
         // game selector and label
-        NSTextField * labelGame = makeLabel(@"Game:");
+        labelGame = makeLabel(@"Game:");
         [[tabViewItemSetup view] addSubview:labelGame];
         NSSize const labelGameSize = [labelGame frame].size;
         NSRect const labelGameFrame = NSSizeAddXY(labelGameSize, 0, rendererFrame.origin.y - labelGameSize.height);
@@ -661,9 +682,46 @@ static const struct { const char *name; int mode; } renderers[] = {
     if (idx3d >= 0) [videoMode3DPUButton selectItemAtIndex:idx3d];
 }
 
+- (void)populateGpus
+{
+    int const count = videoGetGpuCount(settings.renderer);
+    BOOL const show = count > 0;
+    BOOL const wasShown = ![gpuPUButton isHidden];
+    [gpuPUButton removeAllItems];
+
+    if (show != wasShown)
+    {
+        CGFloat const rowHeight = [gpuPUButton frame].size.height + 3;
+        CGFloat const offset = show ? -rowHeight : rowHeight;
+        NSRect labelFrame = [labelGame frame];
+        labelFrame.origin.y += offset;
+        [labelGame setFrame:labelFrame];
+        NSRect listFrame = [gameList frame];
+        listFrame.size.height += offset;
+        [gameList setFrame:listFrame];
+        [labelGpu setHidden:!show];
+        [gpuPUButton setHidden:!show];
+    }
+
+    if (!show)
+        return;
+
+    for (int i = 0; i < count; ++i)
+    {
+        NSString *name = [NSString stringWithUTF8String:videoGetGpuName(settings.renderer, i)];
+        [gpuPUButton addItemWithTitle:name ?: [NSString stringWithFormat:@"GPU %d", i]];
+    }
+    int const pending = settings.gpuChoices[settings.renderer];
+    [gpuPUButton selectItemAtIndex:pending >= 0 && pending < count ? pending : videoGetGpuIndex(settings.renderer)];
+}
+
 - (void)rendererClicked:(id)sender
 {
     UNREFERENCED_PARAMETER(sender);
+
+    NSInteger const selectedGpu = [gpuPUButton indexOfSelectedItem];
+    if (selectedGpu >= 0)
+        settings.gpuChoices[settings.renderer] = static_cast<int>(selectedGpu);
     NSInteger selected = [videoMode3DPUButton indexOfSelectedItem];
     if (selected >= 0)
     {
@@ -674,6 +732,7 @@ static const struct { const char *name; int mode; } renderers[] = {
     settings.renderer = [[rendererPUButton selectedItem] tag];
     settings.shared.bpp = settings.renderer == REND_CLASSIC ? 8 : 32;
     [self populateVideoModes:YES];
+    [self populateGpus];
 }
 
 - (void)fullscreenClicked:(id)sender
@@ -712,6 +771,10 @@ static const struct { const char *name; int mode; } renderers[] = {
 
     settings.shared.forcesetup = [alwaysShowButton state] == NSOnState;
 
+    NSInteger const selectedGpu = [gpuPUButton indexOfSelectedItem];
+    if (selectedGpu >= 0 && selectedGpu != videoGetGpuIndex(settings.renderer))
+        videoSetGpuIndex(settings.renderer, static_cast<int>(selectedGpu));
+
     retval = 1;
 }
 
@@ -723,6 +786,9 @@ static const struct { const char *name; int mode; } renderers[] = {
     [alwaysShowButton setState: (settings.shared.forcesetup ? NSOnState : NSOffState)];
     [rendererPUButton selectItemWithTag:settings.renderer];
     [self populateVideoModes:YES];
+    for (int &gpuChoice : settings.gpuChoices)
+        gpuChoice = -1;
+    [self populateGpus];
 
     // enable all the controls on the Configuration page
     NSEnumerator *enumerator = [[[tabViewItemSetup view] subviews] objectEnumerator];

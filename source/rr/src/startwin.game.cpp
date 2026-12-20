@@ -41,6 +41,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "control.h"
 #include "function.h"
 #include "game.h"
+#include "video_gpu.h"
 #include "grpscan.h"
 #include "inv.h"
 #include "keyboard.h"
@@ -57,6 +58,7 @@ static struct
     char *gamedir;
     ud_setup_t shared;
     int renderer;
+    int gpuIndex[REND_METAL + 1];
 }
 settings;
 
@@ -110,6 +112,42 @@ static const struct { const char *name; int mode; } renderers[] = {
 #endif
 #endif
 };
+
+static void PopulateGpuCombo()
+{
+    HWND const combo = GetDlgItem(pages[TAB_CONFIG], IDCGPU);
+    ComboBox_ResetContent(combo);
+    int const count = videoGetGpuCount(settings.renderer);
+    if (count == 0)
+    {
+        char const *status = "System managed";
+        if (settings.renderer == REND_CLASSIC)
+            status = "Unavailable";
+        else if (videoIsNativeRenderer(settings.renderer))
+            status = "Automatic";
+        ComboBox_AddString(combo, status);
+        ComboBox_SetCurSel(combo, 0);
+        EnableWindow(combo, FALSE);
+        return;
+    }
+
+    int const pending = settings.gpuIndex[settings.renderer];
+    int const selected = pending >= 0 ? pending : videoGetGpuIndex(settings.renderer);
+    for (int gpu = 0; gpu < count; ++gpu)
+    {
+        char const * const name = videoGetGpuName(settings.renderer, gpu);
+        wchar_t wideName[512];
+        int const row = MultiByteToWideChar(CP_UTF8, 0, name, -1, wideName, ARRAY_SIZE(wideName))
+            ? (int)SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)wideName)
+            : ComboBox_AddString(combo, name);
+        if (row < 0)
+            continue;
+        ComboBox_SetItemData(combo, row, gpu);
+        if (gpu == selected)
+            ComboBox_SetCurSel(combo, row);
+    }
+    EnableWindow(combo, TRUE);
+}
 
 static void PopulateForm(int32_t pgs)
 {
@@ -204,6 +242,7 @@ static void PopulateForm(int32_t pgs)
             if (renderer.mode == settings.renderer)
                 ComboBox_SetCurSel(rendererCombo, index);
         }
+        PopulateGpuCombo();
         Button_SetCheck(GetDlgItem(pages[TAB_CONFIG], IDCALWAYSSHOW), (settings.shared.forcesetup ? BST_CHECKED : BST_UNCHECKED));
         Button_SetCheck(GetDlgItem(pages[TAB_CONFIG], IDCAUTOLOAD), (!(settings.shared.noautoload) ? BST_CHECKED : BST_UNCHECKED));
 
@@ -269,7 +308,17 @@ static INT_PTR CALLBACK ConfigPageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, L
                     settings.renderer = ComboBox_GetItemData((HWND)lParam, index);
                     settings.shared.bpp = settings.renderer == REND_CLASSIC ? 8 : 32;
                     PopulateForm(POPULATE_VIDEO);
+                    PopulateGpuCombo();
                 }
+            }
+            return TRUE;
+        case IDCGPU:
+            if (HIWORD(wParam) == CBN_SELCHANGE)
+            {
+                HWND const combo = (HWND)lParam;
+                int const index = ComboBox_GetCurSel(combo);
+                if (index != CB_ERR)
+                    settings.gpuIndex[settings.renderer] = ComboBox_GetItemData(combo, index);
             }
             return TRUE;
         case IDCVMODE:
@@ -387,6 +436,8 @@ static void EnableConfig(bool n)
     EnableWindow(GetDlgItem(pages[TAB_CONFIG], IDCGAMEDIR), n);
     EnableWindow(GetDlgItem(pages[TAB_CONFIG], IDCINPUT), n);
     EnableWindow(GetDlgItem(pages[TAB_CONFIG], IDCRENDERER), n);
+    if (!n)
+        EnableWindow(GetDlgItem(pages[TAB_CONFIG], IDCGPU), FALSE);
     EnableWindow(GetDlgItem(pages[TAB_CONFIG], IDCVMODE), n);
 }
 
@@ -459,7 +510,7 @@ static INT_PTR CALLBACK startup_dlgproc(HWND hwndDlg, UINT uMsg, WPARAM wParam, 
         GetClientRect(hwnd, &r);
 
         int const xoffset = r.right;
-        int const yoffset = r.bottom - rdlg.bottom;
+        int const yoffset = max(0L, r.bottom - rdlg.bottom);
 
         // Shift and resize the controls that require it
         rtab.left += xoffset;
@@ -737,6 +788,9 @@ int32_t startwin_run(void)
     settings.grp = g_selectedGrp;
     settings.gamedir = g_modDir;
 
+    for (int &index : settings.gpuIndex)
+        index = -1;
+
     PopulateForm(-1);
 
     do
@@ -765,6 +819,10 @@ int32_t startwin_run(void)
 
     if (done)
     {
+        int const gpu = settings.gpuIndex[settings.renderer];
+        if (gpu >= 0)
+            videoSetGpuIndex(settings.renderer, gpu);
+
         ud.setup = settings.shared;
 #ifdef USE_OPENGL
         if (settings.renderer != REND_CLASSIC)

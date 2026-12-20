@@ -132,6 +132,76 @@ struct Backend
 };
 Backend g;
 
+NSArray<id<MTLDevice>> *rankedDevices()
+{
+    auto devices = MTLCopyAllDevices();
+    if ([devices count] == 0)
+    {
+        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+        return device ? @[device] : @[];
+    }
+
+    return [devices sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(id<MTLDevice> a, id<MTLDevice> b) {
+#if defined(__x86_64__)
+        if (a.lowPower != b.lowPower)
+            return a.lowPower ? NSOrderedDescending : NSOrderedAscending;
+#endif
+        if (a.recommendedMaxWorkingSetSize != b.recommendedMaxWorkingSetSize)
+            return a.recommendedMaxWorkingSetSize > b.recommendedMaxWorkingSetSize ? NSOrderedAscending : NSOrderedDescending;
+        return NSOrderedSame;
+    }];
+}
+
+std::vector<std::string> deviceIds(NSArray<id<MTLDevice>> *devices)
+{
+    std::vector<std::string> ids([devices count]);
+#if defined(__x86_64__)
+    // Intel Macs expose a built-in position, PCI slot or Thunderbolt port.
+    // A name at a physical location survives changes in I/O registry IDs.
+    std::map<std::string, unsigned> occurrences;
+    if (@available(macOS 10.15, *))
+    {
+        for (NSUInteger i = 0; i < [devices count]; ++i)
+        {
+            id<MTLDevice> device = devices[i];
+            if (device.location == MTLDeviceLocationUnspecified)
+                continue;
+
+            // Encode the model as ASCII for the game configuration file.
+            NSData *name = [device.name dataUsingEncoding:NSUTF8StringEncoding];
+            if ([name length] == 0)
+                continue;
+            NSString *model = [name base64EncodedStringWithOptions:0];
+            ids[i] = "location-" + std::to_string(device.location) + "-"
+                     + std::to_string(device.locationNumber) + "-" + model.UTF8String;
+            ++occurrences[ids[i]];
+        }
+    }
+    for (auto &id : ids)
+        if (!id.empty() && occurrences[id] > 1)
+            id.clear();
+#endif
+    for (NSUInteger i = 0; i < [devices count]; ++i)
+        if (ids[i].empty())
+            ids[i] = "registry-" + std::to_string([devices[i] registryID]);
+
+    return ids;
+}
+
+id<MTLDevice> selectDevice(char const *preference)
+{
+    auto devices = rankedDevices();
+    if (preference && *preference)
+    {
+        auto const ids = deviceIds(devices);
+        for (NSUInteger i = 0; i < [devices count]; ++i)
+            if (ids[i] == preference)
+                return devices[i];
+        std::fprintf(stderr, "Metal: selected GPU is unavailable; using automatic GPU selection.\n");
+    }
+    return [devices firstObject];
+}
+
 bool fail(char const *message)
 {
     std::fprintf(stderr, "Metal: %s\n", message);
@@ -701,8 +771,25 @@ bool metalSupported()
     return supported;
 }
 
+std::vector<VideoGpu> metalEnumerateGpus()
+{
+    @autoreleasepool
+    {
+        auto const devices = rankedDevices();
+        auto const ids = deviceIds(devices);
+        std::vector<VideoGpu> gpus;
+        for (NSUInteger i = 0; i < [devices count]; ++i)
+        {
+            id<MTLDevice> device = devices[i];
+            auto const *name = device.name.UTF8String;
+            gpus.push_back({ ids[i], name ? name : "Metal GPU" });
+        }
+        return gpus;
+    }
+}
+
 bool metalCreate(SDL_Window *window, int width, int height, int vsync, bool upscale,
-                 int presentationWidth, int presentationHeight)
+                 int presentationWidth, int presentationHeight, char const *gpuPreference)
 {
     @autoreleasepool
     {
@@ -713,7 +800,7 @@ bool metalCreate(SDL_Window *window, int width, int height, int vsync, bool upsc
         g.upscale = upscale;
         g.presentationWidth = presentationWidth;
         g.presentationHeight = presentationHeight;
-        g.device = MTLCreateSystemDefaultDevice();
+        g.device = selectDevice(gpuPreference);
         if (!g.device) return fail("This Mac does not provide a Metal-capable graphics device");
         g.name = g.device.name.UTF8String;
         g.view = SDL_Metal_CreateView(window);

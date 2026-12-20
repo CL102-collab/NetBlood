@@ -8,8 +8,12 @@
 struct SDL_Window;
 
 #ifdef USE_METAL
+#include "video_gpu.h"
+#include <vector>
+
 bool metalCreate(SDL_Window *window, int width, int height, int vsync, bool upscale = false,
-                 int presentationWidth = 0, int presentationHeight = 0);
+                 int presentationWidth = 0, int presentationHeight = 0, char const *gpuPreference = "");
+std::vector<VideoGpu> metalEnumerateGpus();
 void metalDestroy();
 bool metalActive();
 bool metalSupported();

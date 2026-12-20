@@ -27,6 +27,7 @@
 #include <cstring>
 #include <map>
 #include <new>
+#include <utility>
 #include <vector>
 #ifdef __linux__
 #include <sched.h>
@@ -1859,19 +1860,26 @@ bool createTargets(int width, int height)
     return true;
 }
 
-bool initialize(SDL_Window *window, int width, int height, int vsync)
+template<typename Proc> Proc instanceProc(PFN_vkGetInstanceProcAddr getProc, VkInstance instance, char const *name)
 {
-    g.window = window;
-    g.vsync = vsync;
-    if (!loadGlobalDispatch()) return false;
+    return reinterpret_cast<Proc>(getProc(instance, name));
+}
+
+bool createInstance(SDL_Window *window, PFN_vkEnumerateInstanceExtensionProperties enumerateExtensions,
+                    PFN_vkCreateInstance create, VkInstance &instance, bool &hasDeviceIds, bool diagnose)
+{
     unsigned extensionCount = 0;
-    if (!SDL_Vulkan_GetInstanceExtensions(window, &extensionCount, nullptr)) return fail(SDL_GetError());
+    if (!SDL_Vulkan_GetInstanceExtensions(window, &extensionCount, nullptr)) return diagnose ? fail(SDL_GetError()) : false;
     std::vector<char const *> extensions(extensionCount);
-    if (!SDL_Vulkan_GetInstanceExtensions(window, &extensionCount, extensions.data())) return fail(SDL_GetError());
+    if (!SDL_Vulkan_GetInstanceExtensions(window, &extensionCount, extensions.data())) return diagnose ? fail(SDL_GetError()) : false;
+    auto succeeded = [diagnose](VkResult result, char const *operation) {
+        return diagnose ? check(result, operation) : result == VK_SUCCESS;
+    };
     uint32_t availableCount = 0;
-    if (!check(vkEnumerateInstanceExtensionProperties(nullptr, &availableCount, nullptr), "enumerate instance extensions")) return false;
+    if (!succeeded(enumerateExtensions(nullptr, &availableCount, nullptr), "enumerate instance extensions")) return false;
     std::vector<VkExtensionProperties> availableExtensions(availableCount);
-    if (!check(vkEnumerateInstanceExtensionProperties(nullptr, &availableCount, availableExtensions.data()), "enumerate instance extensions")) return false;
+    if (!succeeded(enumerateExtensions(nullptr, &availableCount, availableExtensions.data()), "enumerate instance extensions")) return false;
+    availableExtensions.resize(availableCount);
     auto addInstanceExtension = [&](char const *name) {
         bool available = false;
         for (auto const &extension : availableExtensions)
@@ -1889,7 +1897,10 @@ bool initialize(SDL_Window *window, int width, int height, int vsync)
     if (addInstanceExtension(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME))
         instanceFlags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
 #endif
-    addInstanceExtension(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+    // Keep Vulkan 1.0 support while using device UUIDs when the driver exposes
+    // them through the properties2 and external memory capability extensions.
+    hasDeviceIds = addInstanceExtension(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME)
+                   && addInstanceExtension(VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME);
     VkApplicationInfo application = {};
     application.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     application.pApplicationName = "NBlood native Vulkan";
@@ -1897,63 +1908,219 @@ bool initialize(SDL_Window *window, int width, int height, int vsync)
     application.pEngineName = "Build Polymost";
     application.engineVersion = 1;
     application.apiVersion = VK_API_VERSION_1_0;
-    VkInstanceCreateInfo instance = {};
-    instance.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
-    instance.flags = instanceFlags;
-    instance.pApplicationInfo = &application;
-    instance.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
-    instance.ppEnabledExtensionNames = extensions.data();
-    if (!check(vkCreateInstance(&instance, nullptr, &g.instance), "create instance")) return false;
-    if (!loadInstanceDispatch()) return false;
-    if (!SDL_Vulkan_CreateSurface(window, g.instance, &g.surface)) return fail(SDL_GetError());
+    VkInstanceCreateInfo info = {};
+    info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    info.flags = instanceFlags;
+    info.pApplicationInfo = &application;
+    info.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+    info.ppEnabledExtensionNames = extensions.data();
+    return succeeded(create(&info, nullptr, &instance), "create instance");
+}
+
+struct PresentationDevice
+{
+    VkPhysicalDevice physical;
+    VkPhysicalDeviceProperties properties;
+    VkDeviceSize localMemory;
+    VkFormat depthFormat;
+    uint32_t queueFamily;
+    bool portabilitySubset, depthClipControl;
+    std::string id;
+};
+
+int deviceRank(VkPhysicalDeviceType type)
+{
+    switch (type)
+    {
+        case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: return 4;
+        case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return 3;
+        case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: return 2;
+        case VK_PHYSICAL_DEVICE_TYPE_CPU: return 0;
+        default: return 1;
+    }
+}
+
+std::string deviceId(PresentationDevice const &device, PFN_vkGetPhysicalDeviceProperties2KHR getProperties)
+{
+    if (getProperties)
+    {
+        VkPhysicalDeviceIDPropertiesKHR ids = {};
+        ids.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES_KHR;
+        VkPhysicalDeviceProperties2KHR properties = {};
+        properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2_KHR;
+        properties.pNext = &ids;
+        getProperties(device.physical, &properties);
+        if (std::any_of(ids.deviceUUID, ids.deviceUUID + VK_UUID_SIZE, [](uint8_t byte) { return byte != 0; }))
+        {
+            char const hex[] = "0123456789abcdef";
+            std::string id = "uuid-";
+            for (auto digit : ids.deviceUUID)
+            {
+                id.push_back(hex[digit >> 4]);
+                id.push_back(hex[digit & 15]);
+            }
+            return id;
+        }
+    }
+
+    char fallback[32];
+    std::snprintf(fallback, sizeof(fallback), "model-%x-%x", device.properties.vendorID, device.properties.deviceID);
+    return fallback;
+}
+
+std::vector<PresentationDevice> presentationDevices(PFN_vkGetInstanceProcAddr getProc, VkInstance instance,
+                                                     VkSurfaceKHR surface, bool hasDeviceIds)
+{
+    auto const enumerate = instanceProc<PFN_vkEnumeratePhysicalDevices>(getProc, instance, "vkEnumeratePhysicalDevices");
+    auto const getQueueFamilies = instanceProc<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
+        getProc, instance, "vkGetPhysicalDeviceQueueFamilyProperties");
+    auto const getExtensions = instanceProc<PFN_vkEnumerateDeviceExtensionProperties>(
+        getProc, instance, "vkEnumerateDeviceExtensionProperties");
+    auto const getProperties = instanceProc<PFN_vkGetPhysicalDeviceProperties>(getProc, instance, "vkGetPhysicalDeviceProperties");
+    auto const getMemory = instanceProc<PFN_vkGetPhysicalDeviceMemoryProperties>(getProc, instance, "vkGetPhysicalDeviceMemoryProperties");
+    auto const getSurfaceSupport = instanceProc<PFN_vkGetPhysicalDeviceSurfaceSupportKHR>(
+        getProc, instance, "vkGetPhysicalDeviceSurfaceSupportKHR");
+    auto const getSurfaceCaps = instanceProc<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>(
+        getProc, instance, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+    auto const getSurfaceFormats = instanceProc<PFN_vkGetPhysicalDeviceSurfaceFormatsKHR>(
+        getProc, instance, "vkGetPhysicalDeviceSurfaceFormatsKHR");
+    auto const getFormatProperties = instanceProc<PFN_vkGetPhysicalDeviceFormatProperties>(
+        getProc, instance, "vkGetPhysicalDeviceFormatProperties");
+    auto const getImageFormatProperties = instanceProc<PFN_vkGetPhysicalDeviceImageFormatProperties>(
+        getProc, instance, "vkGetPhysicalDeviceImageFormatProperties");
+    auto const getProperties2 = hasDeviceIds ? instanceProc<PFN_vkGetPhysicalDeviceProperties2KHR>(
+        getProc, instance, "vkGetPhysicalDeviceProperties2KHR") : nullptr;
+
+    if (!enumerate || !getQueueFamilies || !getExtensions || !getProperties || !getMemory
+        || !getSurfaceSupport || !getSurfaceCaps || !getSurfaceFormats || !getFormatProperties || !getImageFormatProperties)
+        return {};
+
     uint32_t count = 0;
-    if (!check(vkEnumeratePhysicalDevices(g.instance, &count, nullptr), "enumerate physical devices")) return false;
+    if (enumerate(instance, &count, nullptr) != VK_SUCCESS || !count) return {};
     std::vector<VkPhysicalDevice> physicals(count);
-    if (!count) return fail("No Vulkan physical device is available");
-    if (!check(vkEnumeratePhysicalDevices(g.instance, &count, physicals.data()), "enumerate physical devices")) return false;
-    int bestScore = -1;
+    if (enumerate(instance, &count, physicals.data()) != VK_SUCCESS) return {};
+    physicals.resize(count);
+    std::vector<PresentationDevice> devices;
+    std::map<std::string, unsigned> fallbackCounts;
     for (VkPhysicalDevice physical : physicals)
     {
+        PresentationDevice device = {};
+        device.physical = physical;
+        device.queueFamily = UINT32_MAX;
         uint32_t familyCount = 0;
-        vkGetPhysicalDeviceQueueFamilyProperties(physical, &familyCount, nullptr);
+        getQueueFamilies(physical, &familyCount, nullptr);
         std::vector<VkQueueFamilyProperties> families(familyCount);
-        vkGetPhysicalDeviceQueueFamilyProperties(physical, &familyCount, families.data());
+        getQueueFamilies(physical, &familyCount, families.data());
         uint32_t deviceExtensionCount = 0;
-        if (vkEnumerateDeviceExtensionProperties(physical, nullptr, &deviceExtensionCount, nullptr) != VK_SUCCESS) continue;
+        if (getExtensions(physical, nullptr, &deviceExtensionCount, nullptr) != VK_SUCCESS || !deviceExtensionCount) continue;
         std::vector<VkExtensionProperties> deviceExtensions(deviceExtensionCount);
-        if (vkEnumerateDeviceExtensionProperties(physical, nullptr, &deviceExtensionCount, deviceExtensions.data()) != VK_SUCCESS) continue;
+        if (getExtensions(physical, nullptr, &deviceExtensionCount, deviceExtensions.data()) != VK_SUCCESS) continue;
+        deviceExtensions.resize(deviceExtensionCount);
         bool hasSwapchain = false;
-        bool hasPortabilitySubset = false;
-        bool hasDepthClipControl = false;
         for (auto const &extension : deviceExtensions)
         {
             if (!std::strcmp(extension.extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) hasSwapchain = true;
-            if (!std::strcmp(extension.extensionName, "VK_KHR_portability_subset")) hasPortabilitySubset = true;
+            if (!std::strcmp(extension.extensionName, "VK_KHR_portability_subset")) device.portabilitySubset = true;
 #ifdef VK_EXT_depth_clip_control
-            if (!std::strcmp(extension.extensionName, VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME)) hasDepthClipControl = true;
+            if (!std::strcmp(extension.extensionName, VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME)) device.depthClipControl = true;
 #endif
         }
         if (!hasSwapchain) continue;
-        VkPhysicalDeviceProperties properties;
-        vkGetPhysicalDeviceProperties(physical, &properties);
-        int score = properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 30 :
-                    properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 20 : 10;
+
         for (uint32_t family = 0; family < familyCount; ++family)
         {
+            if (!families[family].queueCount || !(families[family].queueFlags & VK_QUEUE_GRAPHICS_BIT)) continue;
             VkBool32 present = VK_FALSE;
-            if (vkGetPhysicalDeviceSurfaceSupportKHR(physical, family, g.surface, &present) != VK_SUCCESS) continue;
-            if (present && families[family].queueCount && (families[family].queueFlags & VK_QUEUE_GRAPHICS_BIT) && score > bestScore)
+            if (getSurfaceSupport(physical, family, surface, &present) == VK_SUCCESS && present)
             {
-                bestScore = score;
-                g.physical = physical;
-                g.queueFamily = family;
-                g.properties = properties;
-                g.portabilitySubset = hasPortabilitySubset;
-                g.depthClipControl = hasDepthClipControl;
+                device.queueFamily = family;
+                break;
             }
         }
+        if (device.queueFamily == UINT32_MAX) continue;
+
+        VkSurfaceCapabilitiesKHR caps;
+        uint32_t formatCount = 0;
+        if (getSurfaceCaps(physical, surface, &caps) != VK_SUCCESS || !(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+            || getSurfaceFormats(physical, surface, &formatCount, nullptr) != VK_SUCCESS || !formatCount)
+            continue;
+
+        VkFormatProperties formatProperties;
+        getFormatProperties(physical, VK_FORMAT_R8G8B8A8_UNORM, &formatProperties);
+        VkFormatFeatureFlags const colorRequired = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT
+                                                  | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+        if ((formatProperties.optimalTilingFeatures & colorRequired) != colorRequired) continue;
+
+        // Match Polymost's requested 24-bit GL depth buffer where supported.
+        for (VkFormat format : { VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT })
+        {
+            getFormatProperties(physical, format, &formatProperties);
+            if (!(formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) continue;
+            VkImageFormatProperties imageProperties;
+            if (getImageFormatProperties(physical, format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
+                                         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                                         0, &imageProperties) == VK_SUCCESS)
+            {
+                device.depthFormat = format;
+                break;
+            }
+        }
+        if (device.depthFormat == VK_FORMAT_UNDEFINED) continue;
+
+        getProperties(physical, &device.properties);
+        VkPhysicalDeviceMemoryProperties memory;
+        getMemory(physical, &memory);
+        // Use device-local memory to break ties within each device class.
+        for (uint32_t heap = 0; heap < memory.memoryHeapCount; ++heap)
+            if (memory.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+                device.localMemory += memory.memoryHeaps[heap].size;
+        device.id = deviceId(device, getProperties2);
+        if (device.id.compare(0, 6, "model-") == 0) ++fallbackCounts[device.id];
+        devices.push_back(std::move(device));
     }
-    if (!g.physical) return fail("No Vulkan device supports graphics and presentation to this window");
+    // A vendor/device pair identifies a model, so it cannot persist a manual
+    // choice between identical cards when the driver does not provide UUIDs.
+    for (auto &device : devices)
+        if (device.id.compare(0, 6, "model-") == 0 && fallbackCounts[device.id] > 1)
+            device.id.clear();
+
+    std::stable_sort(devices.begin(), devices.end(), [](PresentationDevice const &a, PresentationDevice const &b) {
+        int const aRank = deviceRank(a.properties.deviceType), bRank = deviceRank(b.properties.deviceType);
+        if (aRank != bRank) return aRank > bRank;
+        if (a.localMemory != b.localMemory) return a.localMemory > b.localMemory;
+        return a.id < b.id;
+    });
+    return devices;
+}
+
+bool initialize(SDL_Window *window, int width, int height, int vsync, char const *gpuPreference)
+{
+    g.window = window;
+    g.vsync = vsync;
+    if (!loadGlobalDispatch()) return false;
+    bool hasDeviceIds = false;
+    if (!createInstance(window, vkEnumerateInstanceExtensionProperties, vkCreateInstance, g.instance, hasDeviceIds, true)) return false;
+    if (!loadInstanceDispatch()) return false;
+    if (!SDL_Vulkan_CreateSurface(window, g.instance, &g.surface)) return fail(SDL_GetError());
+    auto const devices = presentationDevices(vkGetInstanceProcAddr, g.instance, g.surface, hasDeviceIds);
+    if (devices.empty()) return fail("No Vulkan device meets the rendering and presentation requirements for this window");
+    auto selected = devices.begin();
+    if (gpuPreference && *gpuPreference)
+    {
+        auto preferred = std::find_if(devices.begin(), devices.end(), [gpuPreference](PresentationDevice const &device) {
+            return device.properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU && device.id == gpuPreference;
+        });
+        if (preferred != devices.end())
+            selected = preferred;
+        else
+            std::fprintf(stderr, "Vulkan: preferred GPU is unavailable; using %s\n", selected->properties.deviceName);
+    }
+    g.physical = selected->physical;
+    g.queueFamily = selected->queueFamily;
+    g.properties = selected->properties;
+    g.depthFormat = selected->depthFormat;
+    g.portabilitySubset = selected->portabilitySubset;
+    g.depthClipControl = selected->depthClipControl;
     vkGetPhysicalDeviceFeatures(g.physical, &g.features);
     vkGetPhysicalDeviceMemoryProperties(g.physical, &g.memory);
 #ifdef VK_EXT_depth_clip_control
@@ -2003,26 +2170,6 @@ bool initialize(SDL_Window *window, int width, int height, int vsync)
     if (!check(vkCreateDevice(g.physical, &device, nullptr, &g.device), "create logical device")) return false;
     if (!loadDeviceDispatch()) return false;
     vkGetDeviceQueue(g.device, g.queueFamily, 0, &g.queue);
-    VkFormatProperties colorProperties;
-    vkGetPhysicalDeviceFormatProperties(g.physical, VK_FORMAT_R8G8B8A8_UNORM, &colorProperties);
-    VkFormatFeatureFlags colorRequired = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
-    if ((colorProperties.optimalTilingFeatures & colorRequired) != colorRequired) return fail("RGBA8 rendering and texture sampling are unavailable");
-    // Match Polymost's requested 24-bit GL depth buffer where supported.
-    for (VkFormat format : { VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT })
-    {
-        VkFormatProperties properties;
-        vkGetPhysicalDeviceFormatProperties(g.physical, format, &properties);
-        VkImageFormatProperties imageProperties;
-        VkResult supported = vkGetPhysicalDeviceImageFormatProperties(g.physical, format, VK_IMAGE_TYPE_2D,
-            VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-            0, &imageProperties);
-        if (supported == VK_SUCCESS && (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))
-        {
-            g.depthFormat = format;
-            break;
-        }
-    }
-    if (g.depthFormat == VK_FORMAT_UNDEFINED) return fail("No depth/stencil attachment format is available");
     {
         // Keep the preferred GL-compatible depth format even when sampling is
         // unavailable. AO is optional and must not alter AO-off depth rounding.
@@ -2091,13 +2238,13 @@ bool initialize(SDL_Window *window, int width, int height, int vsync)
 } // namespace
 
 bool vulkanCreate(SDL_Window *window, int width, int height, int vsync, int renderWidth, int renderHeight,
-                  int presentationWidth, int presentationHeight)
+                  int presentationWidth, int presentationHeight, char const *gpuPreference)
 {
     vulkanDestroy();
     g.requestedRenderExtent = { static_cast<uint32_t>(std::max(0, renderWidth)), static_cast<uint32_t>(std::max(0, renderHeight)) };
     g.presentationWidth = presentationWidth;
     g.presentationHeight = presentationHeight;
-    if (initialize(window, width, height, vsync)) return true;
+    if (initialize(window, width, height, vsync, gpuPreference)) return true;
     vulkanDestroy();
     return false;
 }
@@ -2226,6 +2373,54 @@ bool vulkanSupported()
     bool const supported = enumerate && enumerate(nullptr, &count, nullptr) == VK_SUCCESS && count != 0;
     SDL_Vulkan_UnloadLibrary();
     return supported;
+}
+
+std::vector<VideoGpu> vulkanEnumerateGpus()
+{
+    struct Probe
+    {
+        SDL_Window *window = nullptr;
+        VkInstance instance = VK_NULL_HANDLE;
+        VkSurfaceKHR surface = VK_NULL_HANDLE;
+        PFN_vkDestroyInstance destroyInstance = nullptr;
+        PFN_vkDestroySurfaceKHR destroySurface = nullptr;
+
+        ~Probe()
+        {
+            if (surface) destroySurface(instance, surface, nullptr);
+            if (destroyInstance) destroyInstance(instance, nullptr);
+            if (window) SDL_DestroyWindow(window);
+        }
+    } probe;
+
+    // Probe the same window system as the real renderer without changing its
+    // dispatch table, visible windows or logical device.
+    probe.window = SDL_CreateWindow("", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+                                    1, 1, SDL_WINDOW_HIDDEN | SDL_WINDOW_VULKAN);
+    if (!probe.window) return {};
+    auto const getProc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_Vulkan_GetVkGetInstanceProcAddr());
+    if (!getProc) return {};
+    auto const enumerateExtensions = instanceProc<PFN_vkEnumerateInstanceExtensionProperties>(
+        getProc, VK_NULL_HANDLE, "vkEnumerateInstanceExtensionProperties");
+    auto const create = instanceProc<PFN_vkCreateInstance>(getProc, VK_NULL_HANDLE, "vkCreateInstance");
+    bool hasDeviceIds = false;
+    if (!enumerateExtensions || !create
+        || !createInstance(probe.window, enumerateExtensions, create, probe.instance, hasDeviceIds, false))
+        return {};
+    probe.destroyInstance = instanceProc<PFN_vkDestroyInstance>(getProc, probe.instance, "vkDestroyInstance");
+    probe.destroySurface = instanceProc<PFN_vkDestroySurfaceKHR>(getProc, probe.instance, "vkDestroySurfaceKHR");
+    if (!probe.destroyInstance || !probe.destroySurface || !SDL_Vulkan_CreateSurface(probe.window, probe.instance, &probe.surface))
+        return {};
+
+    std::vector<VideoGpu> gpus;
+    for (auto const &device : presentationDevices(getProc, probe.instance, probe.surface, hasDeviceIds))
+    {
+        if (device.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU || device.id.empty()) continue;
+        auto const duplicate = std::find_if(gpus.begin(), gpus.end(), [&device](VideoGpu const &gpu) { return gpu.id == device.id; });
+        if (duplicate == gpus.end())
+            gpus.push_back({device.id, device.properties.deviceName});
+    }
+    return gpus;
 }
 
 static bool resizeTargets(int width, int height, bool force)

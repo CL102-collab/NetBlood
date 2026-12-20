@@ -268,6 +268,7 @@
     </ClCompile>
     <ClCompile Include="..\..\source\build\src\animvpx.cpp" />
     <ClCompile Include="..\..\source\build\src\baselayer.cpp" />
+    <ClCompile Include="..\..\source\build\src\video_gpu.cpp" />
     <ClCompile Include="..\..\source\build\src\cache1d.cpp" />
     <ClCompile Include="..\..\source\build\src\clip.cpp" />
     <ClCompile Include="..\..\source\build\src\colmatch.cpp" />
@@ -428,6 +429,7 @@
     <ClInclude Include="..\..\source\build\include\rawinput.h" />
     <ClInclude Include="..\..\source\build\include\rdtsc.h" />
     <ClInclude Include="..\..\source\build\include\renderlayer.h" />
+    <ClInclude Include="..\..\source\build\include\video_gpu.h" />
     <ClInclude Include="..\..\source\build\include\rev.h" />
     <ClInclude Include="..\..\source\build\include\scancodes.h" />
     <ClInclude Include="..\..\source\build\include\screenshot.h" />

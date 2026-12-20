@@ -27,6 +27,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "dynamicgtk.h"
 #include "blood.h"
 #include "gtkpixdata.h"
+#include "startgtk_gpu.h"
 #include "globals.h"
 #ifdef __linux__
 # include "neturireg.h"
@@ -67,6 +68,7 @@ static struct
     GtkWidget *displayvlayout;
     GtkWidget *rendererlabel;
     GtkWidget *renderercombo;
+    GtkGpuPicker gpu;
     GtkWidget *vmode3dlabel;
     GtkWidget *vmode3dcombo;
     GtkWidget *fullscreencheck;
@@ -333,6 +335,8 @@ static void PopulateForm(unsigned char pgs)
         GtkTreeIter iter;
         char buf[64];
 
+        stwidgets.gpu.update(stwidgets.configtlayout, settings.renderer);
+
 #ifdef USE_OPENGL
         // Validate the pending choice without committing it before Start.
         int const previousRenderer = glrendmode;
@@ -510,7 +514,7 @@ static GtkWidget *create_window(void)
     gtk_container_set_border_width(GTK_CONTAINER(stwidgets.tabs), 4);
 
     // layout table of config page
-    stwidgets.configtlayout = gtk_table_new(7, 3, FALSE);
+    stwidgets.configtlayout = gtk_table_new(8, 3, FALSE);
     gtk_container_add(GTK_CONTAINER(stwidgets.tabs), stwidgets.configtlayout);
 
     stwidgets.rendererlabel = gtk_label_new_with_mnemonic("_Renderer:");
@@ -530,7 +534,7 @@ static GtkWidget *create_window(void)
     // 3D video mode LabelText
     stwidgets.vmode3dlabel = gtk_label_new_with_mnemonic("_Video mode:");
     gtk_misc_set_alignment(GTK_MISC(stwidgets.vmode3dlabel), 0.3, 0);
-    gtk_table_attach(GTK_TABLE(stwidgets.configtlayout), stwidgets.vmode3dlabel, 0,1, 1,2, GTK_FILL, (GtkAttachOptions)0, 4, 7);
+    gtk_table_attach(GTK_TABLE(stwidgets.configtlayout), stwidgets.vmode3dlabel, 0,1, 2,3, GTK_FILL, (GtkAttachOptions)0, 4, 7);
 
     // 3D video mode combo
     {
@@ -545,12 +549,12 @@ static GtkWidget *create_window(void)
         gtk_cell_layout_set_attributes(GTK_CELL_LAYOUT(stwidgets.vmode3dcombo), cell, "text", 0, NULL);
     }
 
-   gtk_table_attach(GTK_TABLE(stwidgets.configtlayout), stwidgets.vmode3dcombo, 1,2, 1,2,
+   gtk_table_attach(GTK_TABLE(stwidgets.configtlayout), stwidgets.vmode3dcombo, 1,2, 2,3,
        (GtkAttachOptions)(GTK_EXPAND | GTK_FILL), (GtkAttachOptions)0, 4, 0);
 
     // Fullscreen checkbox
     stwidgets.displayvlayout = gtk_vbox_new(TRUE, 0);
-    gtk_table_attach(GTK_TABLE(stwidgets.configtlayout), stwidgets.displayvlayout, 2,3, 1,2, GTK_FILL, (GtkAttachOptions)0, 4, 0);
+    gtk_table_attach(GTK_TABLE(stwidgets.configtlayout), stwidgets.displayvlayout, 2,3, 2,3, GTK_FILL, (GtkAttachOptions)0, 4, 0);
 
     stwidgets.fullscreencheck = gtk_check_button_new_with_mnemonic("_Fullscreen");
     gtk_box_pack_start(GTK_BOX(stwidgets.displayvlayout), stwidgets.fullscreencheck, FALSE, FALSE, 0);
@@ -558,7 +562,7 @@ static GtkWidget *create_window(void)
     // Input devices LabelText
     stwidgets.inputdevlabel = gtk_label_new_with_mnemonic("_Input devices:");
     gtk_misc_set_alignment(GTK_MISC(stwidgets.inputdevlabel), 0.3, 0);
-    gtk_table_attach(GTK_TABLE(stwidgets.configtlayout), stwidgets.inputdevlabel, 0,1, 2,3, GTK_FILL, (GtkAttachOptions)0, 4, 0);
+    gtk_table_attach(GTK_TABLE(stwidgets.configtlayout), stwidgets.inputdevlabel, 0,1, 3,4, GTK_FILL, (GtkAttachOptions)0, 4, 0);
 
     // Input devices combo
     {
@@ -572,13 +576,13 @@ static GtkWidget *create_window(void)
         gtk_cell_layout_pack_start(GTK_CELL_LAYOUT(stwidgets.inputdevcombo), cell, FALSE);
         gtk_cell_layout_set_attributes(GTK_CELL_LAYOUT(stwidgets.inputdevcombo), cell, "text", 0, NULL);
     }
-    gtk_table_attach(GTK_TABLE(stwidgets.configtlayout), stwidgets.inputdevcombo, 1,2, 2,3,
+    gtk_table_attach(GTK_TABLE(stwidgets.configtlayout), stwidgets.inputdevcombo, 1,2, 3,4,
         (GtkAttachOptions)(GTK_EXPAND | GTK_FILL), (GtkAttachOptions)0, 4, 0);
 
     // Custom mod LabelText
     stwidgets.custommodlabel = gtk_label_new_with_mnemonic("Custom _game:");
     gtk_misc_set_alignment(GTK_MISC(stwidgets.custommodlabel), 0.3, 0);
-    gtk_table_attach(GTK_TABLE(stwidgets.configtlayout), stwidgets.custommodlabel, 0,1, 3,4, GTK_FILL, (GtkAttachOptions)0, 4, 7);
+    gtk_table_attach(GTK_TABLE(stwidgets.configtlayout), stwidgets.custommodlabel, 0,1, 4,5, GTK_FILL, (GtkAttachOptions)0, 4, 7);
 
     // Custom mod combo
     {
@@ -592,21 +596,21 @@ static GtkWidget *create_window(void)
         gtk_cell_layout_pack_start(GTK_CELL_LAYOUT(stwidgets.custommodcombo), cell, FALSE);
         gtk_cell_layout_set_attributes(GTK_CELL_LAYOUT(stwidgets.custommodcombo), cell, "text", 0, NULL);
     }
-    gtk_table_attach(GTK_TABLE(stwidgets.configtlayout), stwidgets.custommodcombo, 1,2, 3,4,
+    gtk_table_attach(GTK_TABLE(stwidgets.configtlayout), stwidgets.custommodcombo, 1,2, 4,5,
         (GtkAttachOptions)(GTK_EXPAND | GTK_FILL), (GtkAttachOptions)0, 4, 7);
 
     // Empty horizontal layout
     stwidgets.emptyhlayout = gtk_hbox_new(TRUE, 0);
-    gtk_table_attach(GTK_TABLE(stwidgets.configtlayout), stwidgets.emptyhlayout, 0,3, 4,5, (GtkAttachOptions)0,
+    gtk_table_attach(GTK_TABLE(stwidgets.configtlayout), stwidgets.emptyhlayout, 0,3, 5,6, (GtkAttachOptions)0,
         (GtkAttachOptions)(GTK_EXPAND | GTK_FILL), 4, 0);
 
     // Autoload checkbox
     stwidgets.autoloadcheck = gtk_check_button_new_with_mnemonic("_Enable \"autoload\" folder");
-    gtk_table_attach(GTK_TABLE(stwidgets.configtlayout), stwidgets.autoloadcheck, 0,3, 5,6, GTK_FILL, (GtkAttachOptions)0, 2, 2);
+    gtk_table_attach(GTK_TABLE(stwidgets.configtlayout), stwidgets.autoloadcheck, 0,3, 6,7, GTK_FILL, (GtkAttachOptions)0, 2, 2);
 
     // Always show config checkbox
     stwidgets.alwaysshowcheck = gtk_check_button_new_with_mnemonic("_Always show this window at startup");
-    gtk_table_attach(GTK_TABLE(stwidgets.configtlayout), stwidgets.alwaysshowcheck, 0,3, 6,7, GTK_FILL, (GtkAttachOptions)0, 2, 2);
+    gtk_table_attach(GTK_TABLE(stwidgets.configtlayout), stwidgets.alwaysshowcheck, 0,3, 7,8, GTK_FILL, (GtkAttachOptions)0, 2, 2);
 
     // Configuration tab
     stwidgets.configtab = gtk_label_new("Configuration");
@@ -746,6 +750,7 @@ int32_t startwin_close(void)
     if (!gtkenabled) return 0;
     if (!stwidgets.startwin) return 1;
     gtk_widget_destroy(stwidgets.startwin);
+    stwidgets.gpu = {};
     stwidgets.startwin = NULL;
     return 0;
 }
@@ -836,6 +841,7 @@ int32_t startwin_run(void)
     settings.renderer = REND_CLASSIC;
 #endif
     settings.shared.bpp = settings.renderer == REND_CLASSIC ? 8 : 32;
+    stwidgets.gpu.begin();
     PopulateForm(ALL);
 
     gtk_main();
@@ -843,6 +849,7 @@ int32_t startwin_run(void)
     SetPage(TAB_MESSAGES);
     if (retval) // launch the game with these parameters
     {
+        stwidgets.gpu.accept();
         gSetup = settings.shared;
 #ifdef USE_OPENGL
         if (settings.renderer != REND_CLASSIC)

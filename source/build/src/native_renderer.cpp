@@ -3,6 +3,7 @@
 #include "native_renderer.h"
 #if defined(USE_VULKAN) || defined(USE_METAL) || defined(USE_WEBGL)
 #include <SDL.h>
+#include "video_gpu.h"
 #ifdef USE_VULKAN
 #include "vulkan_renderer.h"
 #endif
@@ -71,11 +72,11 @@ bool nativeCreate(int renderer, SDL_Window *window, int width, int height, int v
         case REND_METAL: return metalCreate(window, renderWidth ? renderWidth : width,
                                            renderHeight ? renderHeight : height, vsync,
                                            renderWidth != 0 && renderWidth != presentationWidth,
-                                           presentationWidth, presentationHeight);
+                                           presentationWidth, presentationHeight, videoGetGpuPreference(renderer));
 #endif
 #ifdef USE_VULKAN
         case REND_VULKAN: return vulkanCreate(window, width, height, vsync, renderWidth, renderHeight,
-                                             presentationWidth, presentationHeight);
+                                             presentationWidth, presentationHeight, videoGetGpuPreference(renderer));
 #endif
 #ifdef USE_WEBGL
         case REND_POLYMOST:
