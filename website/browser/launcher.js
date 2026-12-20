@@ -342,14 +342,14 @@ async function launch(event) {
   }
 
   const [width, height] = resolution.value.split("x").map(Number);
-  const settings = {game: selectedGame, renderer: renderer.value, width, height};
-  const bpp = settings.renderer === "software" ? 8 : 32;
-  const args = ["-usecwd", "-web-video", [settings.width, settings.height, bpp].join("x")];
-  if (settings.renderer === "webgpu") {
+  const selectedRenderer = renderer.value;
+  const bpp = selectedRenderer === "software" ? 8 : 32;
+  const args = ["-usecwd", "-web-video", [width, height, bpp].join("x")];
+  if (selectedRenderer === "webgpu") {
     args.push("-webgpu");
   }
   const profile = new URLSearchParams(location.search).get("webgl-profile");
-  if (settings.renderer === "webgl" && profile !== null) {
+  if (selectedRenderer === "webgl" && profile !== null) {
     args.push(profile ? "-webgl-profile=" + profile : "-webgl-profile");
   }
   let connection;
@@ -458,7 +458,7 @@ async function launch(event) {
     void leaveFullscreen();
     browserAudio?.close();
     byId("invite").hidden = true;
-    if (failed && settings.renderer === "webgpu") {
+    if (failed && selectedRenderer === "webgpu") {
       message = (webgpuError || message) + " Choose WebGL 2 or Software in the launcher to try again.";
     }
     showStatus(gameStatus, message, failed);
@@ -487,7 +487,8 @@ async function launch(event) {
     if (await handle.requestPermission({mode: "readwrite"}) !== "granted") {
       throw new Error("Allow read and write access to the selected game folder.");
     }
-    void remember("settings", settings).catch(error => console.warn("Could not remember browser settings.", error));
+    void remember("settings", {game: selectedGame, width, height})
+      .catch(error => console.warn("Could not remember browser settings.", error));
     showStatus(startStatus, "Reading game data…");
     const moduleURL = new URL(gameModules[selectedGame], import.meta.url);
     // Bypass engine files cached by bundles that predate no-store.
@@ -495,9 +496,9 @@ async function launch(event) {
     const [files, module] = await Promise.all([loadGameFiles(selectedGame, handle), import(moduleURL.href)]);
 
     showStatus(startStatus, "Starting the game…");
-    canvas.width = settings.width;
-    canvas.height = settings.height;
-    gameScreen.style.setProperty("--game-aspect-ratio", settings.width / settings.height);
+    canvas.width = width;
+    canvas.height = height;
+    gameScreen.style.setProperty("--game-aspect-ratio", width / height);
     stage.hidden = false;
 
     await module.default({
@@ -615,6 +616,7 @@ async function ensureIsolation() {
 }
 
 async function initialize() {
+  renderer.value = "webgl";
   if (!window.showDirectoryPicker) {
     showStatus(startStatus, "Open in desktop Chrome or Edge to select a writable game folder.", true);
     return;
@@ -652,9 +654,6 @@ async function initialize() {
     game.value = initialGame;
   }
   if (settings) {
-    if (Array.from(renderer.options).some(option => option.value === settings.renderer && !option.disabled)) {
-      renderer.value = settings.renderer;
-    }
     const {width, height} = settings;
     if (Number.isInteger(width) && width >= 640 && width <= 10240 &&
         Number.isInteger(height) && height >= 480 && height <= 4320) {
