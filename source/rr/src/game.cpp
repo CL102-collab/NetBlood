@@ -993,6 +993,7 @@ unsigned G_CollectRealtimeLights(RealtimeLight *lights, vec3_t const &viewPos, i
         case ATOMICHEALTH__STATIC:
             if (RR) break;
             radius = 1200.f;
+            intensity = 5.f;
             color = 0xff8080;
             break;
         case FIRE2__STATIC:
