@@ -1897,10 +1897,10 @@ bool createInstance(SDL_Window *window, PFN_vkEnumerateInstanceExtensionProperti
     if (addInstanceExtension(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME))
         instanceFlags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
 #endif
-    // Keep Vulkan 1.0 support while using device UUIDs when the driver exposes
-    // them through the properties2 and external memory capability extensions.
+    // On Vulkan 1.0 the ID properties are exposed by each external capability
+    // extension. Use the fence variant, which older validation layers require.
     hasDeviceIds = addInstanceExtension(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME)
-                   && addInstanceExtension(VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME);
+                   && addInstanceExtension(VK_KHR_EXTERNAL_FENCE_CAPABILITIES_EXTENSION_NAME);
     VkApplicationInfo application = {};
     application.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     application.pApplicationName = "NBlood native Vulkan";
