@@ -166,7 +166,7 @@ bool createPrograms()
     fragment += ambient_occlusion;
     fragment += '\n';
     fragment += realtime_lighting;
-    fragment += "\nvoid main() { gl_FragColor = vec4(realtimeLighting(gl_FragCoord.xy), 0.0); }\n";
+    fragment += "\nvoid main() { gl_FragColor = vec4(realtimeLightingScreenColor(gl_FragCoord.xy), 0.0); }\n";
     g.program = program(fullscreen, fragment.c_str());
     g.maskProgram = program(fullscreen,
         "#version 120\nvoid main() { gl_FragColor = vec4(0.0); gl_FragDepth = 1.0; }\n");
@@ -433,7 +433,7 @@ bool polymostRealtimeLighting(float const projection[16], float const eyeToWorld
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
     glEnable(GL_BLEND);
     glBlendEquation(GL_FUNC_ADD);
-    glBlendFunc(GL_DST_COLOR, GL_ONE);
+    glBlendFunc(GL_ONE_MINUS_DST_COLOR, GL_ONE);
     glEnable(GL_SCISSOR_TEST);
     glScissor(GLint(x0), GLint(y0), GLsizei(x1 - x0), GLsizei(y1 - y0));
     glUniform4f(g.projection, projection[0], projection[5], projection[8], projection[9]);

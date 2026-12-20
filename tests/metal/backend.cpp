@@ -338,7 +338,8 @@ struct LightingScene
 {
     bool apply = true, shadows = true, eligible = true, hud = false, inset = false;
     bool offscreen = false, emptyMesh = false, zeroLights = false, zeroColor = false;
-    bool movedLight = false, translatedWorld = false;
+    bool movedLight = false, translatedWorld = false, darkSurfaces = false;
+    float lightRadius = 8.f;
 };
 
 void lightingFrame(int width, int height, LightingScene const &scene)
@@ -373,7 +374,7 @@ void lightingFrame(int width, int height, LightingScene const &scene)
         eyeToWorld[14] = 12.f;
     }
     std::vector<RealtimeShadowVertex> shadowMesh;
-    auto quad = [&state, &shadowMesh, &eyeToWorld](float left, float right, float bottom, float top, float z)
+    auto quad = [&state, &shadowMesh, &eyeToWorld, &scene](float left, float right, float bottom, float top, float z)
     {
         float const positions[4][3] = { {left, bottom, z}, {right, bottom, z},
                                          {right, top, z}, {left, top, z} };
@@ -388,9 +389,12 @@ void lightingFrame(int width, int height, LightingScene const &scene)
                 shadow.position[axis] = positions[indices[i]][axis] + eyeToWorld[12 + axis];
             }
             vertices[i].position[3] = 1.f;
-            vertices[i].color[0] = 0.35f;
-            vertices[i].color[1] = 0.45f;
-            vertices[i].color[2] = 0.55f;
+            if (!scene.darkSurfaces)
+            {
+                vertices[i].color[0] = 0.35f;
+                vertices[i].color[1] = 0.45f;
+                vertices[i].color[2] = 0.55f;
+            }
             vertices[i].color[3] = 0.7f;
             shadowMesh.push_back(shadow);
         }
@@ -402,7 +406,7 @@ void lightingFrame(int width, int height, LightingScene const &scene)
     RealtimeLight light = {};
     light.positionRadius[0] = scene.offscreen ? -6.f : (scene.movedLight ? 1.f : -1.f);
     light.positionRadius[2] = scene.offscreen ? 0.f : 1.f;
-    light.positionRadius[3] = scene.offscreen ? 16.f : 8.f;
+    light.positionRadius[3] = scene.offscreen ? 16.f : scene.lightRadius;
     for (unsigned axis = 0; axis < 3; ++axis) light.positionRadius[axis] += eyeToWorld[12 + axis];
     light.color[0] = scene.zeroColor ? 0.f : 0.8f;
     light.color[1] = scene.zeroColor ? 0.f : 0.5f;
@@ -491,6 +495,43 @@ void lightingSceneChecks(int width, int height)
         lightingWriteImage("lit", width, height, lit);
         lightingWriteImage("shadowed", width, height, shadowed);
     }
+
+    LightingScene darkScene;
+    darkScene.darkSurfaces = true;
+    darkScene.lightRadius = 5.f;
+    darkScene.apply = false;
+    auto const darkUnlit = capture(darkScene);
+    darkScene.apply = true;
+    darkScene.shadows = false;
+    auto const darkLit = capture(darkScene);
+    darkScene.shadows = true;
+    auto const darkShadowed = capture(darkScene);
+
+    // At the center row the caster shadows the center of the receiver and the
+    // far right is out of range. The receiver is also visible left of the caster.
+    size_t const row = size_t(height / 2) * width;
+    size_t const center = (row + width / 2) * 4;
+    size_t const distant = (row + 15 * width / 16) * 4;
+    for (size_t const pixel : { center, distant })
+        require(darkUnlit[pixel] == 0 && darkUnlit[pixel + 1] == 0 && darkUnlit[pixel + 2] == 0,
+                "the dark receiver starts black");
+    require(darkLit[center] >= 8 && darkLit[center] > darkLit[center + 1] && darkLit[center + 1] > darkLit[center + 2],
+            "a colored point light visibly illuminates a black receiver");
+    require(std::equal(darkUnlit.begin() + center, darkUnlit.begin() + center + 4, darkShadowed.begin() + center),
+            "geometry shadows keep the blocked part of the black receiver dark");
+    require(std::equal(darkUnlit.begin() + distant, darkUnlit.begin() + distant + 4, darkLit.begin() + distant),
+            "the black receiver remains dark outside the light radius");
+    unsigned unblockedDarkPixels = 0;
+    for (int y = height * 3 / 8; y < height * 5 / 8; ++y)
+        for (int x = width / 8; x < width * 3 / 8; ++x)
+        {
+            size_t const pixel = (size_t(y) * width + x) * 4;
+            if (darkUnlit[pixel] == 0 && darkShadowed[pixel] >= 6 && darkShadowed[pixel] + 2 >= darkLit[pixel])
+                ++unblockedDarkPixels;
+        }
+    require(unblockedDarkPixels > unsigned(width * height / 400),
+            "the unblocked black receiver remains lit with shadows enabled");
+
     scene.movedLight = true;
     auto const moved = capture(scene);
     unsigned movedPixels = 0;

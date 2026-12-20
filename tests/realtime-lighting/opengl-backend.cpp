@@ -175,6 +175,7 @@ struct Scene
 {
     bool apply = true, shadows = true, offscreen = false, moved = false;
     bool eligible = true, hud = false, inset = false, emptyMesh = false, zeroLights = false, checkState = false;
+    bool blackWall = false;
 };
 
 void frame(Scene const &scene)
@@ -200,10 +201,11 @@ void frame(Scene const &scene)
     glMatrixMode(GL_PROJECTION); glLoadMatrixf(projection);
     glMatrixMode(GL_MODELVIEW); glLoadIdentity();
     std::vector<RealtimeShadowVertex> mesh;
-    auto quad = [&mesh](float left, float right, float bottom, float top, float z)
+    auto quad = [&mesh, &scene](float left, float right, float bottom, float top, float z)
     {
         float positions[4][3] = {{left,bottom,z}, {right,bottom,z}, {right,top,z}, {left,top,z}};
-        glColor4f(0.35f, 0.45f, 0.55f, 0.7f);
+        if (scene.blackWall) glColor4f(0.f, 0.f, 0.f, 0.7f);
+        else glColor4f(0.35f, 0.45f, 0.55f, 0.7f);
         glBegin(GL_TRIANGLES);
         for (unsigned index : {0u, 2u, 1u, 0u, 3u, 2u})
         {
@@ -217,8 +219,9 @@ void frame(Scene const &scene)
     quad(-4.f, 4.f, -4.f, 4.f, 4.f);
     if (scene.offscreen) quad(-4.1f, -3.1f, -0.4f, 0.4f, 1.5f);
     else quad(-0.75f, -0.25f, -0.5f, 0.5f, 2.f);
+    float const radius = scene.blackWall ? 5.f : (scene.offscreen ? 16.f : 8.f);
     RealtimeLight light = {{scene.offscreen ? -6.f : (scene.moved ? 1.f : -1.f), 0.f,
-                            scene.offscreen ? 0.f : 1.f, scene.offscreen ? 16.f : 8.f}, {0.8f, 0.5f, 0.2f, 1.f}};
+                            scene.offscreen ? 0.f : 1.f, radius}, {0.8f, 0.5f, 0.2f, 1.f}};
     if (scene.apply)
     {
         if (scene.checkState) unusualState();
@@ -262,6 +265,44 @@ void evidence(char const *label, std::vector<unsigned char> const &pixels)
         for (int x = 0; x < xdim; ++x)
             require(std::fwrite(&pixels[(size_t(y) * xdim + x) * 4], 1, 3, file) == 3, "write OpenGL evidence");
     require(std::fclose(file) == 0, "close OpenGL evidence");
+}
+
+void blackWallChecks()
+{
+    Scene scene;
+    scene.blackWall = true;
+    scene.apply = false;
+    frame(scene);
+    auto const unlit = image();
+    scene.apply = true;
+    scene.shadows = false;
+    frame(scene);
+    auto const lit = image();
+    scene.shadows = true;
+    frame(scene);
+    auto const shadowed = image();
+
+    // Sample the receiver to the left of the caster, behind it, and outside the light radius.
+    size_t const exposed = (size_t(ydim / 2) * xdim + xdim / 4) * 4;
+    size_t const behindCaster = (size_t(ydim / 2) * xdim + xdim * 9 / 16) * 4;
+    size_t const outOfRange = (size_t(ydim * 7 / 8) * xdim + xdim * 7 / 8) * 4;
+    for (size_t index : { exposed, behindCaster, outOfRange })
+    {
+        require(unlit[index] == 0 && unlit[index + 1] == 0 && unlit[index + 2] == 0,
+                "unlit dark wall starts black");
+        require(lit[index + 3] == unlit[index + 3] && shadowed[index + 3] == unlit[index + 3],
+                "dark wall lighting preserves alpha");
+    }
+    require(shadowed[exposed] >= 5 && shadowed[exposed] > shadowed[exposed + 1]
+                && shadowed[exposed + 1] > shadowed[exposed + 2],
+            "exposed black wall shows the nearby projectile light color");
+    require(lit[behindCaster] >= 4, "wall behind the caster receives light without shadows");
+    for (unsigned channel = 0; channel < 3; ++channel)
+    {
+        require(shadowed[behindCaster + channel] == 0, "caster keeps its shadow on the black wall");
+        require(lit[outOfRange + channel] == 0 && shadowed[outOfRange + channel] == 0,
+                "black wall outside the projectile light radius stays dark");
+    }
 }
 
 void sceneChecks()
@@ -360,6 +401,7 @@ void sceneChecks()
     require(capture(scene) == shadowed, "no-VAO shadow fallback preserves pixels and caller arrays");
     polymostResetRealtimeLighting();
     glad_glGenVertexArrays = generateVertexArrays;
+    blackWallChecks();
     std::printf("PASS: OpenGL lighting %dx%d: %u lit, %u blocked, %u unblocked; state, bypass, offscreen, HUD, reset\n",
                 xdim, ydim, brightened, blocked, unaffected);
 }

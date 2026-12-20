@@ -40,7 +40,5 @@ float lightingDepth(vec2 uv)
 void main()
 {
     vec2 pixel = vec2(gl_FragCoord.x, 1.0 / u_aoTarget.y - gl_FragCoord.y);
-    // DST_COLOR + ONE blending computes base * (1 + illumination), including
-    // a strict identity outside the lights, and leaves destination alpha alone.
-    fragColor = vec4(realtimeLighting(pixel), 0.0);
+    fragColor = vec4(realtimeLightingScreenColor(pixel), 0.0);
 }

@@ -524,9 +524,9 @@ fragment float4 metalLightingFragment(MetalAOVaryings input [[stage_in]],
 {
     // Scene reconstruction, unlike atlas sampling, uses bottom-left pixels.
     float2 pixel = float2(input.position.x, 1.0f / u.ao.target.y - input.position.y);
-    // DST_COLOR + ONE blends base * (1 + illumination); RGB-only writes keep
-    // destination alpha unchanged, including the strict identity outside lights.
-    return float4(realtimeLighting(pixel, u, depth, stencil, shadow, depthSampler), 0.0f);
+    // Match realtime_lighting.glsl's ONE_MINUS_DST_COLOR + ONE blend so
+    // black surfaces receive light and the contribution fades on brighter pixels.
+    return float4(0.35f * realtimeLighting(pixel, u, depth, stencil, shadow, depthSampler), 0.0f);
 }
 
 struct MetalShadowUniforms

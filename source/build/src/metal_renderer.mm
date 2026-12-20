@@ -703,7 +703,7 @@ bool createRealtimeLightingResources()
     color.writeMask = MTLColorWriteMaskRed | MTLColorWriteMaskGreen | MTLColorWriteMaskBlue;
     color.blendingEnabled = YES;
     color.rgbBlendOperation = color.alphaBlendOperation = MTLBlendOperationAdd;
-    color.sourceRGBBlendFactor = MTLBlendFactorDestinationColor;
+    color.sourceRGBBlendFactor = MTLBlendFactorOneMinusDestinationColor;
     color.destinationRGBBlendFactor = MTLBlendFactorOne;
     color.sourceAlphaBlendFactor = MTLBlendFactorZero;
     color.destinationAlphaBlendFactor = MTLBlendFactorOne;

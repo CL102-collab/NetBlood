@@ -74,3 +74,10 @@ vec3 realtimeLighting(vec2 pixel)
     }
     return clamp(illumination, 0.0, 1.0);
 }
+
+// For ONE_MINUS_DST_COLOR + ONE blending. Add light even where sector shade
+// makes the scene black, while limiting the contribution on brighter pixels.
+vec3 realtimeLightingScreenColor(vec2 pixel)
+{
+    return 0.35 * realtimeLighting(pixel);
+}
