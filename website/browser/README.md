@@ -35,6 +35,8 @@ to the full HTTPS directory endpoint, such as
 `https://directory.example/net/servers`. The endpoint must return a `servers`
 array for both `game=blood` and `game=duke`. The Python service can run as a
 directory alone. See the [directory setup](server/README.md#publish-a-browser-server-directory).
+If the variable is unset, **Publish website** deploys the checked-in server list
+even when the refresh option is selected.
 
 Put the **Refresh browser server list** workflow on the repository's default
 branch (`main` in this repository) to enable the schedule. It checks out

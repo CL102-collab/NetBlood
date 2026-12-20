@@ -5,7 +5,7 @@ name: Publish website
   workflow_dispatch:
     inputs:
       refresh_server_list:
-        description: Refresh the browser server list from the configured directory
+        description: Refresh the browser server list when BROWSER_DIRECTORY_URL is set
         type: boolean
         default: false
 
@@ -35,7 +35,7 @@ jobs:
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5.0.0
       - name: Restore the site built for this revision
-        if: inputs.refresh_server_list
+        if: inputs.refresh_server_list && vars.BROWSER_DIRECTORY_URL != ''
         id: restore-site
         shell: bash
         env:
@@ -75,7 +75,7 @@ jobs:
           python3 platform/ci/browser-package.py stage --destination "$site/browser" \
             --emscripten "$RUNNER_TEMP/emsdk/upstream/emscripten"
       - name: Update the browser server list
-        if: inputs.refresh_server_list
+        if: inputs.refresh_server_list && vars.BROWSER_DIRECTORY_URL != ''
         env:
           BROWSER_DIRECTORY_URL: ${{ vars.BROWSER_DIRECTORY_URL }}
         run: |
