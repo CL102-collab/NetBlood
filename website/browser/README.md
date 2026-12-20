@@ -92,6 +92,9 @@ may ask you to renew access when you return.
 WebGPU requires a compatible browser and GPU adapter. If WebGPU cannot start,
 return to the launcher and choose **WebGL 2 (hardware)** or **Software**.
 
+With **WebGL 2 (hardware)**, both games offer **Ambient occlusion** and
+**Lighting and shadows** in the in-game **Renderer setup** menu.
+
 For a WebGL 2 performance capture, add `?webgl-profile` to the launcher URL and
 select **WebGL 2 (hardware)**. The browser console prints one `WEBGL_PROFILE`
 JSON record with 300 frames after a 100-frame warm-up. To change the warm-up

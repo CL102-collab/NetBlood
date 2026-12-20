@@ -581,11 +581,8 @@ void polymost_cancelAmbientOcclusion()
 void polymost_beginAmbientOcclusion(uint8_t const *lightSources)
 {
     polymost_cancelAmbientOcclusion();
-#ifdef USE_WEBGL
-    // The WebGL backend uses Polymost's base lighting and material pass.
-    if (nativeActive())
+    if (nativeActive() && !nativeWorldEffectsSupported())
         return;
-#endif
 #ifndef EDUKE32_GLES
     ambientOcclusionVoxels.clear();
 #endif
@@ -628,7 +625,7 @@ void polymost_drawVoxelElements(GLuint vertexBuffer, GLuint indexBuffer, GLsizei
     if (markVoxel)
     {
         glStencilFunc(GL_ALWAYS, kAmbientOcclusionVoxelMask, kAmbientOcclusionStencil);
-#if defined(USE_VULKAN) || defined(USE_METAL)
+#if defined(USE_VULKAN) || defined(USE_METAL) || defined(USE_WEBGL)
         if (nativeActive())
             nativeFrontendSetVoxelId(voxelId);
         else
@@ -673,7 +670,7 @@ void polymost_drawVoxelElements(GLuint vertexBuffer, GLuint indexBuffer, GLsizei
     glDrawElements(GL_TRIANGLES, indexCount, GL_UNSIGNED_INT, nullptr);
     if (markVoxel)
     {
-#if defined(USE_VULKAN) || defined(USE_METAL)
+#if defined(USE_VULKAN) || defined(USE_METAL) || defined(USE_WEBGL)
         if (nativeActive())
             nativeFrontendSetVoxelId(0);
 #endif
@@ -747,7 +744,7 @@ void polymost_applyRealtimeLighting(RealtimeLight const *lights, unsigned lightC
     lightCount = min(lightCount, kMaxRealtimeLights);
     static std::vector<RealtimeShadowVertex> shadowVertices;
     buildRealtimeShadowMesh(lights, lightCount, shadowVertices);
-#if defined(USE_VULKAN) || defined(USE_METAL)
+#if defined(USE_VULKAN) || defined(USE_METAL) || defined(USE_WEBGL)
     if (videoIsNativeRenderer(videoGetRenderMode()))
     {
         nativeRealtimeLighting(realtimeLightingProjection, realtimeLightingEyeToWorld, realtimeLightingViewport,
@@ -1037,7 +1034,7 @@ void polymost_applyAmbientOcclusion()
     // textures. Both backends use these same parameters and the shader's
     // darkening cap, so flat surfaces retain their original lighting.
     float const radius = nearClip * 3.f, strength = 6.f, bias = 0.6f;
-#if defined(USE_VULKAN) || defined(USE_METAL)
+#if defined(USE_VULKAN) || defined(USE_METAL) || defined(USE_WEBGL)
     if (videoIsNativeRenderer(videoGetRenderMode()))
     {
         nativeAmbientOcclusion(projection, viewport, radius, strength, bias);
@@ -11203,8 +11200,8 @@ void polymost_initosdfuncs(void)
         { "r_texcache","enable/disable OpenGL compressed texture cache",(void *) &glusetexcache, CVAR_INT, 0, 2 },
 #endif
         { "r_animsmoothing","enable/disable model animation smoothing",(void *) &r_animsmoothing, CVAR_BOOL, 0, 1 },
-        { "r_ambientocclusion", "enable/disable ambient occlusion in Polymost, Vulkan and Metal", (void *) &r_ambientocclusion, CVAR_BOOL, 0, 1 },
-        { "r_realtimelighting", "enable/disable realtime lighting and shadows in Polymost, Vulkan and Metal", (void *) &r_realtimelighting, CVAR_BOOL, 0, 1 },
+        { "r_ambientocclusion", "enable/disable Polymost ambient occlusion (OpenGL, Vulkan, Metal, WebGL 2)", (void *) &r_ambientocclusion, CVAR_BOOL, 0, 1 },
+        { "r_realtimelighting", "enable/disable Polymost realtime lighting and shadows (OpenGL, Vulkan, Metal, WebGL 2)", (void *) &r_realtimelighting, CVAR_BOOL, 0, 1 },
         { "r_anisotropy", "changes the OpenGL texture anisotropy setting (requires r_useindexedcolortextures to be off)", (void *) &glanisotropy, CVAR_INT|CVAR_FUNCPTR|CVAR_RESTARTVID, 1, 16 },
         { "r_downsize","controls downsizing factor (quality) for hires textures",(void *) &r_downsize, CVAR_INT|CVAR_FUNCPTR, 0, 5 },
         { "r_finishbeforeswap", "run glFinish() before swapping when 'r_glfinish' is 1 and when not using KMT vsync", (void *) &r_finishbeforeswap, CVAR_BOOL, 0, 1 },

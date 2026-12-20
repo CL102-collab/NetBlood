@@ -47,9 +47,7 @@ VARYING(3) vec4 v_texcoord0;
 VARYING(4) vec4 v_texcoord3;
 VARYING(5) vec4 v_texcoord4;
 layout(location = 0) out vec4 fragColor;
-#ifndef NBLOOD_WEBGL
 layout(location = 1) out uint fragVoxelId;
-#endif
 
 const float c_basepalScale = 255.0 / 256.0;
 const float c_basepalOffset = 0.5 / 256.0;
@@ -206,7 +204,5 @@ void main()
     if (u.misc.z != 0.0 && !alphaTest(color.a))
         discard;
     fragColor = color;
-#ifndef NBLOOD_WEBGL
     fragVoxelId = u.voxelId.x;
-#endif
 }

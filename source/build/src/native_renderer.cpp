@@ -30,6 +30,14 @@ int nativeRendererMode()
 
 bool nativeActive() { return nativeRendererMode() != REND_CLASSIC; }
 
+bool nativeWorldEffectsSupported()
+{
+#ifdef USE_WEBGL
+    if (webgpuActive()) return false;
+#endif
+    return nativeActive();
+}
+
 bool nativeSupported(int renderer)
 {
     switch (renderer)
@@ -169,6 +177,9 @@ bool nativeAmbientOcclusion(const float projection[16], const int viewport[4], f
 #ifdef USE_VULKAN
     if (vulkanActive()) return vulkanAmbientOcclusion(projection, viewport, radius, strength, bias);
 #endif
+#ifdef USE_WEBGL
+    if (webglActive()) return webglAmbientOcclusion(projection, viewport, radius, strength, bias);
+#endif
     return false;
 }
 
@@ -183,6 +194,10 @@ bool nativeRealtimeLighting(const float projection[16], const float eyeToWorld[1
 #ifdef USE_VULKAN
     if (vulkanActive()) return vulkanRealtimeLighting(projection, eyeToWorld, viewport, lights, lightCount,
                                                      shadowVertices, shadowVertexCount, shadows);
+#endif
+#ifdef USE_WEBGL
+    if (webglActive()) return webglRealtimeLighting(projection, eyeToWorld, viewport, lights, lightCount,
+                                                    shadowVertices, shadowVertexCount, shadows);
 #endif
     return false;
 }

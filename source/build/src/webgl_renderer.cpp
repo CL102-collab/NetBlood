@@ -8,7 +8,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -17,8 +19,19 @@
 #include <vector>
 
 #include "video_present.h"
+#include "webgl_lighting.h"
 #include "webgl_profile.h"
 #include "webgl_renderer.h"
+
+extern char const *ambient_occlusion;
+
+char const webglFullscreenVertex[] = R"(#version 300 es
+void main()
+{
+    vec2 corner = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
 
 namespace
 {
@@ -46,12 +59,31 @@ struct PendingDraw
 // Bound staging memory while allowing many small Polymost draws per upload.
 constexpr unsigned kBatchVertices = 16384;
 constexpr unsigned kBatchDraws = 512;
+constexpr unsigned kEffectsDepthUnit = 5, kAmbientVoxelUnit = 6;
+
+struct AmbientProgram
+{
+    GLuint object = 0;
+    GLint projection = -1, depth = -1, viewport = -1, target = -1;
+    bool failed = false;
+};
+
+struct WorldEffects
+{
+    GLuint framebuffer = 0, depth = 0, voxelIds = 0;
+    GLuint vertexArray = 0, maskProgram = 0;
+    AmbientProgram ambient[2];
+    bool maskFailed = false, depthTargetFailed = false, voxelTargetFailed = false;
+};
 
 struct Renderer
 {
     SDL_Window *window = nullptr;
     EMSCRIPTEN_WEBGL_CONTEXT_HANDLE context = 0;
     GLuint framebuffer = 0, color = 0, depthStencil = 0;
+    GLuint voxelIds = 0;
+    bool voxelIdsUnavailable = false, voxelIdsWritten = false;
+    bool writingVoxelIds = false;
     GLuint program = 0, vertexArray = 0, vertexBuffer = 0, uniforms = 0;
     int width = 0, height = 0, maxTextureSize = 0;
     unsigned activeTextureUnit = 0;
@@ -63,11 +95,35 @@ struct Renderer
     std::vector<PendingDraw> pendingDraws;
     std::array<TextureUnit, 5> units;
     std::map<uint32_t, Texture> textures;
+    WorldEffects effects;
 };
 
 Renderer renderer;
 WebGLProfile profile;
 int profileWarmup = -1;
+
+GLuint compileShaderSource(GLenum type, const char *source, const char *label)
+{
+    GLuint const shader = glCreateShader(type);
+    if (!shader)
+    {
+        SDL_SetError("Unable to create the WebGL shader %s.", label);
+        return 0;
+    }
+    glShaderSource(shader, 1, &source, nullptr);
+    glCompileShader(shader);
+
+    GLint compiled;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+    if (compiled)
+        return shader;
+
+    char log[2048] = {};
+    glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
+    SDL_SetError("WebGL shader %s: %s", label, log);
+    glDeleteShader(shader);
+    return 0;
+}
 
 GLuint compileShader(GLenum type, const char *path)
 {
@@ -82,20 +138,35 @@ GLuint compileShader(GLenum type, const char *path)
 
     source.replace(0, versionEnd, "#version 300 es\n#define NBLOOD_WEBGL\n"
                                   "precision highp float;\nprecision highp int;");
-    auto *const code = source.c_str();
-    GLuint const shader = glCreateShader(type);
-    glShaderSource(shader, 1, &code, nullptr);
-    glCompileShader(shader);
+    return compileShaderSource(type, source.c_str(), path);
+}
 
-    GLint compiled;
-    glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
-    if (compiled)
-        return shader;
+GLuint linkProgram(GLuint vertex, GLuint fragment, const char *label)
+{
+    GLuint const program = glCreateProgram();
+    if (program)
+    {
+        glAttachShader(program, vertex);
+        glAttachShader(program, fragment);
+        glLinkProgram(program);
+    }
+    glDeleteShader(vertex);
+    glDeleteShader(fragment);
+    if (!program)
+    {
+        SDL_SetError("Unable to create the WebGL %s program.", label);
+        return 0;
+    }
 
-    char log[2048];
-    glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
-    SDL_SetError("WebGL shader %s: %s", path, log);
-    glDeleteShader(shader);
+    GLint linked;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    if (linked)
+        return program;
+
+    char log[2048] = {};
+    glGetProgramInfoLog(program, sizeof(log), nullptr, log);
+    SDL_SetError("Unable to link the WebGL %s program: %s", label, log);
+    glDeleteProgram(program);
     return 0;
 }
 
@@ -111,28 +182,244 @@ bool createProgram()
         return false;
     }
 
-    renderer.program = glCreateProgram();
-    glAttachShader(renderer.program, vertex);
-    glAttachShader(renderer.program, fragment);
-    glLinkProgram(renderer.program);
-    glDeleteShader(vertex);
-    glDeleteShader(fragment);
-
-    GLint linked;
-    glGetProgramiv(renderer.program, GL_LINK_STATUS, &linked);
-    if (!linked)
-    {
-        char log[2048];
-        glGetProgramInfoLog(renderer.program, sizeof(log), nullptr, log);
-        SDL_SetError("Unable to link the WebGL renderer: %s", log);
+    renderer.program = linkProgram(vertex, fragment, "scene");
+    if (!renderer.program)
         return false;
-    }
 
     glUseProgram(renderer.program);
     glUniformBlockBinding(renderer.program, glGetUniformBlockIndex(renderer.program, "VulkanUniforms"), 0);
     const char *const names[] = { "s_texture", "s_palswap", "s_palette", "s_detail", "s_glow" };
     for (unsigned unit = 0; unit < renderer.units.size(); ++unit)
         glUniform1i(glGetUniformLocation(renderer.program, names[unit]), unit);
+    return true;
+}
+
+void releaseEffectTargets()
+{
+    auto &effects = renderer.effects;
+    glDeleteFramebuffers(1, &effects.framebuffer);
+    glDeleteTextures(1, &effects.depth);
+    glDeleteTextures(1, &effects.voxelIds);
+    effects.framebuffer = effects.depth = effects.voxelIds = 0;
+    effects.depthTargetFailed = effects.voxelTargetFailed = false;
+}
+
+GLuint createEffectTexture(unsigned unit, GLenum format)
+{
+    GLuint texture = 0;
+    glGenTextures(1, &texture);
+    if (!texture)
+        return 0;
+    glActiveTexture(GL_TEXTURE0 + unit);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexStorage2D(GL_TEXTURE_2D, 1, format, renderer.width, renderer.height);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    return texture;
+}
+
+bool createEffectDepthTarget()
+{
+    auto &effects = renderer.effects;
+    if (effects.depthTargetFailed)
+        return false;
+    if (effects.framebuffer)
+        return true;
+
+    effects.depth = createEffectTexture(kEffectsDepthUnit, GL_DEPTH24_STENCIL8);
+    glGenFramebuffers(1, &effects.framebuffer);
+    if (effects.framebuffer && effects.depth)
+    {
+        glBindFramebuffer(GL_FRAMEBUFFER, effects.framebuffer);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, effects.depth, 0);
+        GLenum const noColor = GL_NONE;
+        glDrawBuffers(1, &noColor);
+        glReadBuffer(GL_NONE);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+            return true;
+    }
+
+    std::fprintf(stderr, "WebGL: world effects require a sampleable depth/stencil target at %dx%d.\n",
+                 renderer.width, renderer.height);
+    releaseEffectTargets();
+    effects.depthTargetFailed = true;
+    return false;
+}
+
+bool createEffectVoxelTarget()
+{
+    auto &effects = renderer.effects;
+    if (effects.voxelTargetFailed)
+        return false;
+    if (effects.voxelIds)
+        return true;
+
+    effects.voxelIds = createEffectTexture(kAmbientVoxelUnit, GL_R32UI);
+    if (effects.voxelIds)
+    {
+        glBindFramebuffer(GL_FRAMEBUFFER, effects.framebuffer);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, effects.voxelIds, 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+            return true;
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+        glDeleteTextures(1, &effects.voxelIds);
+        effects.voxelIds = 0;
+    }
+
+    std::fprintf(stderr, "WebGL: ambient occlusion could not allocate its voxel ID copy.\n");
+    effects.voxelTargetFailed = true;
+    return false;
+}
+
+bool createDepthMaskProgram()
+{
+    auto &effects = renderer.effects;
+    if (effects.maskFailed)
+        return false;
+    if (effects.maskProgram)
+        return true;
+
+    char const fragment[] = R"(#version 300 es
+precision highp float;
+layout(location = 0) out highp uint voxelId;
+void main()
+{
+    gl_FragDepth = 1.0;
+    voxelId = 0u;
+}
+)";
+    effects.maskProgram = webglLinkEffectProgram(webglFullscreenVertex, fragment, "world depth mask");
+    if (effects.maskProgram)
+    {
+        glGenVertexArrays(1, &effects.vertexArray);
+        if (effects.vertexArray)
+            return true;
+        SDL_SetError("Unable to create the WebGL world effects vertex array.");
+    }
+
+    std::fprintf(stderr, "%s\n", SDL_GetError());
+    effects.maskFailed = true;
+    return false;
+}
+
+AmbientProgram *ambientProgram(bool useVoxelIds)
+{
+    auto &program = renderer.effects.ambient[useVoxelIds];
+    if (program.failed)
+        return nullptr;
+    if (program.object)
+        return &program;
+
+    std::string source = R"(#version 300 es
+precision highp float;
+precision highp int;
+uniform highp sampler2D s_depth;
+uniform vec4 u_aoProjection, u_aoDepth, u_aoViewport, u_aoTarget;
+layout(location = 0) out vec4 fragColor;
+#define AO_DEPTH(uv) texture(s_depth, uv).r
+)";
+    if (useVoxelIds)
+        source += R"(
+uniform highp usampler2D s_voxelId;
+#define AO_VOXEL_ID_TYPE uint
+#define AO_VOXEL_ID(uv) texture(s_voxelId, uv).r
+)";
+    source += ambient_occlusion;
+    source += R"(
+void main()
+{
+    fragColor = vec4(vec3(ambientOcclusion(gl_FragCoord.xy)), 1.0);
+}
+)";
+    program.object = webglLinkEffectProgram(webglFullscreenVertex, source.c_str(), "ambient occlusion");
+    if (!program.object)
+    {
+        std::fprintf(stderr, "%s\n", SDL_GetError());
+        program.failed = true;
+        return nullptr;
+    }
+
+    glUseProgram(program.object);
+    glUniform1i(glGetUniformLocation(program.object, "s_depth"), kEffectsDepthUnit);
+    if (useVoxelIds)
+        glUniform1i(glGetUniformLocation(program.object, "s_voxelId"), kAmbientVoxelUnit);
+    program.projection = glGetUniformLocation(program.object, "u_aoProjection");
+    program.depth = glGetUniformLocation(program.object, "u_aoDepth");
+    program.viewport = glGetUniformLocation(program.object, "u_aoViewport");
+    program.target = glGetUniformLocation(program.object, "u_aoTarget");
+    return &program;
+}
+
+void restoreWorldEffect()
+{
+    glBindFramebuffer(GL_FRAMEBUFFER, renderer.framebuffer);
+    glUseProgram(renderer.program);
+    glBindVertexArray(renderer.vertexArray);
+    glBindBuffer(GL_ARRAY_BUFFER, renderer.vertexBuffer);
+    glActiveTexture(GL_TEXTURE0 + renderer.activeTextureUnit);
+    renderer.drawStateValid = false;
+}
+
+bool prepareWorldEffect(GLuint worldMask, bool &useVoxelIds)
+{
+    auto const &effects = renderer.effects;
+    if (!createDepthMaskProgram() || !createEffectDepthTarget())
+        return false;
+    useVoxelIds = useVoxelIds && renderer.voxelIds && renderer.voxelIdsWritten && createEffectVoxelTarget();
+
+    int const width = renderer.width, height = renderer.height;
+    glDisable(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, renderer.framebuffer);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, effects.framebuffer);
+    GLenum const drawBuffer = useVoxelIds ? GL_COLOR_ATTACHMENT0 : GL_NONE;
+    glDrawBuffers(1, &drawBuffer);
+    GLbitfield copyMask = GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
+    if (useVoxelIds)
+    {
+        glReadBuffer(GL_COLOR_ATTACHMENT1);
+        copyMask |= GL_COLOR_BUFFER_BIT;
+    }
+    glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, copyMask, GL_NEAREST);
+    if (useVoxelIds)
+        glReadBuffer(GL_COLOR_ATTACHMENT0);
+
+    // WebGL samples packed depth/stencil through its depth aspect only. Stamp
+    // depth 1 in the copy wherever stencil excludes a pixel from world effects.
+    glViewport(0, 0, width, height);
+    glUseProgram(effects.maskProgram);
+    glBindVertexArray(effects.vertexArray);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glDisable(GL_BLEND);
+    glEnable(GL_DEPTH_TEST);
+    glDepthRangef(0.f, 1.f);
+    glDepthFunc(GL_ALWAYS);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_STENCIL_TEST);
+    glStencilMask(0);
+    glStencilFunc(GL_NOTEQUAL, kAmbientOcclusionWorldStencil, worldMask);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    if (useVoxelIds)
+    {
+        // A later non-voxel depth write can replace the voxel stencil bit.
+        // Erase those IDs from the copy before sampling it for nearby pixels.
+        glStencilFunc(GL_EQUAL, 0, kAmbientOcclusionVoxelStencil);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glActiveTexture(GL_TEXTURE0 + kAmbientVoxelUnit);
+        glBindTexture(GL_TEXTURE_2D, effects.voxelIds);
+    }
+    glDisable(GL_STENCIL_TEST);
+    glBindFramebuffer(GL_FRAMEBUFFER, renderer.framebuffer);
+    glActiveTexture(GL_TEXTURE0 + kEffectsDepthUnit);
+    glBindTexture(GL_TEXTURE_2D, effects.depth);
     return true;
 }
 
@@ -203,7 +490,10 @@ void releaseRenderTarget()
     glDeleteFramebuffers(1, &renderer.framebuffer);
     glDeleteRenderbuffers(1, &renderer.color);
     glDeleteRenderbuffers(1, &renderer.depthStencil);
+    glDeleteTextures(1, &renderer.voxelIds);
     renderer.framebuffer = renderer.color = renderer.depthStencil = 0;
+    renderer.voxelIds = 0;
+    renderer.voxelIdsUnavailable = renderer.voxelIdsWritten = renderer.writingVoxelIds = false;
     renderer.width = renderer.height = 0;
 }
 
@@ -275,6 +565,39 @@ void uploadVertices(const NativeVertex *vertices, size_t count, WebGLProfile::Fr
     }
 }
 
+bool ensureVoxelIds()
+{
+    if (renderer.voxelIds || renderer.voxelIdsUnavailable)
+        return renderer.voxelIds != 0;
+
+    // Keep material texture bindings and their cache intact.
+    glActiveTexture(GL_TEXTURE8);
+    glGenTextures(1, &renderer.voxelIds);
+    glBindTexture(GL_TEXTURE_2D, renderer.voxelIds);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_R32UI, renderer.width, renderer.height);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0 + renderer.activeTextureUnit);
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, renderer.voxelIds, 0);
+    if (glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+        return true;
+
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, 0, 0);
+    glDeleteTextures(1, &renderer.voxelIds);
+    renderer.voxelIds = 0;
+    renderer.voxelIdsUnavailable = true;
+    SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "WebGL: unable to allocate voxel IDs for ambient occlusion");
+    return false;
+}
+
+void setVoxelIdOutput(bool enabled)
+{
+    if (renderer.writingVoxelIds == enabled)
+        return;
+    GLenum const attachments[] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+    glDrawBuffers(enabled ? 2 : 1, attachments);
+    renderer.writingVoxelIds = enabled;
+}
+
 void drawVertices(unsigned first, unsigned count, const NativeDrawState &state, WebGLProfile::Frame *sample)
 {
     applyState(state);
@@ -291,7 +614,13 @@ void drawVertices(unsigned first, unsigned count, const NativeDrawState &state, 
             sample->uniformUploadBytes += sizeof(state.uniforms);
         }
     }
+    bool const markedVoxel = state.depthWrite && state.depthTest && state.stencilTest && state.stencilPass == GL_REPLACE
+                             && state.uniforms.voxelId[0]
+                             && (state.stencilReference & state.stencilWriteMask & kAmbientOcclusionVoxelStencil);
+    bool const writeVoxelId = markedVoxel && ensureVoxelIds();
+    setVoxelIdOutput(writeVoxelId);
     glDrawArrays(state.topology, first, count);
+    renderer.voxelIdsWritten |= writeVoxelId;
     if (sample)
         ++sample->draws;
 }
@@ -306,6 +635,7 @@ void flushDraws()
     uploadVertices(renderer.pendingVertices.data(), renderer.pendingVertices.size(), sample);
     for (auto const &draw : renderer.pendingDraws)
         drawVertices(draw.first, draw.count, draw.state, sample);
+    setVoxelIdOutput(false);
     renderer.pendingDraws.clear();
     renderer.pendingVertices.clear();
     if (sample)
@@ -327,6 +657,21 @@ bool canMerge(const PendingDraw &previous, unsigned count, const NativeDrawState
            std::memcmp(&previous.state, &state, sizeof(state)) == 0;
 }
 } // namespace
+
+GLuint webglLinkEffectProgram(const char *vertexSource, const char *fragmentSource, const char *label)
+{
+    GLuint const vertex = compileShaderSource(GL_VERTEX_SHADER, vertexSource, label);
+    if (!vertex)
+        return 0;
+    GLuint const fragment = compileShaderSource(GL_FRAGMENT_SHADER, fragmentSource, label);
+    if (!fragment)
+    {
+        glDeleteShader(vertex);
+        return 0;
+    }
+
+    return linkProgram(vertex, fragment, label);
+}
 
 bool webglCreate(SDL_Window *window, int width, int height)
 {
@@ -406,6 +751,12 @@ void webglDestroy()
     if (!renderer.window)
         return;
     profile.reset();
+    webglDestroyRealtimeLighting();
+    releaseEffectTargets();
+    glDeleteVertexArrays(1, &renderer.effects.vertexArray);
+    glDeleteProgram(renderer.effects.maskProgram);
+    for (auto const &program : renderer.effects.ambient)
+        glDeleteProgram(program.object);
     releaseRenderTarget();
     for (auto const &entry : renderer.textures)
         glDeleteTextures(1, &entry.second.object);
@@ -435,6 +786,7 @@ bool webglResize(int width, int height)
     }
 
     flushDraws();
+    releaseEffectTargets();
     releaseRenderTarget();
     glGenFramebuffers(1, &renderer.framebuffer);
     glGenRenderbuffers(1, &renderer.color);
@@ -512,6 +864,81 @@ void webglFlush()
     glFlush();
 }
 
+bool webglAmbientOcclusion(const float projection[16], const int viewport[4], float radius, float strength, float bias)
+{
+    if (!renderer.framebuffer || !projection || !viewport || !std::isfinite(radius) || !std::isfinite(strength) || !std::isfinite(bias))
+        return false;
+    if (radius <= 0.f || strength <= 0.f || viewport[2] <= 0 || viewport[3] <= 0)
+        return true;
+    if (!std::all_of(projection, projection + 16, [](float value) { return std::isfinite(value); }) ||
+        projection[0] <= 0.f || projection[5] <= 0.f ||
+        std::fabs(projection[11] - 1.f) > 0.00001f || std::fabs(projection[15]) > 0.00001f)
+        return false;
+
+    int64_t const left = std::max(0, viewport[0]), bottom = std::max(0, viewport[1]);
+    int64_t const right = std::min<int64_t>(renderer.width, int64_t(viewport[0]) + viewport[2]);
+    int64_t const top = std::min<int64_t>(renderer.height, int64_t(viewport[1]) + viewport[3]);
+    if (right <= left || top <= bottom)
+        return true;
+
+    flushDraws();
+    auto *const sample = profile.beginWork();
+    double const start = sample ? emscripten_get_now() : 0;
+    constexpr GLuint worldMask = kAmbientOcclusionWorldStencil | kAmbientOcclusionEmitterStencil;
+    bool useVoxelIds = true;
+    AmbientProgram *program = nullptr;
+    if (prepareWorldEffect(worldMask, useVoxelIds))
+    {
+        program = ambientProgram(useVoxelIds);
+        if (!program && useVoxelIds)
+            program = ambientProgram(false);
+    }
+    if (program)
+    {
+        glUseProgram(program->object);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(static_cast<GLint>(left), static_cast<GLint>(bottom), static_cast<GLsizei>(right - left), static_cast<GLsizei>(top - bottom));
+        glEnable(GL_STENCIL_TEST);
+        glStencilFunc(GL_EQUAL, kAmbientOcclusionWorldStencil, worldMask);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_ADD);
+        glBlendFunc(GL_ZERO, GL_SRC_COLOR);
+        glUniform4f(program->projection, projection[0], projection[5], projection[8], projection[9]);
+        glUniform4f(program->depth, projection[10], projection[14], radius, std::max(0.f, std::min(1.f, bias)));
+        glUniform4f(program->viewport, float(viewport[0]), float(viewport[1]), float(viewport[2]), float(viewport[3]));
+        glUniform4f(program->target, 1.f / renderer.width, 1.f / renderer.height, strength, 0.f);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
+    restoreWorldEffect();
+    if (sample)
+        sample->submitMs += emscripten_get_now() - start;
+    return program != nullptr;
+}
+
+bool webglRealtimeLighting(const float projection[16], const float eyeToWorld[16], const int viewport[4],
+                           const RealtimeLight *lights, unsigned lightCount,
+                           const RealtimeShadowVertex *shadowVertices, unsigned shadowVertexCount, bool shadows)
+{
+    if (!renderer.framebuffer)
+        return false;
+    if (!lightCount)
+        return true;
+
+    flushDraws();
+    auto *const sample = profile.beginWork();
+    double const start = sample ? emscripten_get_now() : 0;
+    bool useVoxelIds = false;
+    bool const applied = prepareWorldEffect(kAmbientOcclusionWorldStencil, useVoxelIds) &&
+                         webglApplyRealtimeLighting(renderer.framebuffer, renderer.effects.vertexArray,
+                                                    renderer.width, renderer.height, projection, eyeToWorld, viewport,
+                                                    lights, lightCount, shadowVertices, shadowVertexCount, shadows);
+    restoreWorldEffect();
+    if (sample)
+        sample->submitMs += emscripten_get_now() - start;
+    return applied;
+}
+
 void webglDraw(const NativeVertex *vertices, unsigned count, const NativeDrawState &state)
 {
     if (!count)
@@ -525,6 +952,7 @@ void webglDraw(const NativeVertex *vertices, unsigned count, const NativeDrawSta
     {
         uploadVertices(vertices, count, sample);
         drawVertices(0, count, state, sample);
+        setVoxelIdOutput(false);
     }
     else
     {
@@ -551,6 +979,13 @@ void webglClear(uint32_t mask, const float color[4], float depth, uint32_t stenc
     glClearDepthf(depth);
     glClearStencil(stencil);
     glClear(mask);
+    bool const clearVoxelStencil = (mask & GL_STENCIL_BUFFER_BIT) && (state.stencilWriteMask & kAmbientOcclusionVoxelStencil)
+                                   && !(stencil & kAmbientOcclusionVoxelStencil);
+    bool const fullTarget = !state.scissorTest || (state.scissor[0] <= 0 && state.scissor[1] <= 0
+                            && int64_t(state.scissor[0]) + state.scissor[2] >= renderer.width
+                            && int64_t(state.scissor[1]) + state.scissor[3] >= renderer.height);
+    if (fullTarget && (clearVoxelStencil || ((mask & GL_DEPTH_BUFFER_BIT) && state.depthWrite)))
+        renderer.voxelIdsWritten = false;
 }
 
 void webglUploadTexture(uint32_t id, int level, int width, int height, const uint8_t *rgba)

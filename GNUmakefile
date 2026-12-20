@@ -422,7 +422,7 @@ ifeq (000,$(USE_VULKAN)$(USE_METAL)$(USE_WEBGL))
     engine_excl += native_renderer.cpp native_frontend.cpp
 endif
 ifeq (0,$(USE_WEBGL))
-    engine_excl += webgl_renderer.cpp webgpu_renderer.cpp
+    engine_excl += webgl_renderer.cpp webgl_lighting.cpp webgpu_renderer.cpp
 endif
 
 ifeq (1,$(USE_OPENGL))
