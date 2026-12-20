@@ -5,13 +5,15 @@ import { join } from 'node:path';
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
 const work = process.argv[2];
+const webgpu = process.argv[3] === '--webgpu';
+const renderer = webgpu ? 'WebGPU' : 'WebGL';
 const index = `<!doctype html>
 <meta charset="utf-8">
 <link rel="icon" href="data:,">
 <canvas id="canvas" width="224" height="168"></canvas>
 <script type="module">
 import run from './backend.mjs';
-await run({canvas: document.querySelector('#canvas')});
+await run({canvas: document.querySelector('#canvas'), arguments: ${JSON.stringify(webgpu ? ['--webgpu'] : [])}});
 </script>`;
 const files = new Map([
   ['/', 'text/html'],
@@ -38,30 +40,33 @@ const server = createServer(async (request, response) => {
 });
 
 let browser;
+let timeout;
 try {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  // The headless compositor needs Vulkan backing for the Dawn canvas textures.
+  const rendererArgs = webgpu ? [
+    '--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-vulkan=swiftshader', '--disable-vulkan-surface',
+  ] : ['--use-gl=angle'];
   browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_BIN,
-    args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+    args: [...rendererArgs, '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
   });
   const page = await browser.newPage();
   const result = new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error('Timed out waiting for WebGL test results')), 60000);
-    function done(error) {
-      clearTimeout(timeout);
-      if (error) reject(error);
-      else resolve();
-    }
-    page.on('pageerror', done);
+    timeout = setTimeout(() => reject(new Error(`Timed out waiting for ${renderer} test results`)), 120000);
+    page.on('pageerror', reject);
     page.on('console', message => {
       const line = message.text();
       console.log(line);
-      if (line === 'PASS: browser WebGL renderer smoke checks') done();
-      if (line.startsWith('FAIL:') || line.startsWith('WebGL error')) done(new Error(line));
+      if (line === `PASS: browser ${renderer} renderer smoke checks`) resolve();
+      if (message.type() === 'error' || /^(FAIL:|WebGL error|WebGPU error|WebGPU device lost)/.test(line)) {
+        reject(new Error(line));
+      }
     });
   });
   await Promise.all([page.goto(`http://127.0.0.1:${server.address().port}/`), result]);
 } finally {
+  clearTimeout(timeout);
   await browser?.close();
   server.close();
 }

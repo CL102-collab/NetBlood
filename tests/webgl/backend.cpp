@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Exercise the real WebGL renderer using synthetic geometry with no game data.
-#include "webgl_renderer.h"
+// Exercise the browser renderers using synthetic geometry with no game data.
+#include "native_renderer.h"
+#include "webgpu_renderer.h"
 #include <GLES3/gl3.h>
 #include <SDL.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 namespace
 {
-constexpr char kPass[] = "PASS: browser WebGL renderer smoke checks";
 int width = 160, height = 120;
 constexpr unsigned mask = GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
 constexpr float background[] = {0.12f, 0.23f, 0.34f, 0.7f};
@@ -28,8 +29,9 @@ void require(bool ok, const char *why)
     }
 }
 
-void cleanErrors(const char *scope)
+void checkWebGLErrors(const char *scope)
 {
+    if (webgpuActive()) return;
     GLenum const glError = glGetError();
     if (glError) std::fprintf(stderr, "WebGL error 0x%x: %s\n", glError, scope);
     require(glError == GL_NO_ERROR, scope);
@@ -75,7 +77,7 @@ NativeDrawState defaults()
 NativeDrawState worldState(bool eligible, bool inset)
 {
     auto state = defaults();
-    webglClear(mask, background, 1.f, 0, state);
+    nativeClear(mask, background, 1.f, 0, state);
     state.depthTest = state.stencilTest = true;
     state.stencilReference = eligible ? kAmbientOcclusionWorldStencil : 0;
     state.stencilWriteMask = kAmbientOcclusionWorldStencil;
@@ -110,7 +112,7 @@ void quad(NativeDrawState const &state, float left, float right, float bottom, f
         std::copy_n(color, 4, vertices[i].color);
         if (mesh) mesh->push_back({{point[0], point[1], point[2]}});
     }
-    webglDraw(vertices, 6, state);
+    nativeDraw(vertices, 6, state);
 }
 
 using Image = std::vector<uint8_t>;
@@ -118,8 +120,8 @@ using Image = std::vector<uint8_t>;
 Image capture()
 {
     Image pixels(size_t(width) * height * 4);
-    require(webglReadPixels(0, 0, width, height, pixels.data()), "read rendered pixels");
-    cleanErrors("read rendered pixels");
+    require(nativeReadPixels(0, 0, width, height, pixels.data()), "read rendered pixels");
+    checkWebGLErrors("read rendered pixels");
     return pixels;
 }
 
@@ -172,8 +174,8 @@ Image ambient(bool corner, bool apply, float strength = 1.f, bool eligible = tru
     else
         quad(state, -4, 4, -4, 4, 4, 4, wallColor);
     if (apply)
-        require(webglAmbientOcclusion(state.uniforms.projection, state.viewport, 2.f, strength, 0.06f),
-                "apply WebGL ambient occlusion");
+        require(nativeAmbientOcclusion(state.uniforms.projection, state.viewport, 2.f, strength, 0.06f),
+                "apply ambient occlusion");
     if (hud) drawHud();
     return capture();
 }
@@ -208,7 +210,7 @@ void checkAmbient()
     require(different[center - offset] + 2 <= corner[center - offset] &&
             different[center + offset] + 2 <= corner[center + offset],
             "different voxel instances mutually occlude");
-    std::printf("PASS: WebGL AO at %dx%d darkened %u corner pixels and preserves voxel instance IDs\n",
+    std::printf("PASS: AO at %dx%d darkened %u corner pixels and preserves voxel instance IDs\n",
                 width, height, changed);
 }
 
@@ -224,12 +226,12 @@ Image lighting(bool apply, bool shadows, bool eligible = true, bool offscreen = 
     RealtimeLight const light{{offscreen ? -6.f : -1.f, 0.f, offscreen ? 0.f : 1.f, offscreen ? 16.f : 8.f},
                               {0.8f, 0.5f, 0.2f, 1.f}};
     if (apply)
-        require(webglRealtimeLighting(state.uniforms.projection, eyeToWorld, state.viewport, &light, 1,
-                                     mesh.data(), unsigned(mesh.size()), shadows),
-                "apply WebGL point lighting and geometry shadows");
+        require(nativeRealtimeLighting(state.uniforms.projection, eyeToWorld, state.viewport, &light, 1,
+                                       mesh.data(), unsigned(mesh.size()), shadows),
+                "apply point lighting and geometry shadows");
     if (both)
-        require(webglAmbientOcclusion(state.uniforms.projection, state.viewport, 2.f, 1.f, 0.06f),
-                "apply AO after WebGL lighting");
+        require(nativeAmbientOcclusion(state.uniforms.projection, state.viewport, 2.f, 1.f, 0.06f),
+                "apply AO after lighting");
     drawHud();
     return capture();
 }
@@ -260,7 +262,7 @@ void checkLighting(bool offscreen)
     require(lighting(true, true, false, offscreen) == off, "world stencil gates lighting");
     require(lighting(false, false, true, offscreen) == off, "disabling lighting restores original pixels");
     if (!offscreen) checkBypass(off, lighting(true, true, true, false, true), true, true);
-    std::printf("PASS: WebGL lighting at %dx%d with %s caster, %u illuminated and %u shadowed pixels\n",
+    std::printf("PASS: lighting at %dx%d with %s caster, %u illuminated and %u shadowed pixels\n",
                 width, height, offscreen ? "offscreen" : "onscreen", brightened, blocked);
 }
 
@@ -271,32 +273,36 @@ void checkBase()
     quad(state, -8, 8, -8, 8, 8, 8, hudColor);
     auto const image = capture();
     require(image[(size_t(height / 2) * width + width / 2) * 4] == 204,
-            "WebGL scene draw uses depth and preserves the nearest triangle");
-    require(webglPresent(), "present WebGL frame on the game worker canvas");
-    cleanErrors("present WebGL frame");
+            "scene draw uses depth and preserves the nearest triangle");
+    require(nativePresent(), "present frame on the game worker canvas");
+    checkWebGLErrors("present frame");
 }
 }
 
-int main()
+int main(int argc, char **argv)
 {
+    bool const useWebGPU = argc == 2 && std::strcmp(argv[1], "--webgpu") == 0;
+    if (useWebGPU) webgpuRequest();
+    char const *const renderer = useWebGPU ? "WebGPU" : "WebGL";
     require(SDL_Init(SDL_INIT_VIDEO) == 0, "initialize SDL video");
-    auto *const window = SDL_CreateWindow("WebGL smoke", 0, 0, width, height, 0);
-    require(window && webglCreate(window, width, height), "create WebGL renderer on the worker");
-    std::printf("WebGL renderer: %s\n", webglDeviceName());
+    auto *const window = SDL_CreateWindow("Browser renderer smoke test", 0, 0, width, height, 0);
+    require(window && nativeCreate(REND_POLYMOST, window, width, height, 0, 0, 0), "create renderer on the worker");
+    require(nativeRendererMode() == REND_POLYMOST && webgpuActive() == useWebGPU, "activate requested browser backend");
+    std::printf("%s renderer: %s\n", renderer, nativeDeviceName());
     checkBase();
     checkAmbient();
     checkLighting(false);
     checkLighting(true);
     width = 224;
     height = 168;
-    require(webglResize(width, height), "recreate render targets on resize");
+    require(nativeResize(width, height, 0, 0), "recreate render targets on resize");
     checkAmbient();
     checkLighting(false);
     checkBase();
-    webglDestroy();
-    require(!webglActive(), "clear ownership after teardown");
+    nativeDestroy();
+    require(!nativeActive(), "clear ownership after teardown");
     SDL_DestroyWindow(window);
     SDL_Quit();
-    std::puts(kPass);
+    std::printf("PASS: browser %s renderer smoke checks\n", renderer);
     return 0;
 }

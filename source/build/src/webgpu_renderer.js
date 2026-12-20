@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // WebGPU command submission runs on the game worker that owns the canvas.
 addToLibrary({
-    $NBWebGPURenderer__deps: ['$NBWebGPUState', '$findCanvasEventTarget', '$UTF8ToString'],
+    $NBWebGPURenderer__deps: ['$NBWebGPUState', '$NBWebGPULighting', '$findCanvasEventTarget', '$UTF8ToString'],
     $NBWebGPURenderer: {
         current: null,
         vertexSize: 80,
         uniformSize: 576,
+        effectsUniformSize: 400,
         colorBit: 0x4000,
         depthBit: 0x0100,
         stencilBit: 0x0400,
+        voxelStencilBit: 0x40,
 
-        async create(source, width, height) {
+        async create(source, effectsSource, width, height) {
             const gpu = navigator.gpu;
             if (!gpu) throw new Error('WebGPU is unavailable on the game worker.');
             const target = findCanvasEventTarget('#canvas');
@@ -28,15 +30,13 @@ addToLibrary({
                 vertexUsed: 0, uniformUsed: 0, uniformOffset: new Uint32Array(1),
                 clearPipelines: new Map(),
             };
-            const size = NBWebGPURenderer.uniformSize;
+            const self = NBWebGPURenderer;
+            const size = self.uniformSize;
             const alignment = device.limits.minUniformBufferOffsetAlignment;
             renderer.uniformStride = Math.ceil(size / alignment) * alignment;
             try {
-                const shader = device.createShaderModule({label: 'Polymost', code: source});
-                const diagnostics = await shader.getCompilationInfo();
-                const error = diagnostics.messages.find(message => message.type === 'error');
-                if (error) throw new Error('WebGPU shader at line ' + error.lineNum + ': ' + error.message);
-                renderer.shader = shader;
+                renderer.shader = await self.compileShader(device, 'Polymost', source);
+                renderer.effectsShader = await self.compileShader(device, 'Polymost world effects', effectsSource);
                 device.pushErrorScope('validation');
                 try {
                     renderer.uniformLayout = device.createBindGroupLayout({
@@ -48,10 +48,11 @@ addToLibrary({
                         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
                     renderer.uniforms = device.createBindGroup({layout: renderer.uniformLayout,
                         entries: [{binding: 0, resource: {buffer: renderer.uniformBuffer, size}}]});
-                    NBWebGPURenderer.createVertexBuffer(renderer, 2 * 1024 * 1024);
+                    self.createVertexBuffer(renderer, 2 * 1024 * 1024);
                     NBWebGPUState.initialize(renderer);
-                    NBWebGPURenderer.createOutputPipelines(renderer, gpu.getPreferredCanvasFormat());
-                    NBWebGPURenderer.resize(renderer, width, height);
+                    self.createOutputPipelines(renderer, gpu.getPreferredCanvasFormat());
+                    self.createWorldEffectsPipelines(renderer);
+                    self.resize(renderer, width, height);
                     const context = canvas.getContext('webgpu');
                     if (!context) throw new Error('The browser could not create a WebGPU canvas context.');
                     renderer.context = context;
@@ -73,6 +74,14 @@ addToLibrary({
             device.addEventListener('uncapturederror', event => fail('WebGPU error: ' + event.error.message));
             NBWebGPURenderer.current = renderer;
             console.info('WebGPU renderer initialized.');
+        },
+
+        async compileShader(device, label, code) {
+            const shader = device.createShaderModule({label, code});
+            const diagnostics = await shader.getCompilationInfo();
+            const error = diagnostics.messages.find(message => message.type === 'error');
+            if (error) throw new Error(label + ' shader at line ' + error.lineNum + ': ' + error.message);
+            return shader;
         },
 
         createVertexBuffer(renderer, size) {
@@ -100,6 +109,10 @@ addToLibrary({
                 @fragment fn clearFragment() -> @location(0) vec4f {
                     return clearValue.color;
                 }
+                struct ClearOutput { @location(0) color: vec4f, @location(1) voxelId: u32 }
+                @fragment fn clearVoxelFragment() -> ClearOutput {
+                    return ClearOutput(clearValue.color, 0u);
+                }
                 struct Output {
                     @builtin(position) position: vec4f,
                     @location(0) uv: vec2f,
@@ -121,6 +134,35 @@ addToLibrary({
             renderer.presentSampler = device.createSampler();
         },
 
+        createWorldEffectsPipelines(renderer) {
+            const {device, effectsShader: shader} = renderer;
+            const size = NBWebGPURenderer.effectsUniformSize;
+            const fragment = GPUShaderStage.FRAGMENT;
+            const baseEntries = [
+                {binding: 0, visibility: fragment, buffer: {type: 'uniform', hasDynamicOffset: true, minBindingSize: size}},
+                {binding: 1, visibility: fragment, texture: {sampleType: 'depth'}},
+                {binding: 2, visibility: fragment, texture: {sampleType: 'uint'}},
+            ];
+            for (const lighting of [false, true]) {
+                const label = lighting ? 'Realtime lighting' : 'Ambient occlusion';
+                const layout = device.createBindGroupLayout({entries: [...baseEntries, lighting
+                    ? {binding: 4, visibility: fragment, texture: {sampleType: 'depth'}}
+                    : {binding: 3, visibility: fragment, texture: {sampleType: 'uint'}}]});
+                const pipeline = device.createRenderPipeline({label,
+                    layout: device.createPipelineLayout({bindGroupLayouts: [layout]}),
+                    vertex: {module: shader, entryPoint: 'worldEffectsVertex'},
+                    fragment: {module: shader, entryPoint: lighting ? 'realtimeLightingFragment' : 'ambientOcclusionFragment',
+                        targets: [{format: renderer.colorFormat, writeMask: GPUColorWrite.RED | GPUColorWrite.GREEN | GPUColorWrite.BLUE,
+                            blend: {color: lighting ? {srcFactor: 'dst', dstFactor: 'one'} : {srcFactor: 'zero', dstFactor: 'src'},
+                                alpha: {srcFactor: 'zero', dstFactor: 'one'}}}]},
+                });
+                renderer[lighting ? 'realtimeLighting' : 'ambientOcclusion'] = {layout, pipeline, bindings: null};
+            }
+            renderer.emptyVoxelIds = device.createTexture({label: 'Empty voxel IDs', size: [1, 1], format: 'r32uint',
+                usage: GPUTextureUsage.TEXTURE_BINDING});
+            renderer.emptyVoxelIdView = renderer.emptyVoxelIds.createView();
+        },
+
         resize(renderer, width, height) {
             const limit = renderer.device.limits.maxTextureDimension2D;
             if (width <= 0 || height <= 0 || width > limit || height > limit)
@@ -131,12 +173,17 @@ addToLibrary({
             const size = [width, height];
             renderer.color?.destroy();
             renderer.depth?.destroy();
+            renderer.voxelIds?.destroy();
+            renderer.voxelIds = renderer.voxelIdView = null;
+            renderer.ambientOcclusion.bindings = renderer.realtimeLighting.bindings = null;
             renderer.color = device.createTexture({size, format: renderer.colorFormat,
                 usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC});
             renderer.depth = device.createTexture({size, format: renderer.depthFormat,
-                usage: GPUTextureUsage.RENDER_ATTACHMENT});
+                usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING});
             renderer.colorView = renderer.color.createView();
             renderer.depthView = renderer.depth.createView();
+            renderer.sampledDepthView = renderer.depth.createView({aspect: 'depth-only'});
+            renderer.sampledStencilView = renderer.depth.createView({aspect: 'stencil-only'});
             renderer.presentBindings = device.createBindGroup({
                 layout: renderer.presentPipeline.getBindGroupLayout(0),
                 entries: [{binding: 1, resource: renderer.colorView}, {binding: 2, resource: renderer.presentSampler}],
@@ -150,6 +197,9 @@ addToLibrary({
             renderer.context?.unconfigure();
             renderer.color?.destroy();
             renderer.depth?.destroy();
+            renderer.voxelIds?.destroy();
+            renderer.emptyVoxelIds?.destroy();
+            NBWebGPULighting.destroy(renderer);
             renderer.vertexBuffer?.destroy();
             renderer.uniformBuffer?.destroy();
             if (renderer.textures) NBWebGPUState.destroy(renderer);
@@ -171,7 +221,13 @@ addToLibrary({
             const depthStencilAttachment = {view: renderer.depthView, depthStoreOp: 'store', stencilStoreOp: 'store',
                 depthLoadOp: mask & self.depthBit ? 'clear' : 'load', depthClearValue: depth,
                 stencilLoadOp: mask & self.stencilBit ? 'clear' : 'load', stencilClearValue: stencil};
-            renderer.pass = renderer.encoder.beginRenderPass({colorAttachments: [attachment], depthStencilAttachment});
+            const colorAttachments = [attachment];
+            if (renderer.voxelIdView) {
+                colorAttachments.push({view: renderer.voxelIdView, storeOp: 'store',
+                    loadOp: renderer.voxelIdsInitialized ? 'load' : 'clear', clearValue: [0, 0, 0, 0]});
+                renderer.voxelIdsInitialized = true;
+            }
+            renderer.pass = renderer.encoder.beginRenderPass({colorAttachments, depthStencilAttachment});
             renderer.initialized = true;
             return renderer.pass;
         },
@@ -180,6 +236,65 @@ addToLibrary({
             if (!renderer.pass) return;
             renderer.pass.end();
             renderer.pass = null;
+        },
+
+        createVoxelTarget(renderer) {
+            if (renderer.voxelIdView) return;
+            NBWebGPURenderer.endScene(renderer);
+            renderer.voxelIds = renderer.device.createTexture({label: 'Voxel instance IDs',
+                size: [renderer.width, renderer.height], format: 'r32uint',
+                usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING});
+            renderer.voxelIdView = renderer.voxelIds.createView();
+            renderer.voxelIdsInitialized = false;
+            renderer.ambientOcclusion.bindings = null;
+        },
+
+        worldEffects(renderer, uniforms, x, y, width, height, shadowVertices, shadowVertexCount, lightCount, shadows) {
+            if (renderer.error) return 0;
+            const self = NBWebGPURenderer;
+            const lighting = lightCount !== 0;
+            const effect = lighting ? renderer.realtimeLighting : renderer.ambientOcclusion;
+            if (lighting && !renderer.lighting)
+                NBWebGPULighting.initialize(renderer, renderer.effectsShader);
+            if (!effect.bindings) {
+                effect.bindings = renderer.device.createBindGroup({layout: effect.layout, entries: [
+                    {binding: 0, resource: {buffer: renderer.uniformBuffer, size: self.effectsUniformSize}},
+                    {binding: 1, resource: renderer.sampledDepthView},
+                    {binding: 2, resource: renderer.sampledStencilView},
+                    lighting ? {binding: 4, resource: renderer.lighting.atlasView}
+                        : {binding: 3, resource: renderer.voxelIdView || renderer.emptyVoxelIdView},
+                ]});
+            }
+
+            // Shadow buffers can be overwritten only after their previous commands are submitted.
+            if (shadows && renderer.lightingEncoder && renderer.lightingEncoder === renderer.encoder)
+                self.flush(renderer);
+            const offset = self.reserve(renderer, 0);
+            renderer.uniformData.set(HEAPU8.subarray(uniforms, uniforms + self.effectsUniformSize), offset);
+            const data = new Float32Array(renderer.uniformData.buffer, offset, self.effectsUniformSize / 4);
+            data[15] = renderer.voxelIdView ? 1 : 0;
+            data[34] = NBWebGPULighting.faceSize;
+            data[35] = NBWebGPULighting.lightLimit;
+
+            if (!renderer.initialized) self.beginScene(renderer);
+            self.endScene(renderer);
+            renderer.encoder ||= renderer.device.createCommandEncoder();
+            if (shadows) {
+                const vertices = HEAPU8.subarray(shadowVertices, shadowVertices + shadowVertexCount * NBWebGPULighting.vertexSize);
+                NBWebGPULighting.drawShadows(renderer, data.subarray(36), vertices, shadowVertexCount, lightCount);
+                renderer.lightingEncoder = renderer.encoder;
+            }
+            // Sample both depth/stencil aspects from the finished scene pass.
+            // The color-only pass leaves depth, stencil and alpha intact for the HUD.
+            const pass = renderer.encoder.beginRenderPass({colorAttachments: [{
+                view: renderer.colorView, loadOp: 'load', storeOp: 'store',
+            }]});
+            pass.setPipeline(effect.pipeline);
+            pass.setScissorRect(x, y, width, height);
+            pass.setBindGroup(0, effect.bindings, renderer.uniformOffset);
+            pass.draw(3);
+            pass.end();
+            return 1;
         },
 
         flush(renderer) {
@@ -192,6 +307,7 @@ addToLibrary({
                 queue.writeBuffer(renderer.uniformBuffer, 0, renderer.uniformData, 0, renderer.uniformUsed);
             queue.submit([renderer.encoder.finish()]);
             renderer.encoder = null;
+            renderer.lightingEncoder = null;
             renderer.vertexUsed = 0;
             renderer.uniformUsed = 0;
         },
@@ -234,6 +350,10 @@ addToLibrary({
             if (!scissor[2] || !scissor[3] || width <= 0 || height <= 0) return;
             const word = (state + 768) >>> 2;
             const flags = state + 848;
+            const writeVoxelId = HEAPU8[flags] && HEAPU8[flags + 1] && HEAPU8[flags + 5] &&
+                HEAPU32[word + 11] === 0x1e01 && HEAPU32[(state + 560) >>> 2] !== 0 &&
+                !!(HEAPU32[word + 12] & HEAPU32[word + 14] & self.voxelStencilBit);
+            if (writeVoxelId) self.createVoxelTarget(renderer);
             const pipeline = NBWebGPUState.getPipeline(renderer, {
                 topology: HEAPU32[word], depthFunc: HEAPU32[word + 1], blendSrc: HEAPU32[word + 2],
                 blendDst: HEAPU32[word + 3], blendEquation: HEAPU32[word + 4],
@@ -246,6 +366,7 @@ addToLibrary({
                 cull: HEAPU8[flags + 3], stencilTest: HEAPU8[flags + 5],
                 depthBias: HEAPU8[flags + 6], depthClamp: HEAPU8[flags + 7],
                 colorMask: self.colorMask(state),
+                writeVoxelId,
             });
             if (!pipeline) return;
             const bytes = count * self.vertexSize;
@@ -284,15 +405,17 @@ addToLibrary({
                 return;
             }
             // Attachment load clears cannot respect a scissor or channel/bit masks.
-            const key = colorMask | (Number(depthWrite) << 4) | (stencilMask << 5);
+            const voxelTarget = !!renderer.voxelIdView;
+            const key = colorMask | (Number(depthWrite) << 4) | (stencilMask << 5) | (Number(voxelTarget) << 13);
             let pipeline = renderer.clearPipelines.get(key);
             if (!pipeline) {
                 const face = {compare: 'always', passOp: 'replace'};
+                const targets = [{format: renderer.colorFormat, writeMask: colorMask}];
+                if (voxelTarget) targets.push({format: 'r32uint', writeMask: 0});
                 pipeline = renderer.device.createRenderPipeline({
                     layout: renderer.clearLayout,
                     vertex: {module: renderer.outputShader, entryPoint: 'clearVertex'},
-                    fragment: {module: renderer.outputShader, entryPoint: 'clearFragment',
-                        targets: [{format: renderer.colorFormat, writeMask: colorMask}]},
+                    fragment: {module: renderer.outputShader, entryPoint: voxelTarget ? 'clearVoxelFragment' : 'clearFragment', targets},
                     depthStencil: {format: renderer.depthFormat, depthWriteEnabled: depthWrite, depthCompare: 'always',
                         stencilFront: face, stencilBack: face, stencilWriteMask: stencilMask},
                 });
@@ -369,9 +492,9 @@ addToLibrary({
 
     nb_webgpu_create__deps: ['$NBWebGPURenderer', '$Asyncify', '$stringToUTF8'],
     nb_webgpu_create__async: true,
-    nb_webgpu_create: (source, width, height, errorOut, errorSize) => Asyncify.handleAsync(async () => {
+    nb_webgpu_create: (source, effectsSource, width, height, errorOut, errorSize) => Asyncify.handleAsync(async () => {
         try {
-            await NBWebGPURenderer.create(UTF8ToString(source), width, height);
+            await NBWebGPURenderer.create(UTF8ToString(source), UTF8ToString(effectsSource), width, height);
             return 1;
         } catch (error) {
             stringToUTF8(error.message || String(error), errorOut, errorSize);
@@ -437,6 +560,18 @@ addToLibrary({
             return 0;
         }
     }),
+
+    nb_webgpu_world_effects__deps: ['$NBWebGPURenderer'],
+    nb_webgpu_world_effects: (uniforms, x, y, width, height, vertices, vertexCount, lightCount, shadows) => {
+        const renderer = NBWebGPURenderer.current;
+        try {
+            return NBWebGPURenderer.worldEffects(renderer, uniforms, x, y, width, height, vertices, vertexCount, lightCount, shadows);
+        } catch (error) {
+            renderer.error = 'WebGPU world effects failed: ' + (error.message || String(error));
+            console.error(renderer.error);
+            return 0;
+        }
+    },
 
     nb_webgpu_draw__deps: ['$NBWebGPURenderer'],
     nb_webgpu_draw: (vertices, count, state) =>

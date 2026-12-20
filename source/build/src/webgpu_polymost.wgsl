@@ -201,8 +201,7 @@ fn alphaTest(alpha: f32) -> bool {
     }
 }
 
-@fragment
-fn fs_main(input: VertexOutput) -> @location(0) vec4f {
+fn shadeFragment(input: VertexOutput) -> vec4f {
     var color: vec4f;
     switch i32(u.misc.w) {
         case 1: { color = polymostColor(input); }
@@ -215,4 +214,19 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4f {
         discard;
     }
     return color;
+}
+
+@fragment
+fn fs_main(input: VertexOutput) -> @location(0) vec4f {
+    return shadeFragment(input);
+}
+
+struct VoxelOutput {
+    @location(0) color: vec4f,
+    @location(1) voxelId: u32,
+}
+
+@fragment
+fn fs_voxel(input: VertexOutput) -> VoxelOutput {
+    return VoxelOutput(shadeFragment(input), u.voxelId.x);
 }

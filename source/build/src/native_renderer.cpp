@@ -30,14 +30,6 @@ int nativeRendererMode()
 
 bool nativeActive() { return nativeRendererMode() != REND_CLASSIC; }
 
-bool nativeWorldEffectsSupported()
-{
-#ifdef USE_WEBGL
-    if (webgpuActive()) return false;
-#endif
-    return nativeActive();
-}
-
 bool nativeSupported(int renderer)
 {
     switch (renderer)
@@ -178,6 +170,7 @@ bool nativeAmbientOcclusion(const float projection[16], const int viewport[4], f
     if (vulkanActive()) return vulkanAmbientOcclusion(projection, viewport, radius, strength, bias);
 #endif
 #ifdef USE_WEBGL
+    if (webgpuActive()) return webgpuAmbientOcclusion(projection, viewport, radius, strength, bias);
     if (webglActive()) return webglAmbientOcclusion(projection, viewport, radius, strength, bias);
 #endif
     return false;
@@ -196,6 +189,8 @@ bool nativeRealtimeLighting(const float projection[16], const float eyeToWorld[1
                                                      shadowVertices, shadowVertexCount, shadows);
 #endif
 #ifdef USE_WEBGL
+    if (webgpuActive()) return webgpuRealtimeLighting(projection, eyeToWorld, viewport, lights, lightCount,
+                                                     shadowVertices, shadowVertexCount, shadows);
     if (webglActive()) return webglRealtimeLighting(projection, eyeToWorld, viewport, lights, lightCount,
                                                     shadowVertices, shadowVertexCount, shadows);
 #endif

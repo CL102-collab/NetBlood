@@ -581,8 +581,6 @@ void polymost_cancelAmbientOcclusion()
 void polymost_beginAmbientOcclusion(uint8_t const *lightSources)
 {
     polymost_cancelAmbientOcclusion();
-    if (nativeActive() && !nativeWorldEffectsSupported())
-        return;
 #ifndef EDUKE32_GLES
     ambientOcclusionVoxels.clear();
 #endif
@@ -11200,8 +11198,8 @@ void polymost_initosdfuncs(void)
         { "r_texcache","enable/disable OpenGL compressed texture cache",(void *) &glusetexcache, CVAR_INT, 0, 2 },
 #endif
         { "r_animsmoothing","enable/disable model animation smoothing",(void *) &r_animsmoothing, CVAR_BOOL, 0, 1 },
-        { "r_ambientocclusion", "enable/disable Polymost ambient occlusion (OpenGL, Vulkan, Metal, WebGL 2)", (void *) &r_ambientocclusion, CVAR_BOOL, 0, 1 },
-        { "r_realtimelighting", "enable/disable Polymost realtime lighting and shadows (OpenGL, Vulkan, Metal, WebGL 2)", (void *) &r_realtimelighting, CVAR_BOOL, 0, 1 },
+        { "r_ambientocclusion", "enable/disable Polymost ambient occlusion (OpenGL, Vulkan, Metal, WebGL 2, WebGPU)", (void *) &r_ambientocclusion, CVAR_BOOL, 0, 1 },
+        { "r_realtimelighting", "enable/disable Polymost realtime lighting and shadows (OpenGL, Vulkan, Metal, WebGL 2, WebGPU)", (void *) &r_realtimelighting, CVAR_BOOL, 0, 1 },
         { "r_anisotropy", "changes the OpenGL texture anisotropy setting (requires r_useindexedcolortextures to be off)", (void *) &glanisotropy, CVAR_INT|CVAR_FUNCPTR|CVAR_RESTARTVID, 1, 16 },
         { "r_downsize","controls downsizing factor (quality) for hires textures",(void *) &r_downsize, CVAR_INT|CVAR_FUNCPTR, 0, 5 },
         { "r_finishbeforeswap", "run glFinish() before swapping when 'r_glfinish' is 1 and when not using KMT vsync", (void *) &r_finishbeforeswap, CVAR_BOOL, 0, 1 },

@@ -74,7 +74,6 @@ bool nativeCreate(int renderer, SDL_Window *window, int width, int height, int v
                   int presentationWidth = 0, int presentationHeight = 0);
 void nativeDestroy();
 bool nativeActive();
-bool nativeWorldEffectsSupported();
 int nativeRendererMode();
 bool nativeSupported(int renderer);
 bool nativeResize(int width, int height, int renderWidth, int renderHeight,
@@ -110,7 +109,6 @@ void nativeFrontendResize(int width, int height);
 void nativeFrontendSetVoxelId(uint32_t id);
 #else
 static inline bool nativeActive() { return false; }
-static inline bool nativeWorldEffectsSupported() { return false; }
 static inline int nativeRendererMode() { return REND_CLASSIC; }
 static inline bool nativeSupported(int) { return false; }
 #endif

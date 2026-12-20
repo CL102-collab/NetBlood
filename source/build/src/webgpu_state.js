@@ -82,10 +82,12 @@ addToLibrary({
             const usesBlendFactors = state.blend && blendOperation !== 'min' && blendOperation !== 'max';
             const blendSrc = usesBlendFactors ? state.blendSrc : 1;
             const blendDst = usesBlendFactors ? state.blendDst : 1;
+            const voxelTarget = !!renderer.voxelIdView;
+            const voxelWriteMask = state.writeVoxelId ? GPUColorWrite.RED : 0;
 
             const key = [topology, cullMode, frontFace, depthCompare, depthWriteEnabled, depthBias, depthBiasSlopeScale,
                          unclippedDepth, colorMask, stencilReadMask, stencilWriteMask, stencilCompare, stencilFail,
-                         stencilDepthFail, stencilPass, blendOperation, blendSrc, blendDst].join(':');
+                         stencilDepthFail, stencilPass, blendOperation, blendSrc, blendDst, voxelTarget, voxelWriteMask].join(':');
             const cached = renderer.pipelines.get(key);
             if (cached) return cached;
 
@@ -98,6 +100,8 @@ addToLibrary({
                             dstFactor: this.blendFactor(blendDst, this.alphaBlendFactors)},
                 };
             }
+            const targets = [target];
+            if (voxelTarget) targets.push({format: 'r32uint', writeMask: voxelWriteMask});
             const stencil = {compare: stencilCompare, failOp: stencilFail, depthFailOp: stencilDepthFail, passOp: stencilPass};
             const pipeline = renderer.device.createRenderPipeline({
                 layout: renderer.pipelineLayout,
@@ -110,7 +114,7 @@ addToLibrary({
                         })),
                     }],
                 },
-                fragment: {module: renderer.shader, entryPoint: 'fs_main', targets: [target]},
+                fragment: {module: renderer.shader, entryPoint: voxelTarget ? 'fs_voxel' : 'fs_main', targets},
                 primitive: {topology, frontFace, cullMode, unclippedDepth},
                 depthStencil: {
                     format: renderer.depthFormat, depthCompare, depthWriteEnabled, depthBias, depthBiasSlopeScale,
