@@ -990,6 +990,11 @@ unsigned G_CollectRealtimeLights(RealtimeLight *lights, vec3_t const &viewPos, i
         int const tile = DYNAMICTILEMAP(source.picnum);
         switch (tile)
         {
+        case ATOMICHEALTH__STATIC:
+            if (RR) break;
+            radius = 1200.f;
+            color = 0xff8080;
+            break;
         case FIRE2__STATIC:
         case BURNING2__STATIC:
             if (RR) break;
@@ -1143,6 +1148,8 @@ unsigned G_CollectRealtimeLights(RealtimeLight *lights, vec3_t const &viewPos, i
                 int const offset = spriteheightofsptr(&lightSprite, &height, 1);
                 lightSprite.z += offset - (atTop ? height : height / 2);
                 lightSprite.z -= int(lightSprite.yoffset) * int(lightSprite.yrepeat) * 4;
+                if (tile == ATOMICHEALTH__STATIC)
+                    lightSprite.z -= ZOFFSET6;  // Match the pickup's offset in G_DoSpriteAnimations.
             }
         }
 
