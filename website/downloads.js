@@ -1,9 +1,9 @@
 const gamePicker = document.querySelector('.game-picker');
-const builds = document.querySelectorAll('.download-builds .build');
+const gameBuilds = document.querySelectorAll('.download-builds .build:not([data-shared-package])');
 
 function updateDownloadLinks() {
   const packageName = gamePicker.querySelector('input:checked').value;
-  for (const build of builds) {
+  for (const build of gameBuilds) {
     build.href = build.href.replace(/\/(?:netblood|rednukem)-([^/]+)$/, `/${packageName}-$1`);
   }
 }

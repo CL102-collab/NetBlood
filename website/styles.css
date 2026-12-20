@@ -105,6 +105,22 @@ a {
   outline-offset: 4px;
 }
 
+.browser-play {
+  display: grid;
+  justify-items: start;
+  gap: .75rem;
+  margin-bottom: 2.5rem;
+  color: var(--body);
+}
+
+.browser-play h2 {
+  color: var(--text);
+}
+
+.browser-play .builds {
+  align-items: center;
+}
+
 .warning {
   margin-top: 1rem;
   padding: clamp(1.125rem, 4vw, 1.75rem);
@@ -279,6 +295,7 @@ a {
 .windows { --icon: url("icons/windows.png"); }
 /* Apple, Linux and FreeBSD icons sourced from github.com/simple-icons/simple-icons. */
 .macos { --icon: url("icons/apple.png"); }
+.browser { --icon: url("icons/globe.png"); }
 .linux { --icon: url("icons/linux.png"); }
 .freebsd { --icon: url("icons/freebsd.png"); }
 .netbsd { --icon: url("icons/netbsd.png"); }
@@ -334,10 +351,19 @@ a {
   margin-top: 1.25rem;
 }
 
-.command-reference ol {
-  margin: 1rem 0;
-  padding-inline-start: 1.75rem;
+.command-reference h3 {
+  margin-top: 1.5rem;
+  font-size: 1.125rem;
+}
+
+.command-reference ul {
+  margin: .625rem 0 0;
+  padding-inline-start: 1.15rem;
   color: var(--body);
+}
+
+.command-reference p {
+  margin-top: 1rem;
 }
 
 code {

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Download NetBlood and read the release notes.">
+  <meta name="description" content="Play NetBlood in your browser, download the game, and read the release notes.">
   <title>NetBlood</title>
   <link rel="stylesheet" href="styles.css">
   <script src="downloads.js" defer></script>
@@ -36,9 +36,19 @@
       </a>
     </div>
 
+    <section class="browser-play" aria-labelledby="browser-play-heading">
+      <h2 id="browser-play-heading">Play in The Browser</h2>
+      <p>Play Blood or Duke Nukem 3D with the v4.0.0 browser build.</p>
+      <div class="builds">
+        <a class="build build-primary" href="browser/">
+          <span class="platform-icon browser" aria-hidden="true"></span>Open browser launcher
+        </a>
+        <p>Works best in desktop Chrome.</p>
+      </div>
+    </section>
+
     <section class="downloads" aria-labelledby="downloads-heading">
       <h2 id="downloads-heading">Downloads</h2>
-      <p><a href="browser/">Play Blood or Duke Nukem 3D in your browser</a></p>
 
       <section class="warning" aria-labelledby="warning-heading">
         <h3 id="warning-heading"><span aria-hidden="true">&#9888;</span> AI Warning</h3>
@@ -58,24 +68,27 @@
             <label for="download-rednukem"><img src="icons/rednukem.webp" width="24" height="24" alt="">Rednukem</label>
           </fieldset>
           <div class="builds">
-            <a class="build build-primary" href="https://github.com/CommonLoon102/NetBlood/releases/download/v3.0.0/netblood-windows-x86_64.zip">
+            <a class="build build-primary" href="https://github.com/CommonLoon102/NetBlood/releases/download/v4.0.0/netblood-windows-x86_64.zip">
               <span class="platform-icon windows" aria-hidden="true"></span>Windows 64 bit
             </a>
-            <a class="build build-primary" href="https://github.com/CommonLoon102/NetBlood/releases/download/v3.0.0/netblood-macos-universal.zip">
+            <a class="build build-primary" href="https://github.com/CommonLoon102/NetBlood/releases/download/v4.0.0/netblood-macos-universal.zip">
               <span class="platform-icon macos" aria-hidden="true"></span>MacOS Universal
+            </a>
+            <a class="build build-primary" data-shared-package href="https://github.com/CommonLoon102/NetBlood/releases/download/v4.0.0/netblood-browser.zip">
+              <span class="platform-icon browser" aria-hidden="true"></span>Browser package
             </a>
           </div>
           <div class="niche-builds" id="niche-builds">
             <section class="platform" aria-labelledby="windows-heading">
               <h3 id="windows-heading">Windows</h3>
               <div class="builds">
-                <a class="build" href="https://github.com/CommonLoon102/NetBlood/releases/download/v3.0.0/netblood-windows-arm64.zip">
+                <a class="build" href="https://github.com/CommonLoon102/NetBlood/releases/download/v4.0.0/netblood-windows-arm64.zip">
                   <span class="platform-icon windows" aria-hidden="true"></span>Windows ARM64
                 </a>
-                <a class="build" href="https://github.com/CommonLoon102/NetBlood/releases/download/v3.0.0/netblood-windows-i686.zip">
+                <a class="build" href="https://github.com/CommonLoon102/NetBlood/releases/download/v4.0.0/netblood-windows-i686.zip">
                   <span class="platform-icon windows" aria-hidden="true"></span>Windows 32 bit
                 </a>
-                <a class="build" href="https://github.com/CommonLoon102/NetBlood/releases/download/v3.0.0/netblood-windows-xp-i686-nosse2.zip">
+                <a class="build" href="https://github.com/CommonLoon102/NetBlood/releases/download/v4.0.0/netblood-windows-xp-i686-nosse2.zip">
                   <span class="platform-icon windows" aria-hidden="true"></span>Windows XP 32 bit (no SSE2)
                 </a>
               </div>
@@ -83,19 +96,19 @@
             <section class="platform" aria-labelledby="linux-heading">
               <h3 id="linux-heading">Linux</h3>
               <div class="builds">
-                <a class="build" href="https://github.com/CommonLoon102/NetBlood/releases/download/v3.0.0/netblood-3.0.0-x86_64.AppImage">
+                <a class="build" href="https://github.com/CommonLoon102/NetBlood/releases/download/v4.0.0/netblood-4.0.0-x86_64.AppImage">
                   <span class="platform-icon linux" aria-hidden="true"></span>Linux 64 bit
                 </a>
-                <a class="build" href="https://github.com/CommonLoon102/NetBlood/releases/download/v3.0.0/netblood-3.0.0-i686.AppImage">
+                <a class="build" href="https://github.com/CommonLoon102/NetBlood/releases/download/v4.0.0/netblood-4.0.0-i686.AppImage">
                   <span class="platform-icon linux" aria-hidden="true"></span>Linux 32 bit
                 </a>
-                <a class="build" href="https://github.com/CommonLoon102/NetBlood/releases/download/v3.0.0/netblood-3.0.0-i686-nosse2.AppImage">
+                <a class="build" href="https://github.com/CommonLoon102/NetBlood/releases/download/v4.0.0/netblood-4.0.0-i686-nosse2.AppImage">
                   <span class="platform-icon linux" aria-hidden="true"></span>Linux 32 bit (no SSE2)
                 </a>
-                <a class="build" href="https://github.com/CommonLoon102/NetBlood/releases/download/v3.0.0/netblood-3.0.0-arm64.AppImage">
+                <a class="build" href="https://github.com/CommonLoon102/NetBlood/releases/download/v4.0.0/netblood-4.0.0-arm64.AppImage">
                   <span class="platform-icon linux" aria-hidden="true"></span>Linux ARM64
                 </a>
-                <a class="build" href="https://github.com/CommonLoon102/NetBlood/releases/download/v3.0.0/netblood-3.0.0-armhf.AppImage">
+                <a class="build" href="https://github.com/CommonLoon102/NetBlood/releases/download/v4.0.0/netblood-4.0.0-armhf.AppImage">
                   <span class="platform-icon linux" aria-hidden="true"></span>Linux ARMv7
                 </a>
               </div>
@@ -103,7 +116,7 @@
             <section class="platform" aria-labelledby="freebsd-heading">
               <h3 id="freebsd-heading">FreeBSD</h3>
               <div class="builds">
-                <a class="build" href="https://github.com/CommonLoon102/NetBlood/releases/download/v3.0.0/netblood-freebsd-amd64.tar.xz">
+                <a class="build" href="https://github.com/CommonLoon102/NetBlood/releases/download/v4.0.0/netblood-freebsd-amd64.tar.xz">
                   <span class="platform-icon freebsd" aria-hidden="true"></span>FreeBSD 64 bit
                 </a>
               </div>
@@ -111,7 +124,7 @@
             <section class="platform" aria-labelledby="netbsd-heading">
               <h3 id="netbsd-heading">NetBSD</h3>
               <div class="builds">
-                <a class="build" href="https://github.com/CommonLoon102/NetBlood/releases/download/v3.0.0/netblood-netbsd-i386-nosse2.tar.xz">
+                <a class="build" href="https://github.com/CommonLoon102/NetBlood/releases/download/v4.0.0/netblood-netbsd-i386-nosse2.tar.xz">
                   <span class="platform-icon netbsd" aria-hidden="true"></span>NetBSD 32 bit (no SSE2)
                 </a>
               </div>
@@ -123,6 +136,29 @@
 
     <section class="changelog" aria-labelledby="changelog-heading">
       <h2 id="changelog-heading">What's new</h2>
+
+      <article class="release" aria-labelledby="version-4">
+        <h3 id="version-4">v4.0.0</h3>
+        <div class="release-notes">
+          <ul>
+            <li>Rednukem preserves key bindings when restarting an add-on.</li>
+            <li>Players see a message when someone joins or leaves the server.</li>
+            <li>Weapon feedback is predicted locally for a quicker response.</li>
+            <li>Set how long players are invulnerable after respawning, for example <code>-spawnprotection 10</code> for 10 seconds.</li>
+            <li>Remove the built-in delay before firing hitscan weapons on dedicated Duke Nukem 3D servers with <code>-instanthitscan</code>.</li>
+            <li>Name a dedicated server in the server browser with <code>-servername 'My server'</code>.</li>
+            <li>Automatically record packet demos on a dedicated server with <code>-recordserverdemos</code>.</li>
+            <li>Enable the remote console (RCON) on a dedicated server with <code>-rconpassword 'YOUR_RCON_PASSWORD'</code>.</li>
+            <li>Level exits are disabled by default in competitive multiplayer. Use <code>-exitlevel</code> to enable them.</li>
+            <li>Allow or prevent teleporter kills with <code>-telefrag on</code> or <code>-telefrag off</code>.</li>
+            <li>Choose how spawn locations are selected in competitive multiplayer with <code>-spawnarea</code> (use <code>random</code>, <code>smart</code>, or <code>farthest</code>).</li>
+            <li>Choose a starting loadout with <code>-spawnweapon</code> (use <code>default</code>, <code>random</code>, <code>all</code>, or a weapon name supported by the game).</li>
+            <li>Blood adds a Weapon Smoothing option in Display Setup.</li>
+            <li><a href="browser/">Play Blood or Duke Nukem 3D in your browser</a> and join compatible dedicated servers or games hosted by native clients.</li>
+            <li>Use <code>-minplayers</code> to add bots until a dedicated server reaches the configured minimum player count, while at least one human is connected.</li>
+          </ul>
+        </div>
+      </article>
 
       <article class="release" aria-labelledby="version-3">
         <h3 id="version-3">v3.0.0</h3>
@@ -217,30 +253,82 @@
     </section>
 
     <section class="command-reference" aria-labelledby="command-reference-heading">
-      <h2 id="command-reference-heading">New commands quick reference</h2>
-      <ol>
+      <h2 id="command-reference-heading">Quick command reference</h2>
+
+      <h3>Voting</h3>
+      <ul>
+        <li><code>callvote map &lt;map&gt;</code> — Propose changing to a map the server allows.</li>
+        <li><code>callvote restart</code> — Propose restarting the current map.</li>
+        <li><code>callvote next</code> — Propose advancing to the next map. In NBlood this is available in co-op.</li>
+        <li><code>callvote shuffle</code> — Propose shuffling teams in a team game. A successful vote also restarts the map in NBlood.</li>
+        <li><code>vote yes</code> or <code>vote no</code> — Cast a vote for or against the current proposal.</li>
+        <li><code>vote_maps</code> — List available votes and maps in NBlood.</li>
+        <li><code>vote_status</code> — Show the current vote and time remaining in NBlood.</li>
+        <li><code>net_socialstatus</code> — Show the scoreboard and vote status in Rednukem.</li>
+      </ul>
+
+      <h3>Cosmetics and display</h3>
+      <ul>
+        <li><code>crosshairscale &lt;size&gt;</code> — Set the crosshair size from 10 to 100. Use 50 for the original size.</li>
+        <li><code>r_upscalefactor &lt;factor&gt;</code> — Divide the render width and height by a factor of 1–16 before upscaling. Use 1 for full resolution.</li>
+        <li><code>cl_interpolateweapon &lt;mode&gt;</code> — Set first-person weapon smoothing in NBlood. Use <code>0</code> for off, <code>1</code> for swaying only, or <code>2</code> for all animation (default).</li>
+      </ul>
+
+      <h3>Demo recording and playback</h3>
+      <ul>
         <li><code>net_record match</code> — Start recording a multiplayer demo. The file is saved as <code>match.nbpk</code> in NBlood or <code>match.rnpd</code> in Rednukem.</li>
         <li><code>net_stoprecord</code> — Stop recording and save the demo.</li>
         <li><code>net_disconnect</code> — Leave the multiplayer session before playing back a demo.</li>
         <li><code>net_playback &lt;filename&gt;</code> — Play a multiplayer demo using its full filename, including the extension.</li>
         <li><code>-record</code> (NBlood) or <code>-r</code> (Rednukem) — Start the game with single-player demo recording enabled.</li>
-        <li><code>net_lagometer 1</code> — Show the network graph for latency and packet loss. Use <code>net_lagometer 0</code> to hide it.</li>
-        <li><code>callvote map &lt;map&gt;</code> — Propose changing to a map the server allows.</li>
-        <li><code>callvote restart</code> — Propose restarting the current map.</li>
-        <li><code>callvote next</code> — Propose advancing to the next map. In NBlood this is available in co-op.</li>
-        <li><code>callvote shuffle</code> — Propose shuffling teams and restarting the current map in a team game.</li>
-        <li><code>vote yes</code> or <code>vote no</code> — Cast a vote for or against the current proposal.</li>
-        <li><code>vote_maps</code> — List available votes and maps in NBlood.</li>
-        <li><code>vote_status</code> — Show the current vote and time remaining in NBlood.</li>
-        <li><code>net_socialstatus</code> — Show the scoreboard and vote status in Rednukem.</li>
+      </ul>
+
+      <h3>Joining and hosting</h3>
+      <ul>
         <li><code>password "&lt;password&gt;"</code> — Set the host password for future joins or save a password for joining a server.</li>
         <li><code>password ""</code> — Clear the host or saved join password.</li>
-        <li><code>-password "&lt;password&gt;"</code> — Supply a password at launch when hosting or joining a server.</li>
+        <li><code>-password "&lt;password&gt;"</code> — Supply a join password when launching a client.</li>
+        <li><code>servername "My Server"</code> — Set the public name of a listen server before or during hosting (up to 20 characters). Run <code>servername</code> to show the name or <code>servername ""</code> to list the server by address.</li>
+      </ul>
+
+      <h3>Duke Nukem 3D listen host spawn rules</h3>
+      <ul>
+        <li><code>server_rule spawnprotection 10</code> — Protect respawning players for 10 seconds. Use a value from 0 to 30. A value of 0 disables protection.</li>
+        <li><code>server_rule telefrag on</code> or <code>server_rule telefrag off</code> — Allow or prevent teleporter kills.</li>
+        <li><code>server_rule spawnarea &lt;mode&gt;</code> — Choose spawn locations in Deathmatch and Teams. Use <code>random</code>, <code>smart</code>, or <code>farthest</code>.</li>
+        <li><code>server_rule spawnweapon &lt;loadout&gt;</code> — Choose a starting loadout. Use <code>default</code> for the pistol, <code>random</code>, <code>all</code>, or a weapon name such as <code>shotgun</code>.</li>
+      </ul>
+
+      <h3>Remote console (RCON)</h3>
+      <ul>
+        <li><code>rconpassword "&lt;password&gt;"</code> — Set the remote console password for this client session. Use <code>rconpassword ""</code> to clear it.</li>
+        <li><code>rconaddress &lt;host:port&gt;</code> — Select a server. Omit the port to use 23513. Use <code>rconaddress ""</code> to return to the server you are connected to.</li>
+        <li><code>rcon status</code> — Show the current map, game mode, and player slots.</li>
+        <li><code>rcon kick &lt;slot&gt;</code> — Disconnect the player in the specified slot.</li>
+        <li><code>rcon map &lt;map&gt;</code> — Load an available server map.</li>
+        <li><code>rcon next</code> — Advance through the map rotation or co-op episode.</li>
+        <li><code>rcon restart</code> — Restart the current map.</li>
+        <li><code>rcon shuffle</code> — Shuffle teams in a team game.</li>
+      </ul>
+
+      <h3>Network diagnostics</h3>
+      <ul>
+        <li><code>net_lagometer 1</code> — Show the network graph for latency and packet loss. Use <code>net_lagometer 0</code> to hide it.</li>
         <li><code>net_packetcopies &lt;count&gt;</code> — Send 1–8 copies of each UDP datagram, including the original. The default is 1.</li>
-        <li><code>r_upscalefactor &lt;factor&gt;</code> — Divide the render width and height by a factor of 1–16 before upscaling. Use 1 for full resolution.</li>
-        <li><code>crosshairscale &lt;size&gt;</code> — Set the crosshair size from 10 to 100. Use 50 for the original size.</li>
-      </ol>
-      <p><a href="https://github.com/CommonLoon102/NetBlood/blob/main/docs/networking.md#dedicated-server-startup-settings">Dedicated server commands and startup settings</a></p>
+      </ul>
+
+      <h3>Browser launcher</h3>
+      <ul>
+        <li><code>--port 8766</code> — Run the downloaded browser launcher on port 8766. The default is 8765.</li>
+        <li><code>--config &lt;file&gt;</code> — Load multiplayer settings for the downloaded launcher from a JSON file.</li>
+        <li><code>--no-browser</code> — Start the downloaded launcher without opening a browser tab.</li>
+        <li><code>?webgl-profile</code> — Append to the launcher URL and select WebGL 2 to capture timings in the browser console. Use <code>?webgl-profile=180</code> to warm up for 180 frames.</li>
+      </ul>
+
+      <p>
+        <a href="https://github.com/CommonLoon102/NetBlood/blob/main/docs/networking.md#dedicated-server-startup-settings">NBlood dedicated server settings</a>
+        · <a href="https://github.com/CommonLoon102/NetBlood/blob/main/docs/rednukem-networking.md#dedicated-server-startup-settings">Rednukem dedicated server settings</a>
+      </p>
     </section>
   </main>
 </body>
