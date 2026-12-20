@@ -902,10 +902,21 @@ void G_HandleMirror(int32_t x, int32_t y, int32_t z, fix16_t a, fix16_t q16horiz
 
         if (wall[g_mirrorWall[i]].overpicnum == MIRROR)
         {
-            int32_t tposx, tposy;
-            fix16_t tang;
+            int32_t tposx = x, tposy = y;
+            fix16_t tang = a;
 
             renderPrepareMirror(x, y, z, a, q16horiz, g_mirrorWall[i], &tposx, &tposy, &tang);
+
+#ifdef USE_OPENGL
+            RealtimeLight mirrorLights[kMaxRealtimeLights];
+            unsigned mirrorLightCount = 0;
+            if (r_realtimelighting && videoUsesPolymost())
+            {
+                mirrorLightCount = G_CollectRealtimeLights(mirrorLights, { tposx, tposy, z }, smoothratio);
+                if (mirrorLightCount && !polymost_beginMirrorRealtimeLighting())
+                    mirrorLightCount = 0;
+            }
+#endif
 
             int32_t j = g_visibility;
             g_visibility = (j>>1) + (j>>2);
@@ -928,6 +939,13 @@ void G_HandleMirror(int32_t x, int32_t y, int32_t z, fix16_t a, fix16_t q16horiz
             display_mirror = 0;
 
             renderDrawMasks();
+#ifdef USE_OPENGL
+            if (mirrorLightCount)
+            {
+                polymost_applyRealtimeLighting(mirrorLights, mirrorLightCount);
+                polymost_cancelAmbientOcclusion();
+            }
+#endif
             renderCompleteMirror();   //Reverse screen x-wise in this function
             g_visibility = j;
         }

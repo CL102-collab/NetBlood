@@ -210,6 +210,8 @@ static uint8_t const   *ambientOcclusionLightSources     = nullptr;
 static GLuint           ambientOcclusionSpriteStencil    = 0;
 static constexpr GLuint kAmbientOcclusionVoxelMask       = kAmbientOcclusionWorldStencil | kAmbientOcclusionVoxelStencil;
 static constexpr GLuint kAmbientOcclusionStencil         = kAmbientOcclusionVoxelMask | kAmbientOcclusionEmitterStencil;
+static constexpr GLuint kMirrorStencil = 1;
+static bool worldEffectsMirror = false;
 static bool realtimeLightingView = false;
 static bool realtimeLightingMaterials = false;
 static bool polymost1LightingMaterialSupported = false;
@@ -565,6 +567,7 @@ static void polymost_resetAmbientOcclusion()
     ambientOcclusionTexture = ambientOcclusionFramebuffer = ambientOcclusionProgram = 0;
     ambientOcclusionWidth = ambientOcclusionHeight = 0;
     ambientOcclusionWorld = ambientOcclusionFailed = customWorldEffectsView = false;
+    worldEffectsMirror = false;
     ambientOcclusionLightSources                                            = nullptr;
 }
 
@@ -587,6 +590,7 @@ void polymost_cancelAmbientOcclusion()
     polymost_endLightingMaterialCapture();
     realtimeLightingView = false;
     customWorldEffectsView = false;
+    worldEffectsMirror = false;
     ambientOcclusionLightSources = nullptr;
     if (!ambientOcclusionWorld) return;
     ambientOcclusionWorld = false;
@@ -594,6 +598,14 @@ void polymost_cancelAmbientOcclusion()
     glStencilMask(255);
     glStencilFunc(GL_ALWAYS, 0, 255);
     glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+}
+
+static void polymost_setWorldEffectsStencil(GLuint reference)
+{
+    if (worldEffectsMirror)
+        glStencilFunc(GL_EQUAL, reference | kMirrorStencil, kMirrorStencil);
+    else
+        glStencilFunc(GL_ALWAYS, reference, kAmbientOcclusionStencil);
 }
 
 void polymost_beginAmbientOcclusion(uint8_t const *lightSources, bool captureLightingMaterials)
@@ -620,6 +632,7 @@ void polymost_beginAmbientOcclusion(uint8_t const *lightSources, bool captureLig
             realtimeLightingMaterials = polymostBeginRealtimeMaterialCapture();
     }
     ambientOcclusionWorld = true;
+    worldEffectsMirror = inpreparemirror != 0;
     ambientOcclusionLightSources = r_ambientocclusion && lighting ? lightSources : nullptr;
     // Keep the low stencil bits used by mirror clip masks intact.
     ambientOcclusionDepthWritable = true;
@@ -627,8 +640,15 @@ void polymost_beginAmbientOcclusion(uint8_t const *lightSources, bool captureLig
     glClearStencil(0);
     glClear(GL_STENCIL_BUFFER_BIT);
     buildgl_setEnabled(GL_STENCIL_TEST);
-    glStencilFunc(GL_ALWAYS, kAmbientOcclusionWorldStencil, kAmbientOcclusionStencil);
+    polymost_setWorldEffectsStencil(kAmbientOcclusionWorldStencil);
     glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+}
+
+bool polymost_beginMirrorRealtimeLighting()
+{
+    if (!inpreparemirror || !r_realtimelighting) return false;
+    polymost_beginAmbientOcclusion(nullptr, true);
+    return ambientOcclusionWorld;
 }
 
 void polymost_ambientOcclusionDepthWrite(bool enabled)
@@ -653,7 +673,7 @@ void polymost_drawVoxelElements(GLuint vertexBuffer, GLuint indexBuffer, GLsizei
 
     if (markVoxel)
     {
-        glStencilFunc(GL_ALWAYS, kAmbientOcclusionVoxelMask, kAmbientOcclusionStencil);
+        polymost_setWorldEffectsStencil(kAmbientOcclusionVoxelMask);
 #if defined(USE_VULKAN) || defined(USE_METAL) || defined(USE_WEBGL)
         if (nativeActive())
             nativeFrontendSetVoxelId(voxelId);
@@ -703,7 +723,7 @@ void polymost_drawVoxelElements(GLuint vertexBuffer, GLuint indexBuffer, GLsizei
         if (nativeActive())
             nativeFrontendSetVoxelId(0);
 #endif
-        glStencilFunc(GL_ALWAYS, kAmbientOcclusionWorldStencil, kAmbientOcclusionStencil);
+        polymost_setWorldEffectsStencil(kAmbientOcclusionWorldStencil);
     }
 }
 
@@ -718,7 +738,7 @@ void polymost_setWorldEffectsView(float const projection[16], float const eyeToW
 
 static void polymost_captureLightingView()
 {
-    if (!ambientOcclusionWorld || !r_realtimelighting || !videoUsesPolymost() || inpreparemirror) return;
+    if (!ambientOcclusionWorld || !r_realtimelighting || !videoUsesPolymost() || worldEffectsMirror != (inpreparemirror != 0)) return;
 #ifdef YAX_ENABLE
     if (yax_globallev != YAX_MAXDRAWS) return;
 #endif
@@ -726,9 +746,10 @@ static void polymost_captureLightingView()
     // before the shader applies pitch and tilt. Invert that exact transform;
     // distances and shadow geometry must stay in world units across FOV changes.
     float const scale = 1.f / (gxyaspect * gyxscale * 1024.f);
+    float const xScale = grhalfxdown10x < 0.f ? -scale : scale;
     float worldToEye[16] = {
-        -gsinang * scale, 0.f, gcosang2 * scale, 0.f,
-         gcosang * scale, 0.f, gsinang2 * scale, 0.f,
+        -gsinang * xScale, 0.f, gcosang2 * scale, 0.f,
+         gcosang * xScale, 0.f, gsinang2 * scale, 0.f,
          0.f, float(-16.f / (gxyaspect * ghalfx * 1024.f)), 0.f, 0.f,
          0.f, 0.f, 0.f, 1.f,
     };
@@ -4228,7 +4249,7 @@ static void polymost_drawpoly(vec2f_t const* const dpxy, int32_t const n, int32_
     bool const validWorldDepth = ambientOcclusionWorld && !skyzbufferhack && !drawingskybox && waloff[globalpicnum] &&
         !(globalpicnum >= r_rortexture && globalpicnum < r_rortexture + r_rortexturerange);
     if (ambientOcclusionWorld)
-        glStencilFunc(GL_ALWAYS, validWorldDepth ? kAmbientOcclusionWorldStencil | ambientOcclusionSpriteStencil : 0, kAmbientOcclusionStencil);
+        polymost_setWorldEffectsStencil(validWorldDepth ? kAmbientOcclusionWorldStencil | ambientOcclusionSpriteStencil : 0);
 
     if (!waloff[globalpicnum])
     {
@@ -4681,7 +4702,7 @@ static void polymost_drawpoly(vec2f_t const* const dpxy, int32_t const n, int32_
         glColorMask(true, true, true, true);
 
     if (ambientOcclusionWorld)
-        glStencilFunc(GL_ALWAYS, kAmbientOcclusionWorldStencil | ambientOcclusionSpriteStencil, kAmbientOcclusionStencil);
+        polymost_setWorldEffectsStencil(kAmbientOcclusionWorldStencil | ambientOcclusionSpriteStencil);
 }
 
 
@@ -6209,7 +6230,7 @@ static void polymost_classicSkyRender(vec2f_t const *polygon, int count)
     polymost_updatePalette();
     glColor4f(1.f, 1.f, 1.f, 1.f);
     if (ambientOcclusionWorld)
-        glStencilFunc(GL_ALWAYS, 0, kAmbientOcclusionStencil);
+        polymost_setWorldEffectsStencil(0);
 
     int activeTile = -1, activeShade = -1;
     int const batchLimit = clamp(drawpolyVertsBufferLength / 5, 3, kSkyDrawBatchVerts);
@@ -6329,7 +6350,7 @@ static void polymost_classicSkyRender(vec2f_t const *polygon, int count)
         polymost_finishBufferedDrawing(GL_TRIANGLES);
 
     if (ambientOcclusionWorld)
-        glStencilFunc(GL_ALWAYS, kAmbientOcclusionWorldStencil | ambientOcclusionSpriteStencil, kAmbientOcclusionStencil);
+        polymost_setWorldEffectsStencil(kAmbientOcclusionWorldStencil | ambientOcclusionSpriteStencil);
     polymost_npotEmulation(savedNpot.z != 0.f, savedNpot.y, savedNpot.x);
     if (mirrorSky)
         polymost_setHalfTexelSize(savedHalfTexelSize);
@@ -8319,23 +8340,17 @@ void polymost_drawrooms()
     }
 #endif
 
-    grhalfxdown10x = grhalfxdown10;
-
+    // A mirror draw with no visible bunches cannot produce a reflected depth buffer.
+    if (inpreparemirror && numbunches == 0)
+        inpreparemirror = 0;
+    grhalfxdown10x = inpreparemirror ? -grhalfxdown10 : grhalfxdown10;
     polymost_captureLightingView();
     if (inpreparemirror)
     {
-        // see engine.c: INPREPAREMIRROR_NO_BUNCHES
-        if (numbunches > 0)
-        {
-            grhalfxdown10x = -grhalfxdown10;
-            polymost_drawalls(0);
-            numbunches--;
-            bunchfirst[0] = bunchfirst[numbunches];
-            bunchlast[0] = bunchlast[numbunches];
-        } else
-        {
-            inpreparemirror = 0;
-        }
+        polymost_drawalls(0);
+        numbunches--;
+        bunchfirst[0] = bunchfirst[numbunches];
+        bunchlast[0] = bunchlast[numbunches];
     }
 
     while (numbunches > 0)
@@ -8691,7 +8706,7 @@ void polymost_prepareMirror(int32_t dax, int32_t day, int32_t daz, fix16_t daang
     buildgl_setEnabled(GL_STENCIL_TEST);
     glClear(GL_STENCIL_BUFFER_BIT);
     glStencilOp(GL_REPLACE, GL_REPLACE, GL_REPLACE);
-    glStencilFunc(GL_ALWAYS, 1, 0xFF);
+    glStencilFunc(GL_ALWAYS, kMirrorStencil, 0xFF);
     buildgl_setDisabled(GL_ALPHA_TEST);
     buildgl_setDisabled(GL_DEPTH_TEST);
     polymost_drawmaskwallinternal(mirrorWall);
@@ -8699,7 +8714,7 @@ void polymost_prepareMirror(int32_t dax, int32_t day, int32_t daz, fix16_t daang
     buildgl_setEnabled(GL_DEPTH_TEST);
 
     //POGO: render only to the mirror region
-    glStencilFunc(GL_EQUAL, 1, 0xFF);
+    glStencilFunc(GL_EQUAL, kMirrorStencil, 0xFF);
     glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
 }
 
@@ -9373,7 +9388,7 @@ class AmbientOcclusionEmitter
         {
             // Keep the sprite's depth eligible for realtime lighting.
             ambientOcclusionSpriteStencil = kAmbientOcclusionEmitterStencil;
-            glStencilFunc(GL_ALWAYS, kAmbientOcclusionWorldStencil | ambientOcclusionSpriteStencil, kAmbientOcclusionStencil);
+            polymost_setWorldEffectsStencil(kAmbientOcclusionWorldStencil | ambientOcclusionSpriteStencil);
         }
     }
 
@@ -9382,7 +9397,7 @@ class AmbientOcclusionEmitter
         if (active)
         {
             ambientOcclusionSpriteStencil = 0;
-            glStencilFunc(GL_ALWAYS, kAmbientOcclusionWorldStencil, kAmbientOcclusionStencil);
+            polymost_setWorldEffectsStencil(kAmbientOcclusionWorldStencil);
         }
     }
 };

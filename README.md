@@ -228,9 +228,10 @@ mirror/room-over-room portal surfaces, weapons and HUD are excluded. This featur
 requires sampleable scene depth/stencil and a supported depth shadow format.
 OpenGL also needs framebuffer blit, packed depth/stencil support and a
 single-sample framebuffer; unsupported devices retain the original rendering.
-Rednukem excludes reflected and security-camera views. Redneck Rampage's special
-lotag-848 geometry-composite views skip these effects because they combine
-multiple camera spaces in one depth buffer.
+Rednukem renders realtime lighting and shadows in wall mirror reflections.
+Security-camera views skip these effects. Redneck Rampage's special lotag-848
+geometry-composite views also skip them because they combine multiple camera
+spaces in one depth buffer.
 
 Vulkan records commands on the calling thread and up to four background threads.
 The automatic background count is `min(4, available CPUs - 1)`, so three CPUs
