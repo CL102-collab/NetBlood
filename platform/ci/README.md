@@ -9,14 +9,17 @@ Actions is the maintained validation and packaging pipeline.
 
 ## Workflow dependencies
 
-GitHub Actions uses `.github/workflows/actions.lock` to lock third-party
-actions and their nested action dependencies. Build verifies the lockfile
-before compiling. Dependabot updates the lockfile when it bumps an action in a
-locked workflow.
+Workflow YAML uses exact action release tags. The generated
+`.github/workflows/actions.lock` pins the corresponding commits and nested
+action dependencies. **Verify workflow lockfile** runs on pushes to `main`
+and can run manually. Build calls it before compiling, including builds for
+pull requests and releases. Dependabot updates the lockfile when it bumps an
+action in a locked workflow.
 
-After adding or changing a workflow action, run `gh actions-lock --no-narrow`
-from the repository root and review the generated changes together. Use
-`gh actions-lock --verify` to check the lockfile without writing changes.
+After adding or changing a workflow action, run `gh actions-lock` from the
+repository root and review the workflow and lockfile diffs together. Use
+`gh actions-lock --verify` to check the lockfile against GitHub without writing
+changes, or `gh actions-lock --verify-local` for an offline coverage check.
 
 ## Required CI checks
 
