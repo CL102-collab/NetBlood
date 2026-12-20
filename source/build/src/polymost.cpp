@@ -39,8 +39,13 @@ int32_t r_detailmapping = 1;
 #endif
 
 int32_t r_animsmoothing = 1;
+#ifdef __EMSCRIPTEN__
+int32_t r_ambientocclusion = 0;
+int32_t r_realtimelighting = 0;
+#else
 int32_t r_ambientocclusion = 1;
 int32_t r_realtimelighting = 1;
+#endif
 int32_t r_downsize;
 int32_t r_downsizevar = -1;
 int32_t r_drawpolyVertsBufferLength = 30000;
