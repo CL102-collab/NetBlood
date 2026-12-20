@@ -9,8 +9,8 @@ simulation. Players can join after a level has started.
 
 This protocol is separate from NBlood's protocol and from the original
 lockstep multiplayer protocol. Live sessions use Rednukem protocol 4.
-Clients and servers must use the same live protocol version and base game
-edition. Duke Nukem 64, NAM/NAPALM, World War II GI, and Deer Huntin' are
+Clients and servers must use the same live protocol version and compatible base
+game data. Duke Nukem 64, NAM/NAPALM, World War II GI, and Deer Huntin' are
 outside this multiplayer port's scope.
 Their existing offline modes remain available.
 
@@ -314,9 +314,10 @@ snapshot timing, round-trip latency, missing updates, and connection trouble.
 
 Host an addon using its normal resource selections. The server advertises the
 loaded base archives, addon files, load order, compiled CON identity, and current
-map. Clients must supply their own matching base game data; base archives are
-not downloaded. Missing or different required files are reported with their
-sizes and content checksums.
+map. Clients supply their own compatible base game archives. Duke Nukem 3D's
+Atomic Edition 1.5 and 20th Anniversary World Tour base GRPs can be used
+together. Missing or incompatible required files are reported with their sizes
+and content checksums.
 
 Missing or different custom maps download automatically over the game
 connection. They must pass content and map-structure checks before loading.

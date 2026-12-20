@@ -48,6 +48,27 @@ struct Sending { uint32_t serial=0; size_t index=0; uint64_t offset=0; bool map=
 std::map<int,Sending> outgoing;
 std::map<std::string,std::string> activatedPaths;
 std::set<std::string> trustedArchives;
+
+bool compatibleDukeBaseGrp(const netassets::Issue& issue)
+{
+    constexpr uint64_t grpSize = 44356548;
+    constexpr netassets::Digest atomic15 = {
+        0x22, 0xb6, 0x93, 0x8f, 0xe7, 0x67, 0xe5, 0xcc, 0x57, 0xd1, 0xfe, 0x13, 0x08, 0x0c, 0xd5, 0x22
+    };
+    constexpr netassets::Digest worldTour = {
+        0x2d, 0xf4, 0xca, 0x55, 0x48, 0x83, 0x88, 0x0a, 0x8f, 0x0a, 0x30, 0x4d, 0x0b, 0xec, 0x40, 0x9d
+    };
+
+    if (issue.kind != netassets::Mismatch || issue.required.key != "base/0"
+        || issue.required.size != grpSize || issue.local.size != grpSize)
+        return false;
+
+    // These two Duke base archives share the same maps, scripts, audio, and tile dimensions.
+    const auto& required = issue.required.md5;
+    const auto& local = issue.local.md5;
+    return (required == atomic15 && local == worldTour) || (required == worldTour && local == atomic15);
+}
+
 std::string lower(std::string value)
 { for (char& c:value) if(c>='A' && c<='Z') c += 'a'-'A'; return value; }
 std::string portable(std::string value)
@@ -615,7 +636,8 @@ void handle(int player,uint8_t type,const uint8_t* bytes,size_t size)
                     [&](const netassets::Asset& f){return lower(f.name)==lower(selection.path);});
                 if(!included&&!base){errorClient("Addon archive is absent from the verified manifest: "+selection.path);return;}
             }
-        auto const issues=netassets::compareManifest(requiredBases,bases);
+        auto issues=netassets::compareManifest(requiredBases,bases);
+        issues.erase(std::remove_if(issues.begin(), issues.end(), compatibleDukeBaseGrp), issues.end());
         if(!issues.empty() || requiredBases.size()!=bases.size())
         {
             OSD_Printf("Server requires a different base game. Commercial game data is never downloaded.\n");
