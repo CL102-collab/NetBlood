@@ -124,7 +124,11 @@ char keydefaults[NUMGAMEFUNCTIONS*2][MAXGAMEFUNCLEN] =
    "Delete", "Kpad.",
    "A", "",
    "D", "",
+#ifdef __EMSCRIPTEN__
+   "KPad7", "", // Home opens the multiplayer scoreboard in the browser.
+#else
    "Home", "KPad7",
+#endif
    "End", "Kpad1",
    "1", "",
    "2", "",
@@ -160,7 +164,11 @@ char keydefaults[NUMGAMEFUNCTIONS*2][MAXGAMEFUNCLEN] =
    "'", "",
    ";", "",
    "`", "",
+#ifdef __EMSCRIPTEN__
+   "Home", "", // Show_DukeMatch_Scores (remappable)
+#else
    "F11", "", // Show_DukeMatch_Scores (remappable)
+#endif
    "", "",
    "", "",
    "", "",
@@ -191,7 +199,11 @@ char oldkeydefaults[NUMGAMEFUNCTIONS*2][MAXGAMEFUNCLEN] =
    "Delete", "Kpad.",
    ",", "",
    ".", "",
+#ifdef __EMSCRIPTEN__
+   "KPad7", "",
+#else
    "Home", "KPad7",
+#endif
    "End", "Kpad1",
    "1", "",
    "2", "",
@@ -227,7 +239,11 @@ char oldkeydefaults[NUMGAMEFUNCTIONS*2][MAXGAMEFUNCLEN] =
    "'", "",
    ";", "",
    "C", "",
+#ifdef __EMSCRIPTEN__
+   "Home", "", // Show_DukeMatch_Scores (remappable)
+#else
    "F11", "", // Show_DukeMatch_Scores (remappable)
+#endif
    "", "",
    "", "",
    "", "",

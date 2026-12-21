@@ -201,8 +201,7 @@ void CONFIG_SetDefaultKeys(const char (*keyptr)[MAXGAMEFUNCLEN], bool lazy/*=fal
         int const default0 = KB_StringToScanCode(keyptr[i<<1]);
         int const default1 = KB_StringToScanCode(keyptr[(i<<1)+1]);
 
-        // Adding the scoreboard default must also preserve custom console
-        // commands on F11, not only other game-function bindings.
+        // Adding the scoreboard default must preserve any existing binding on that key.
         if (lazy && i == gamefunc_Show_DukeMatch_Scores && CONTROL_KeyIsBound(default0))
             continue;
 

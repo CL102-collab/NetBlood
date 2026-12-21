@@ -915,7 +915,22 @@ void draw()
     int const labelY = std::max(25, fragbarheight() + 1);
     if (drawScoreboardHint)
     {
+#ifdef __EMSCRIPTEN__
+        for (auto const key : ud.config.KeyboardKeys[gamefunc_Show_DukeMatch_Scores])
+        {
+            if (!key || key == 0xff || !CONTROL_KeyIsBound(key))
+                continue;
+            auto const &binding = CONTROL_KeyBinds[key];
+            if (!OSD_CommandListContains(binding.cmdstr, "gamefunc_Show_DukeMatch_Scores"))
+                continue;
+            char hint[64];
+            Bsnprintf(hint, sizeof(hint), "Press %s for scoreboard", binding.key);
+            mpgametext(8<<16, (labelY + 16)<<16, hint, 0, 0, 0, TEXT_LITERALESCAPE);
+            break;
+        }
+#else
         gametext(8, labelY + 16, "Press F11 for scoreboard");
+#endif
         pub = pus = NUMPAGES;
     }
     int32_t left = int32_t(voteUntil - timerGetTicks());

@@ -121,7 +121,11 @@ const char keydefaults[NUMGAMEFUNCTIONS*2][MAXGAMEFUNCLEN] =
    "E", "",
    "RCtrl", "",
    "X", "",
+#ifdef __EMSCRIPTEN__
+   "KPad7", "",
+#else
    "Home", "KPad7",
+#endif
    "End", "Kpad1",
    "KPad5", "",
    "PgUp", "Kpad9",
@@ -164,7 +168,11 @@ const char keydefaults[NUMGAMEFUNCTIONS*2][MAXGAMEFUNCLEN] =
    "`", "",
    "F6", "",
    "F9", "",
+#ifdef __EMSCRIPTEN__
+   "Home", "",
+#else
    "F11", "",
+#endif
    };
 
 const char oldkeydefaults[NUMGAMEFUNCTIONS*2][MAXGAMEFUNCLEN] =
@@ -185,7 +193,11 @@ const char oldkeydefaults[NUMGAMEFUNCTIONS*2][MAXGAMEFUNCLEN] =
    "Space", "",
    "LCtrl", "RCtrl",
    "X", "",
+#ifdef __EMSCRIPTEN__
+   "KPad7", "",
+#else
    "Home", "KPad7",
+#endif
    "End", "Kpad1",
    "KPad5", "",
    "PgUp", "Kpad9",
@@ -228,7 +240,11 @@ const char oldkeydefaults[NUMGAMEFUNCTIONS*2][MAXGAMEFUNCLEN] =
    "`", "",
    "F6", "",
    "F9", "",
+#ifdef __EMSCRIPTEN__
+   "Home", "",
+#else
    "F11", "",
+#endif
    };
 
 static const char * mousedefaults[MAXMOUSEBUTTONS] =

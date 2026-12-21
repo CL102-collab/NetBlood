@@ -894,8 +894,13 @@ int CONFIG_ReadSetup(void)
 
 void CONFIG_SetScoreboardDefaultKey(void)
 {
+#ifdef __EMSCRIPTEN__
+    constexpr int preferredKeys[] = {sc_Home};
+#else
     // F1-F6, F8-F10 and F12 have hardcoded help, menus or screenshots. F7 is
     // Chase View by default; F11 is free. User configurations can free F7 too.
+    constexpr int preferredKeys[] = {sc_F7, sc_F11};
+#endif
     // Run after user scripts so existing custom bindings are never replaced.
     // Remember the migration so deliberately unbinding the action persists.
     if (scoreboardBindingInitialized) return;
@@ -910,7 +915,7 @@ void CONFIG_SetScoreboardDefaultKey(void)
             if (bound) return;
         }
     keys[0] = keys[1] = 0xff;
-    for (int key : {sc_F7, sc_F11})
+    for (int key : preferredKeys)
         if (!CONTROL_KeyIsBound(key) && key != OSD_OSDKey())
         {
             // Console unbind can leave old menu mappings behind. This key is

@@ -2234,13 +2234,15 @@ bool viewDrawScoreboard()
     return true;
 }
 
-const char *viewCoopControlKey(int control)
+const char *viewControlKey(int control, const char *command = nullptr)
 {
     for (int binding = 0; binding < 2; ++binding)
     {
         auto const scan = KeyboardKeys[control][binding];
         if (scan != 0 && scan != 0xff)
         {
+            if (command && (!CONTROL_KeyIsBound(scan) || !OSD_CommandListContains(CONTROL_KeyBinds[scan].cmdstr, command)))
+                continue;
             const char *key = KB_ScanCodeToString(scan);
             if (key && key[0])
                 return key;
@@ -2273,7 +2275,7 @@ void viewDrawCoopStatus(int leftHudY)
     char text[128];
     if (netCoopPlayerIsDowned(myconnectindex))
     {
-        const char *key = viewCoopControlKey(gamefunc_Open);
+        const char *key = viewControlKey(gamefunc_Open);
         viewDrawText(3, "Waiting for a teammate to revive you", 160, 108, -128, 0, 1, 1);
         Bsnprintf(text, sizeof(text), "Hold %s for 3 seconds to give up", key ? key : "Open / Use");
         viewDrawText(3, text, 160, 118, -128, 0, 1, 1);
@@ -2293,7 +2295,7 @@ void viewDrawCoopStatus(int leftHudY)
         Bstrcpy(text, "Waiting for a teammate to respawn");
     int const y = std::max(112, leftHudY);
     line(text, y);
-    const char *key = viewCoopControlKey(gamefunc_See_Coop_View);
+    const char *key = viewControlKey(gamefunc_See_Coop_View);
     Bsnprintf(text, sizeof(text), "%s: next player", key ? key : "See Coop View");
     line(text, y + 9);
 }
@@ -5201,8 +5203,16 @@ RORHACK:
                 && !netCoopPlayerIsDowned(myconnectindex);
             if (joinHint || deathHint)
             {
-                viewDrawText(3, joinHint ? "Press F11 for scoreboard" : "F11 shows scoreboard",
-                    8, leftHudY, -128, 0, 0, 1, RS_ALIGN_L);
+#ifdef __EMSCRIPTEN__
+                const char *key = viewControlKey(gamefunc_Show_Scoreboard, "gamefunc_Show_Scoreboard");
+                char hint[64];
+                if (key)
+                    Bsnprintf(hint, sizeof(hint), joinHint ? "Press %s for scoreboard" : "%s shows scoreboard", key);
+                const char *message = key ? hint : "Bind Show Scoreboard in Controls";
+#else
+                const char *message = joinHint ? "Press F11 for scoreboard" : "F11 shows scoreboard";
+#endif
+                viewDrawText(3, message, 8, leftHudY, -128, 0, 0, 1, RS_ALIGN_L);
                 leftHudY += 9;
                 // A reduced viewport can leave the hint on the frame border.
                 viewUpdatePages();
