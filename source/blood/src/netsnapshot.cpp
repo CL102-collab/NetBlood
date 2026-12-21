@@ -941,7 +941,7 @@ bool netSnapshotCapture(std::vector<uint8_t>& state, uint16_t playerMask, std::s
         if (sprite[i].statnum >= kMaxStatus) continue;
         SpriteState s;
         memcpy(&s.value, &sprite[i], sizeof(s.value));
-        if (!spriteGeneration[i]) netSnapshotSpriteCreated(i); // original map entries do not call InsertSprite
+        if (!spriteGeneration[i]) netSnapshotSpriteCreated(i);
         s.generation = spriteGeneration[i];
         s.extension = spriteext[i];
         if (s.value.extra > 0 && s.value.extra < kMaxXSprites)

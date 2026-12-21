@@ -430,6 +430,8 @@ def main():
         games.append(first)
         first.wait(lambda text: 'NET content ready ' in text, 'first hot join content', args.timeout)
         first.wait(lambda text: 'NET snapshot tick=' in text, 'automatic snapshot debug log', args.timeout)
+        first_snapshot = records(first.text(), 'NET snapshot ')[0]
+        require(first_snapshot['sequence'] == '1', 'dedicated server captured snapshots while it was empty')
         require('NET snapshot tick=' not in first.console(),
                 'client snapshots leaked from the debug log to the console')
         poll_status(first, lambda row: row['state'] == 'playing', 'first authoritative snapshot', args.timeout)

@@ -431,9 +431,11 @@ def main():
     try:
         server = Game("server", args, root, library, port, dedicated=True)
         games.append(server)
-        server.wait(lambda text: "Dedicated server running:" in text and
-                    any(int(row["server_tick"]) >= 60 and int(row["players"]) == 0
-                        for row in records(text, "NET server_tick=")), "simulation advances before any clients", args.timeout)
+        idle_text = server.wait(lambda text: "Dedicated server running:" in text and
+                                any(int(row["server_tick"]) >= 60 and int(row["players"]) == 0
+                                    for row in records(text, "NET server_tick=")), "simulation advances before any clients", args.timeout)
+        require(records(idle_text, "NET server_tick=")[-1]["snapshots"] == "0",
+                "dedicated server captured snapshots before its first client")
         relay1 = Relay(("127.0.0.1", port), seed=10).start()
         relays.append(relay1)
         first = Game("client-1", args, root, library, relay1.port)
@@ -532,9 +534,12 @@ def main():
         time.sleep(2)
         second.stop()
         empty_text = server.wait(lambda text: records(text, "NET server_tick=")[-1].get("players") == "0", "server empty after disconnects")
-        empty_tick = int(records(empty_text, "NET server_tick=")[-1]["server_tick"])
-        server.wait(lambda text: any(int(row["server_tick"]) >= empty_tick+60 and row["players"] == "0"
-                                    for row in records(text, "NET server_tick=")), "empty server continues simulation")
+        empty_state = records(empty_text, "NET server_tick=")[-1]
+        empty_tick = int(empty_state["server_tick"])
+        idle_text = server.wait(lambda text: any(int(row["server_tick"]) >= empty_tick+60 and row["players"] == "0"
+                                                for row in records(text, "NET server_tick=")), "empty server continues simulation")
+        require(records(idle_text, "NET server_tick=")[-1]["snapshots"] == empty_state["snapshots"],
+                "dedicated server captured snapshots while its recording had no player viewpoint")
         relay3 = Relay(("127.0.0.1", port), seed=30).start()
         relays.append(relay3)
         third = Game("client-rejoin", args, root, library, relay3.port)

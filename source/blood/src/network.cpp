@@ -5124,6 +5124,22 @@ void netServerEndTick()
         return;
     if (serverTick % 30 == 0)
         VLOG_F(LOG_DEBUG, "NET server_tick=%u players=%d snapshots=%u", serverTick, numplayers, snapshotId);
+#ifndef NETCODE_DISABLE
+    if (gDedicated && std::none_of(std::begin(slots), std::end(slots), [](const ClientSlot& client) {
+            return client.peer && client.ready;
+        }))
+    {
+        if (!netDemoIsRecording())
+            return;
+        if (connecthead < 0)
+        {
+            // Resume the open recording with a fresh viewpoint when a player joins.
+            recordSlot = -1;
+            recordNeedsWelcome = true;
+            return;
+        }
+    }
+#endif
     snapshotBudget += ClipRange(gNetSnapshotRate, 1, 30);
     if (lastSnapshotTick && snapshotBudget < 30)
         return;

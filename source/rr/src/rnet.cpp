@@ -487,6 +487,15 @@ Command readInput(netwire::Reader& in) {
     return cmd;
 }
 void snapshots() {
+    if (dedicated()) {
+        bool const recording = netDemoIsRecording();
+        if (std::none_of(slots.begin(), slots.end(), [recording](const Slot& slot) {
+                return slot.authenticated && slot.ready && (slot.peer || recording);
+            })) {
+            recordView = -1;
+            return;
+        }
+    }
     std::vector<uint8_t> state; std::string error;
     if (!capture(state, error)) { fail("Snapshot capture: " + error); return; }
     uint32_t const seq = ++snapshotSequence;
@@ -813,6 +822,8 @@ void remove(int p) {
     if (wasAuthenticated) rules::playerLeft(p);
     if (wasBot) bots::clearSlot(p);
     slots[p] = Slot{};
+    // A replacement in the same slot needs a fresh recording viewpoint.
+    if (dedicated() && recordView == p) recordView = -1;
     if (serverDemoEnabled && dedicated() && wasJoined && joinedDemoPeers() < 2) {
         if (automaticRecording) finishRecording();
         serverDemoAttempted = false;

@@ -1201,6 +1201,7 @@ int dbLoadMap(const char *pPath, int *pX, int *pY, int *pZ, short *pAngle, short
 #endif
         InsertSpriteSect(i, sprite[i].sectnum);
         InsertSpriteStat(i, sprite[i].statnum);
+        netSnapshotSpriteCreated(i); // Map sprites do not pass through InsertSprite().
         Numsprites++;
         sprite[i].index = i;
         qsprite_filler[i] = pSprite->blend;
