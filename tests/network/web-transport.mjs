@@ -107,13 +107,17 @@ test("a failed WebTransport connection falls back to unordered WebRTC", async t 
     }
 });
 
-test("the browser ENet adapter publishes changes to the hosted room's public endpoint", async () => {
+test("the browser ENet adapter publishes the hosted room's public endpoint and status", async () => {
     const adapter = await readFile(new URL("../../source/build/src/browser_net.js", import.meta.url), "utf8");
     const memory = new Uint8Array(64);
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
     const hosted = [];
     const sent = [];
     let api, socket;
     class RoomSocket {
+        static OPEN = 1;
+        readyState = RoomSocket.OPEN;
         bufferedAmount = 0;
         constructor(url) {
             assert.equal(new URL(url).searchParams.get("mode"), "host");
@@ -130,7 +134,10 @@ test("the browser ENet adapter publishes changes to the hosted room's public end
             onHosted: room => hosted.push(structuredClone(room)),
         }},
         location: {protocol: "http:"},
-        WebSocket: RoomSocket, HEAPU8: memory, URL, Uint8Array, setTimeout, clearTimeout,
+        WebSocket: RoomSocket, HEAPU8: memory, URL, Uint8Array, TextEncoder, setTimeout, clearTimeout,
+        UTF8ToString(address, limit) {
+            return decoder.decode(memory.subarray(address, Math.min(memory.indexOf(0, address), address + limit)));
+        },
     };
     runInNewContext(adapter, environment);
     environment.NBNet = api.$NBNet;
@@ -146,12 +153,17 @@ test("the browser ENet adapter publishes changes to the hosted room's public end
     const ready = Uint8Array.of(192, 168, 0, 54, 0x5b, 0xd9);
     const localAddress = Uint8Array.of(192, 168, 0, 55, 0x5b, 0xd9);
     const publicAddress = Uint8Array.of(192, 0, 2, 10, 0xc3, 0x50);
-    const reportEndpoint = endpoint => socket.onmessage({data: JSON.stringify({...room, publicEndpoint: endpoint})});
+    const reportEndpoint = (endpoint, gameSpy) => {
+        socket.onmessage({data: JSON.stringify({...room, publicEndpoint: endpoint, gameSpy})});
+    };
+    const publishStatus = socket => api.nb_web_udp_host_status(socket, 16, 32, 48, 2, 8, 1);
     try {
         assert.equal(api.nb_web_udp_bind(handle, 23513), 0);
-        reportEndpoint(null);
+        reportEndpoint(null, true);
         assert.deepEqual(hosted, []);
+        assert.equal(api.nb_web_udp_host_gamespy(handle), 0);
         socket.onmessage({data: Uint8Array.of(2, ...ready).buffer});
+        assert.equal(api.nb_web_udp_host_gamespy(handle), 1);
         assert.deepEqual(hosted, [local]);
         assert.equal(api.nb_web_udp_host_addresses(handle, 0), 1);
         assert.deepEqual(memory.slice(0, 12), Uint8Array.of(...localAddress, 0, 0, 0, 0, 0, 0));
@@ -170,6 +182,16 @@ test("the browser ENet adapter publishes changes to the hosted room's public end
         assert.equal(api.nb_web_udp_send(handle, 0, packet.length), 1);
         assert.deepEqual(sent, [packet]);
 
+        memory.set(encoder.encode("Blood co-op"), 16);
+        memory.set(encoder.encode("E1M1.MAP"), 32);
+        memory.set(encoder.encode("Co-op"), 48);
+        publishStatus(handle);
+        assert.equal(sent.length, 2);
+        assert.equal(sent[1][0], 3);
+        assert.deepEqual(JSON.parse(decoder.decode(sent[1].subarray(1))), {
+            name: "Blood co-op", map: "E1M1.MAP", mode: "Co-op", players: 2, maxPlayers: 8, passworded: true,
+        });
+
         reportEndpoint(null);
         assert.deepEqual(hosted, [local, {...local, publicEndpoint}, local]);
         assert.equal(api.nb_web_udp_host_addresses(handle, 0), 1);
@@ -178,4 +200,18 @@ test("the browser ENet adapter publishes changes to the hosted room's public end
         api.nb_web_udp_close(handle);
     }
     assert.equal(hosted.at(-1), null);
+
+    for (const gameSpy of [undefined, false]) {
+        const legacyHandle = api.nb_web_udp_socket();
+        try {
+            assert.equal(api.nb_web_udp_bind(legacyHandle, 23513), 0);
+            reportEndpoint(null, gameSpy);
+            socket.onmessage({data: Uint8Array.of(2, ...ready).buffer});
+            assert.equal(api.nb_web_udp_host_gamespy(legacyHandle), 0);
+            publishStatus(legacyHandle);
+            assert.equal(sent.length, 2);
+        } finally {
+            api.nb_web_udp_close(legacyHandle);
+        }
+    }
 });

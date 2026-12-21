@@ -382,6 +382,8 @@ constexpr uint32_t kBrowserStunPollInterval = 250;
 uint32_t browserStunLastPoll = 0;
 uint16_t browserStunLastPort = 0;
 std::string browserLocalEndpoint;
+bool browserBridgeManagesGameSpy = false;
+uint32_t browserLastHostStatus = 0;
 #endif
 
 netmaster::ServerInfo masterServerInfo()
@@ -4074,9 +4076,16 @@ NetInitResult netInitialize(bool bConsole, int listenMinPlayers)
         if (!enet_webnet_attach(host))
             LOG_F(WARNING, "Browser networking is unavailable on UDP port %u", host->address.port);
 #endif
-        const auto registration = netmaster::registrationWithDefaults(gNetMasterRegistration, netmaster::Game::NBlood);
-        const auto masterError = masterServer.start(host, registration, gNetMasterServers);
-        if (!masterError.empty()) LOG_F(WARNING, "NET master server: %s", masterError.c_str());
+#ifdef __EMSCRIPTEN__
+        browserBridgeManagesGameSpy = browserNetBridgeManagesGameSpy(host->socket);
+        browserLastHostStatus = timerGetTicks() - kBrowserNetHostStatusInterval;
+        if (!browserBridgeManagesGameSpy)
+#endif
+        {
+            const auto registration = netmaster::registrationWithDefaults(gNetMasterRegistration, netmaster::Game::NBlood);
+            const auto masterError = masterServer.start(host, registration, gNetMasterServers);
+            if (!masterError.empty()) LOG_F(WARNING, "NET master server: %s", masterError.c_str());
+        }
         enet_host_set_intercept(host, interceptServerDatagram);
     }
     startStun();
@@ -4269,7 +4278,18 @@ void netUpdate(void)
     servicing          = true;
     host->packetCopies = ClipRange(gNetPacketCopies, 1, 8);
     updateStun();
-    if (netIsServer()) masterServer.pump();
+    if (netIsServer())
+    {
+        masterServer.pump();
+#ifdef __EMSCRIPTEN__
+        uint32_t const now = timerGetTicks();
+        if (browserBridgeManagesGameSpy && now - browserLastHostStatus >= kBrowserNetHostStatusInterval)
+        {
+            browserLastHostStatus = now;
+            browserNetPublishHostStatus(host->socket, masterServerInfo());
+        }
+#endif
+    }
     if (!netIsServer() && serverPeer && !clientTransportConnected && timerGetTicks() - clientConnectStarted >= 15000)
     {
         enet_peer_reset(serverPeer);

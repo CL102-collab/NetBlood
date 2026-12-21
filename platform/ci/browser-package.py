@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 from io import BytesIO
+import json
 import os
 from pathlib import Path
 import re
@@ -12,6 +13,7 @@ from stat import S_IFREG
 import subprocess
 from tempfile import TemporaryDirectory
 from time import gmtime
+from urllib.parse import urlsplit
 from urllib.request import urlopen
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -22,13 +24,13 @@ BROWSER = ROOT / "website/browser"
 BROWSER_ASSETS = (
     "index.html", "launcher.css", "launcher.js", "game-files.js", "audio.js", "audio-worklet.js",
     "native-transport.js", "native-transport-certs.js", "site-config.js", "isolation-worker.js",
-    "server-list.json",
     "build/nblood.mjs", "build/nblood.wasm", "build/rednukem.mjs", "build/rednukem.wasm",
     "build/software/nblood.mjs", "build/software/nblood.wasm",
     "build/software/rednukem.mjs", "build/software/rednukem.wasm",
 )
 LOCAL_FILES = (
-    "README.md", "Play-In-Browser.bat", "Play-In-Browser.command", "Play-In-Browser.sh", "serve-browser-game.py",
+    "README.md", "Play-In-Browser.bat", "Play-In-Browser.command", "Play-In-Browser.sh",
+    "serve-browser-game.py", "gamespy.py",
     "server/README.md", "server/directory.example.json", "server/server.example.json",
 )
 REPO_NOTICES = (
@@ -62,7 +64,16 @@ def copy_file(source, destination):
     destination.chmod(0o755 if source.stat().st_mode & 0o111 else 0o644)
 
 
-def stage(destination, emscripten, revision):
+def stage(destination, emscripten, revision, *, server_list_url=""):
+    launcher_version = revision
+    if server_list_url:
+        url = urlsplit(server_list_url)
+        if (url.scheme != "https" or not url.hostname or url.username is not None
+                or url.password is not None or url.fragment or url.port == 0):
+            raise ValueError("BROWSER_SERVER_LIST_URL must be an absolute HTTPS URL without credentials or a fragment")
+        # Pages can deploy the same source revision with a different server list URL.
+        launcher_version += "-" + hashlib.sha256(server_list_url.encode()).hexdigest()[:16]
+
     for name in BROWSER_ASSETS:
         copy_file(BROWSER / name, destination / name)
     for source, name in REPO_NOTICES:
@@ -71,13 +82,15 @@ def stage(destination, emscripten, revision):
         copy_file(emscripten / source, destination / "licenses" / name)
 
     index = destination / "index.html"
-    html, updated = re.subn(r'\./launcher\.js(?:\?v=[^\"]*)?', f"./launcher.js?v={revision}",
+    html, updated = re.subn(r'\./launcher\.js(?:\?v=[^\"]*)?', f"./launcher.js?v={launcher_version}",
                             index.read_text(encoding="utf-8"), count=1)
     if not updated:
         raise ValueError("Couldn't find the launcher script in the browser page")
     index.write_text(html, encoding="utf-8")
     with (destination / "site-config.js").open("a", encoding="utf-8") as config:
         config.write(f'\nsiteConfig.buildRevision = "{revision}";\n')
+        if server_list_url:
+            config.write(f"siteConfig.serverListURL = {json.dumps(server_list_url)};\n")
 
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
     repository = os.environ.get("GITHUB_REPOSITORY", DEFAULT_REPOSITORY)
@@ -100,6 +113,20 @@ def stage_windows_python(destination):
         archive.extractall(destination)
 
 
+def stage_gamespy_defaults(destination):
+    registrations = {}
+    for game, prefix in (("blood", "NBLOOD"), ("duke", "REDNUKEM")):
+        name = os.environ.get(f"{prefix}_GAMENAME", "")
+        cipher = os.environ.get(f"{prefix}_CIPHER", "")
+        if not (name or cipher):
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9_]{1,20}", name) or not re.fullmatch(r"[A-Za-z0-9]{6}", cipher):
+            raise ValueError(f"Set a registered GameSpy game name and six-character cipher for {prefix}")
+        registrations[game] = {"name": name, "cipher": cipher}
+    if registrations:
+        (destination / "server/gamespy-defaults.json").write_text(json.dumps(registrations) + "\n", encoding="utf-8")
+
+
 def package_zip(destination, emscripten, revision):
     epoch = int(os.environ.get("SOURCE_DATE_EPOCH") or git("show", "-s", "--format=%ct", revision))
     # ZIP timestamps cannot represent dates before 1980. Use UTC for stable builds.
@@ -110,6 +137,7 @@ def package_zip(destination, emscripten, revision):
         stage(stage_dir, emscripten, revision)
         for name in LOCAL_FILES:
             copy_file(BROWSER / name, stage_dir / name)
+        stage_gamespy_defaults(stage_dir)
         stage_windows_python(stage_dir / "python")
 
         zip_path = Path(temp) / "browser.zip"
@@ -137,7 +165,8 @@ def main():
         if not re.fullmatch(r"[0-9a-f]{40}", revision):
             raise ValueError("Expected the full source commit SHA")
         if args.command == "stage":
-            stage(args.destination, args.emscripten, revision)
+            server_list_url = os.environ.get("BROWSER_SERVER_LIST_URL", "").strip()
+            stage(args.destination, args.emscripten, revision, server_list_url=server_list_url)
         else:
             package_zip(args.destination, args.emscripten, revision)
     except (OSError, ValueError, BadZipFile, subprocess.CalledProcessError) as error:

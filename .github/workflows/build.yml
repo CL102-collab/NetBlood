@@ -389,6 +389,11 @@ jobs:
       - name: Build threaded browser games
         run: bash platform/ci/build-browser.sh "$RUNNER_TEMP/emsdk"
       - name: Create the browser ZIP
+        env:
+          NBLOOD_GAMENAME: ${{ github.event_name != 'pull_request' && secrets.NBLOOD_GAMENAME || '' }}
+          NBLOOD_CIPHER: ${{ github.event_name != 'pull_request' && secrets.NBLOOD_CIPHER || '' }}
+          REDNUKEM_GAMENAME: ${{ github.event_name != 'pull_request' && secrets.REDNUKEM_GAMENAME || '' }}
+          REDNUKEM_CIPHER: ${{ github.event_name != 'pull_request' && secrets.REDNUKEM_CIPHER || '' }}
         run: |
           python3 platform/ci/browser-package.py zip --destination dist/netblood-browser.zip \
             --emscripten "$RUNNER_TEMP/emsdk/upstream/emscripten"

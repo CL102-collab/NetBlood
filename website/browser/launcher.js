@@ -37,9 +37,7 @@ const folders = new Map();
 const defaultGamePort = 23513;
 const loopback = isLoopbackHost(location.hostname);
 const bridgeURL = configuredHTTPS(siteConfig.bridgeURL)?.origin ?? (loopback ? location.origin : null);
-const bridgeDirectoryURL = bridgeURL ? new URL("/net/servers", bridgeURL).href : null;
-const directoryURL = configuredHTTPS(siteConfig.directoryURL)?.href ?? bridgeDirectoryURL;
-const staticDirectoryURL = new URL("./server-list.json", import.meta.url).href;
+const serverListURL = configuredHTTPS(siteConfig.serverListURL)?.href;
 const listedEndpoints = new Map();
 let directoryRequest;
 let directNative = false;
@@ -248,23 +246,25 @@ async function fetchDirectory(url, selectedGame, signal) {
 }
 
 async function loadDirectory(selectedGame, signal) {
-  if (directoryURL) {
-    const url = new URL(directoryURL);
-    url.searchParams.set("game", selectedGame);
-    try {
-      const listing = await fetchDirectory(url, selectedGame, signal);
-      listing.directNative &&= directoryURL === bridgeDirectoryURL;
-      return listing;
-    } catch (error) {
-      if (signal?.aborted) {
-        throw error;
-      }
-    }
+  const bridgeDirectory = bridgeURL ? new URL("/net/servers", bridgeURL) : null;
+  bridgeDirectory?.searchParams.set("game", selectedGame);
+  // Return any available results before the in-game request times out.
+  const requestSignal = serverListURL ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : signal;
+  const [bridge, remote] = await Promise.allSettled([
+    bridgeDirectory && fetchDirectory(bridgeDirectory, selectedGame, requestSignal),
+    serverListURL && fetchDirectory(serverListURL, selectedGame, requestSignal),
+  ]);
+  signal.throwIfAborted();
+  if (!bridge.value && remote.status === "rejected") {
+    throw remote.reason;
   }
-
-  const listing = await fetchDirectory(staticDirectoryURL, selectedGame, signal);
-  listing.directNative = false;
-  return listing;
+  if (!remote.value && bridge.status === "rejected") {
+    throw bridge.reason;
+  }
+  return {
+    servers: [...(bridge.value?.servers ?? []), ...(remote.value?.servers ?? [])],
+    directNative: bridge.value?.directNative === true,
+  };
 }
 
 function listedEndpoint(server) {
@@ -592,8 +592,6 @@ async function launch(event) {
       netbloodNetwork: {
         game: selectedGame,
         baseURL: bridgeURL,
-        directoryURL,
-        staticDirectoryURL,
         loadDirectory: signal => loadDirectory(selectedGame, signal),
         connectNative,
         ...connection,

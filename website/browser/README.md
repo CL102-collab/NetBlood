@@ -28,37 +28,24 @@ both games and publishes the launcher at `browser/` under the site's Pages URL.
 The launcher uses a scoped service worker to enable cross-origin isolation for
 WebAssembly threads. Players choose their own writable game-data folder.
 
-Pages clients read compatible native server addresses from
-[`browser/server-list.json`](server-list.json) on the deployed site. To refresh
-it automatically, set the repository Actions variable `BROWSER_DIRECTORY_URL`
-to the full HTTPS directory endpoint, such as
-`https://directory.example/net/servers`. The endpoint must return a `servers`
-array for both `game=blood` and `game=duke`. The Python service can run as a
-directory alone. See the [directory setup](server/README.md#publish-a-browser-server-directory).
-If the variable is unset, **Publish website** deploys the checked-in server list
-even when the refresh option is selected.
+### Public server list
 
-Put the **Refresh browser server list** workflow on the repository's default
-branch (`main` in this repository) to enable the schedule. It checks out
-`browser` and dispatches **Publish website** from that branch. Allow `browser`
-to deploy to the `github-pages` environment. The workflow checks the directory
-once an hour at minute 17 UTC. Run **Refresh browser server list** manually to
-check on demand.
+Host `server-list.json` on a public HTTPS server and set the repository Actions
+variable `BROWSER_SERVER_LIST_URL` to the full file URL. The **Publish website**
+workflow embeds the URL in the Pages deployment.
 
-When the list changes, **Publish website** stages it at
-`browser/server-list.json` and deploys the complete site. The workflow reuses
-the staged site if one exists for the exact source revision and builds it
-otherwise. A failed refresh leaves the last deployed list in place. GitHub may
-delay scheduled runs and Pages deployments, so allow for gaps between updates.
+The Pages launcher and in-game server browser fetch the file when loading or
+refreshing the server list. Edit the JSON on its host to update the listings.
+Changing the URL requires redeploying Pages. The JSON can include both `blood`
+and `duke` entries in one `servers` array. Its host must allow cross-origin
+requests from the Pages site. See the
+[server-list format](server/README.md#publish-the-public-server-list).
 
-To read a directory independently of Pages deployments, set `directoryURL` in
-[`site-config.js`](site-config.js) to an HTTPS directory endpoint. The launcher
-and in-game browser try that endpoint first and fall back to the deployed JSON
-if it is unavailable.
+Pages can publish with `BROWSER_SERVER_LIST_URL` unset. A configured
+multiplayer bridge provides live listings alongside any public entries.
 
 Pages clients can also join by entering a server address and port directly.
-The server list and invitation links provide discovery. Gameplay goes directly
-to the native host's UDP game port.
+Direct joins use the native host's UDP game port.
 
 ## Play locally
 
@@ -85,6 +72,14 @@ provides the cross-origin isolation headers required by WebAssembly threads.
 Press Ctrl+C in the launcher window to stop it. Pass `--port 8766` to use
 another port if the default is busy. Keep using the same origin to retain the
 browser's remembered folder and settings.
+
+The local launcher and in-game server browser list only GameSpy discoveries,
+excluding rooms hosted by your own bridge. The release ZIP uses the GameSpy
+registrations configured for the native release. You can join through the local
+UDP bridge by choosing a listed server, entering an address and port, or opening
+an invitation. When you host a match with a publicly reachable UDP endpoint,
+the bridge can advertise it on GameSpy for other players to find. See the
+[local GameSpy settings](server/README.md#local-gamespy-discovery-and-advertising).
 
 Choose **Blood** or **Duke Nukem 3D**, then select the extracted game-data
 folder. Blood expects the files from Blood 1.21, and Duke Nukem 3D can use
@@ -126,12 +121,14 @@ before closing the tab.
 ## Multiplayer
 
 - **Join a native host** from the list or enter its hostname or IPv4 address.
-  Add `:port` if it uses a port other than `23513`. A native listen or dedicated
-  server with browser transports enabled serves both native and browser clients
-  on its game UDP port. The browser tries WebTransport over QUIC first and
-  falls back to WebRTC for a numeric address. Open or forward the game UDP port
-  so it is reachable by browser guests. The [native transport notes](../../source/build/doc/webnet-transport.md)
-  describe the built-in certificates.
+  Add `:port` if it uses a port other than `23513`. Native NBlood and Rednukem
+  v4.0.0 release builds enable browser transports by default on listen and
+  dedicated hosts. Custom builds can disable them with `USE_WEBNET=0`. For
+  direct joins, the browser tries WebTransport over QUIC first and falls back
+  to WebRTC for a numeric IP address. Use matching network protocol versions
+  and open or forward the host's game UDP port. The
+  [native transport notes](../../source/build/doc/webnet-transport.md) describe
+  the built-in certificates.
 - **Join through a bridge** by entering a server's WebSocket URL. HTTPS pages
   use `wss://` endpoints. The local launcher can also bridge UDP servers.
 - **Host a multiplayer match** through the Python service. Keep the game tab

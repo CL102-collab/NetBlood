@@ -161,6 +161,8 @@ addToLibrary({
                                 previous.publicEndpoint?.port === publicEndpoint?.port) return;
                         }
 
+                        // The bridge's publication role is fixed when the room opens.
+                        if (!previous) state.gameSpy = info.gameSpy === true;
                         state.room = {room, joinURL};
                         if (localEndpoint !== undefined) state.room.localEndpoint = localEndpoint;
                         if (publicEndpoint !== undefined) state.room.publicEndpoint = publicEndpoint;
@@ -263,6 +265,33 @@ addToLibrary({
         if (state.room.publicEndpoint) NBNet.writeIPv4Endpoint(state.room.publicEndpoint, publicAddress);
         else HEAPU8.fill(0, publicAddress, publicAddress + state.bound.length);
         return 1;
+    },
+
+    nb_web_udp_host_gamespy__deps: ['$NBNet'],
+    nb_web_udp_host_gamespy__sig: 'ii',
+    nb_web_udp_host_gamespy__proxy: 'sync',
+    nb_web_udp_host_gamespy(id) {
+        const state = NBNet.sockets.get(id);
+        return state?.host && !state.failed && state.bound && state.gameSpy ? 1 : 0;
+    },
+
+    nb_web_udp_host_status__deps: ['$NBNet', '$UTF8ToString'],
+    nb_web_udp_host_status__sig: 'viiiiiii',
+    nb_web_udp_host_status__proxy: 'sync',
+    nb_web_udp_host_status(id, name, map, mode, players, maxPlayers, passworded) {
+        const state = NBNet.sockets.get(id);
+        if (!state?.host || state.failed || !state.bound || !state.gameSpy ||
+            state.ws.readyState !== WebSocket.OPEN || state.ws.bufferedAmount >= NBNet.maxQueue) return;
+
+        const status = {
+            name: UTF8ToString(name, 20), map: UTF8ToString(map, 64), mode: UTF8ToString(mode, 32),
+            players, maxPlayers, passworded: passworded !== 0,
+        };
+        const body = new TextEncoder().encode(JSON.stringify(status));
+        const frame = new Uint8Array(body.length + 1);
+        frame[0] = 3;
+        frame.set(body, 1);
+        state.ws.send(frame);
     },
 
     nb_web_udp_ready__deps: ['$NBNet'],

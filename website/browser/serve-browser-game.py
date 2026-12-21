@@ -30,6 +30,10 @@ import webbrowser
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 WEB_ROOT = Path(__file__).resolve().parent
+# Windows embeddable Python omits the script directory from its import path.
+sys.path.insert(0, str(WEB_ROOT))
+import gamespy
+
 BUILD_ROOTS = (WEB_ROOT / "build", WEB_ROOT / "build" / "software")
 ASSET_TYPES = {
     ".css": "text/css",
@@ -289,10 +293,12 @@ _STUN_DEFAULT_SERVERS = tuple((name, 19302) for name in (
 ))
 
 
-def _relay_join_url(origin, game, room=None):
+def _relay_join_url(origin, game, room=None, target=None):
     query = {"mode": "join", "game": game}
     if room:
         query["room"] = room
+    if target:
+        query["address"], query["port"] = target
     # The HTTP handler has already validated the origin.
     return f"ws{origin[4:]}/net/udp?{urlencode(query)}"
 
@@ -308,6 +314,12 @@ class _RelayRoom:
         self.target = target
         self.public_endpoint = public_endpoint or {}
         self.ended = threading.Event()
+
+    def endpoints(self):
+        endpoints = {self.target, (self.listing["address"], self.listing["port"])}
+        if self.public_endpoint:
+            endpoints.add((self.public_endpoint["address"], self.public_endpoint["port"]))
+        return endpoints
 
 
 def _is_public_ipv4(ip):
@@ -392,10 +404,13 @@ class Multiplayer:
         self._native = config.get("native", {})
         self._external = config.get("external", [])
         self._hosting = config.get("hosting")
+        self._discovery = gamespy.Discovery(config["game_spy"])
         self._changed = threading.Condition()
         self._stopping = threading.Event()
+        self._advertiser = gamespy.Advertiser(config["game_spy"], self._stopping)
         self._connections = set()
         self._rooms = {}
+        self._retired_endpoints = {}
         self._reserved_ports = set()
         self._host_count = 0
         self._stun_targets = ()
@@ -423,6 +438,31 @@ class Multiplayer:
                 except RuntimeError:
                     return
                 self._stun_resolver = resolver
+
+    def _retire_endpoints(self, game, endpoints):
+        # A discovery already in flight can cache a reply received before the room closed.
+        now = time.monotonic()
+        self._retired_endpoints = {key: expiry for key, expiry in self._retired_endpoints.items() if expiry > now}
+        expiry = now + gamespy.MAX_DISCOVERY_RESULT_AGE
+        self._retired_endpoints.update(((game, endpoint), expiry) for endpoint in endpoints)
+
+    def list_discovered_servers(self, origin, game):
+        discovered = self._discovery.entries(game)
+        with self._changed:
+            now = time.monotonic()
+            hosted = {endpoint for (game_id, endpoint), expiry in self._retired_endpoints.items()
+                      if game_id == game and expiry > now}
+            for room in self._rooms.values():
+                if room.listing["game"] == game:
+                    hosted.update(room.endpoints())
+
+        servers = []
+        for entry in discovered:
+            target = (entry["address"], entry["port"])
+            if target not in hosted:
+                servers.append({**entry, "game": game, "hosting": "native",
+                                "joinURL": _relay_join_url(origin, game, target=target)})
+        return servers
 
     def list_servers(self, origin, game):
         servers = [entry for entry in self._external if entry["game"] == game]
@@ -522,6 +562,7 @@ class Multiplayer:
         reserved_port = None
         room_id = None
         metadata = None
+        advertisement = None
         close_status = (1000, "")
         try:
             ws.connection.settimeout(_RELAY_SOCKET_TIMEOUT)
@@ -540,11 +581,14 @@ class Multiplayer:
                         or not all(" " <= character <= "~" for character in name) or not name.strip()):
                     name = f"Browser {_RELAY_GAME_NAMES[game]}"
                 advertised = {"address": address, "port": bound_port}
+                advertisement = self._advertiser.room(game, name)
                 metadata = {
                     "room": room_id, "joinURL": join_url, **advertised,
                     "localEndpoint": {"address": self._hosting["local_address"], "port": bound_port},
                     "publicEndpoint": advertised if _is_public_ipv4(IPv4Address(address)) else None,
                 }
+                if advertisement:
+                    metadata["gameSpy"] = True
                 listing = {
                     "game": game, "name": name.strip(), "address": address, "port": bound_port,
                     "joinURL": join_url, "hosting": "browser",
@@ -562,7 +606,7 @@ class Multiplayer:
 
             udp.setblocking(False)
             if ws.send(_relay_frame(2, ready_address)):
-                close_status = self._relay(ws, udp, guest_room, metadata)
+                close_status = self._relay(ws, udp, guest_room, metadata, advertisement)
         except (OSError, ValueError):
             close_status = (1011, "UDP socket error")
         finally:
@@ -570,6 +614,7 @@ class Multiplayer:
             with self._changed:
                 finished = self._rooms.pop(room_id, None)
                 if finished:
+                    self._retire_endpoints(game, finished.endpoints())
                     finished.ended.set()
             if udp is not None:
                 udp.close()
@@ -584,7 +629,7 @@ class Multiplayer:
     def _send_room_metadata(ws, metadata):
         return ws.send(json.dumps(metadata, separators=(",", ":")).encode("utf-8"), opcode=1)
 
-    def _relay(self, ws, udp, guest_room, metadata):
+    def _relay(self, ws, udp, guest_room, metadata, advertisement):
         host = metadata is not None
         stun = _RoomStun() if host and self._hosting["stun_servers"] else None
         fallback_endpoint = metadata["publicEndpoint"] if stun else None
@@ -620,10 +665,16 @@ class Multiplayer:
                         endpoint = {"address": mapped_address, "port": mapped_port}
                     if endpoint != metadata["publicEndpoint"]:
                         with self._changed:
-                            self._rooms[metadata["room"]].public_endpoint = endpoint or {}
+                            room = self._rooms[metadata["room"]]
+                            if room.public_endpoint:
+                                previous = (room.public_endpoint["address"], room.public_endpoint["port"])
+                                self._retire_endpoints(room.listing["game"], (previous,))
+                            room.public_endpoint = endpoint or {}
                         metadata["publicEndpoint"] = endpoint
                         if not self._send_room_metadata(ws, metadata):
                             break
+            if advertisement:
+                advertisement.pump(udp, metadata["publicEndpoint"], now)
             if now >= next_ping:
                 if now - ws.last_pong >= 2 * _RELAY_PING_INTERVAL:
                     return 1001, "Connection timed out"
@@ -636,6 +687,12 @@ class Multiplayer:
                 if frame is None:
                     break
                 if frame and allow_packet():
+                    if advertisement and frame[0] == 3:
+                        status = advertisement.update_status(frame[1:], time.monotonic())
+                        if status is not None:
+                            with self._changed:
+                                self._rooms[metadata["room"]].listing.update(status)
+                        continue
                     if (len(frame) < _RELAY_FRAME_HEADER.size
                             or len(frame) > _RELAY_FRAME_HEADER.size + _RELAY_MAX_DATAGRAM or frame[0] != 1):
                         return 1003, "Expected a UDP datagram"
@@ -664,12 +721,14 @@ class Multiplayer:
                 except BlockingIOError:
                     continue
                 except (ConnectionRefusedError, ConnectionResetError):
-                    if not stun:
+                    if not (stun or advertisement):
                         raise
                     continue
                 if stun and stun.receive(source, payload, self._stun_targets):
                     continue
                 if len(payload) > _RELAY_MAX_DATAGRAM or not allow_packet():
+                    continue
+                if advertisement and advertisement.respond(udp, payload, source, time.monotonic()):
                     continue
                 if host:
                     now = time.monotonic()
@@ -780,6 +839,13 @@ def load_config(path, port_override):
     if not origin and not IPv4Address(listen).is_loopback:
         raise ValueError("Set publicUrl when exposing HTTP outside loopback")
 
+    game_spy = ((), {}, False)
+    discovery_config = config.get("gameSpy", {})
+    if not directory_only and not origin and discovery_config is not False:
+        defaults_path = WEB_ROOT / "server" / "gamespy-defaults.json"
+        defaults = json.loads(defaults_path.read_text(encoding="utf-8")) if defaults_path.is_file() else {}
+        game_spy = gamespy.load_config(discovery_config, defaults)
+
     def endpoint(entry):
         return ipv4(entry["address"]), udp_port(entry["port"])
 
@@ -841,6 +907,7 @@ def load_config(path, port_override):
     return (listen, port), {
         "origin": origin, "allowed_origins": {http_origin(value) for value in config.get("allowedOrigins", [])},
         "native": native, "external": external, "hosting": hosting, "directory_only": directory_only,
+        "game_spy": game_spy,
     }
 
 
@@ -857,7 +924,7 @@ def resolve_native_target(address, port):
 
 
 class GameRequestHandler(SimpleHTTPRequestHandler):
-    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, **ASSET_TYPES, ".json": "application/json"}
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, **ASSET_TYPES}
     protocol_version = "HTTP/1.1"
     serving_static_asset = False
     # After an upgrade the WebSocket reader works directly on the same socket.
@@ -889,7 +956,7 @@ class GameRequestHandler(SimpleHTTPRequestHandler):
         # The web files live beside the multiplayer service's configuration.
         if (target.parent not in (WEB_ROOT, *BUILD_ROOTS)
                 or target.name.startswith(".")
-                or (target.suffix not in ASSET_TYPES and target != WEB_ROOT / "server-list.json")
+                or target.suffix not in ASSET_TYPES
                 or not target.is_file()):
             self.send_error(404)
             return None
@@ -953,13 +1020,16 @@ class GameRequestHandler(SimpleHTTPRequestHandler):
         except ValueError as error:
             self.send_error(400, str(error))
             return None
-        servers = self.server.multiplayer.list_servers(origin, game)
+        local = self.can_join_native()
+        multiplayer = self.server.multiplayer
+        servers = (multiplayer.list_discovered_servers(origin, game) if local
+                   else multiplayer.list_servers(origin, game))
         if query.get("format") == "tsv":
             fields = ("game", "name", "address", "port", "joinURL", "hosting")
             body = "".join("\t".join(str(entry.get(key, "")) for key in fields) + "\n" for entry in servers)
             content_type = "text/tab-separated-values"
         else:
-            body = json.dumps({"servers": servers, "directNative": self.can_join_native()},
+            body = json.dumps({"servers": servers, "directNative": local},
                               separators=(",", ":"))
             content_type = "application/json"
         data = body.encode("utf-8")

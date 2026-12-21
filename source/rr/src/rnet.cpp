@@ -43,6 +43,9 @@
 #include "net_join_auth.h"
 #include "netmaster.h"
 #include "netrcon.h"
+#ifdef __EMSCRIPTEN__
+#include "browser_net.h"
+#endif
 #ifndef _WIN32
 #include <fcntl.h>
 #include <unistd.h>
@@ -90,6 +93,10 @@ DukePlayer_t initialPlayer;
 actor_t initialPlayerActor;
 std::array<State, HistorySize> history;
 netmaster::Server masterReporter;
+#ifdef __EMSCRIPTEN__
+bool browserBridgeManagesGameSpy = false;
+uint32_t browserLastHostStatus = 0;
+#endif
 bool initialized = false, running = false, isDedicated = false, loaded = false;
 bool pumping = false, loading = false, isPlayback = false;
 int capacity = MAXPLAYERS, local = 0, recordView = -1;
@@ -1096,9 +1103,16 @@ bool enterServerMap(const std::string& map) {
 #ifdef USE_WEBNET
     enet_webnet_set_running(g_netServer, true);
 #endif
-    std::string const masterError = masterReporter.start(g_netServer, CONFIG_MasterRegistration(), CONFIG_MasterServers());
-    if (!masterError.empty())
-        OSD_Printf("NET master registration disabled (%s)\n", masterError.c_str());
+#ifdef __EMSCRIPTEN__
+    browserBridgeManagesGameSpy = browserNetBridgeManagesGameSpy(g_netServer->socket);
+    browserLastHostStatus = timerGetTicks() - kBrowserNetHostStatusInterval;
+    if (!browserBridgeManagesGameSpy)
+#endif
+    {
+        std::string const masterError = masterReporter.start(g_netServer, CONFIG_MasterRegistration(), CONFIG_MasterServers());
+        if (!masterError.empty())
+            OSD_Printf("NET master registration disabled (%s)\n", masterError.c_str());
+    }
     OSD_Printf("NET server role=%s port=%u capacity=%d protocol=%u minplayers=%d\n",
         dedicated() ? "dedicated" : "listen", g_netServer->address.port, capacity, Protocol, minimumPlayers);
     return true;
@@ -1602,6 +1616,13 @@ void pump() {
     if (server()) {
         masterReporter.setPublicPort(presence::stunPort());
         masterReporter.pump();
+#ifdef __EMSCRIPTEN__
+        uint32_t const now = timerGetTicks();
+        if (browserBridgeManagesGameSpy && now - browserLastHostStatus >= kBrowserNetHostStatusInterval) {
+            browserLastHostStatus = now;
+            browserNetPublishHostStatus(g_netServer->socket, masterServerInfo());
+        }
+#endif
     }
     if (host()) enet_host_flush(host());
     pumping = false;

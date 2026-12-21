@@ -228,6 +228,7 @@ void enet_webnet_set_running(ENetHost *, bool) {}
 
 #ifdef __EMSCRIPTEN__
 #include "browser_net.h"
+#include "netmaster.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -247,6 +248,8 @@ int nb_web_udp_socket();
 int nb_web_udp_bind(int, int);
 int nb_web_udp_bound(int, uint8_t *);
 int nb_web_udp_host_addresses(int, uint8_t *);
+int nb_web_udp_host_gamespy(int);
+void nb_web_udp_host_status(int, const char *, const char *, const char *, int, int, int);
 int nb_web_udp_ready(int, int);
 int nb_web_udp_send(int, const uint8_t *, int);
 int nb_web_udp_receive(int, uint8_t *, int);
@@ -309,6 +312,17 @@ bool browserNetGetHostAddresses(int socket, ENetAddress& local, ENetAddress& pub
     decodeAddress(local, endpoints);
     decodeAddress(publicAddress, endpoints + headerSize - 1);
     return true;
+}
+
+bool browserNetBridgeManagesGameSpy(int socket)
+{
+    return nb_web_udp_host_gamespy(socket) != 0;
+}
+
+void browserNetPublishHostStatus(int socket, const netmaster::ServerInfo& info)
+{
+    nb_web_udp_host_status(socket, info.name.c_str(), info.map.c_str(), info.mode.c_str(),
+                          info.players, info.maxPlayers, info.passworded);
 }
 
 ENetSocket enet_socket_create(ENetSocketType type)

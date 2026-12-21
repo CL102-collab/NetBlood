@@ -2,10 +2,12 @@
 """Loopback integration tests for the standalone Python launcher."""
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection, parse_headers
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import struct
@@ -14,7 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 
 LOCALHOST = "127.0.0.1"
@@ -22,11 +24,23 @@ WEB_ROOT = Path(__file__).resolve().parents[1]
 HEADER = struct.Struct("!B4sH")
 STUN_HEADER = struct.Struct("!HHI12s")
 STUN_COOKIE = 0x2112A442
+GAMESPY_FIXTURES = (
+    ("blood", "blood_stage", "K7Zq2w", b"PVMirzNn"),
+    ("duke", "rnstage", "P7xQ2D", b"xOx3vtU2"),
+)
 
 
 def packet(kind, address, payload=b""):
     host, port = address
     return HEADER.pack(kind, socket.inet_aton(host), port) + payload
+
+
+def stun_mapping_reply(request, endpoint):
+    _, _, cookie, transaction = STUN_HEADER.unpack_from(request)
+    address, port = endpoint
+    mapped = struct.pack("!HHBBHI", 0x0020, 8, 0, 1, port ^ (cookie >> 16),
+                         int.from_bytes(socket.inet_aton(address), "big") ^ cookie)
+    return STUN_HEADER.pack(0x0101, len(mapped), cookie, transaction) + mapped
 
 
 class BrowserConnection:
@@ -78,9 +92,10 @@ class LauncherTests(unittest.TestCase):
         web = Path(temporary.name)
         launcher = web / "serve-browser-game.py"
         shutil.copyfile(WEB_ROOT / launcher.name, launcher)
+        shutil.copyfile(WEB_ROOT / "gamespy.py", web / "gamespy.py")
         directory_only = config.get("directoryOnly", False)
         if not directory_only:
-            for asset in ("index.html", "launcher.js", "launcher.css", "server-list.json"):
+            for asset in ("index.html", "launcher.js", "launcher.css", "site-config.js"):
                 shutil.copyfile(WEB_ROOT / asset, web / asset)
 
             # Keep the server tests independent of Emscripten and compiled assets.
@@ -98,8 +113,9 @@ class LauncherTests(unittest.TestCase):
 
         log_path = web / "launcher.log"
         with log_path.open("w", encoding="utf-8") as log:
+            # The bundled Windows Python also omits the script directory from its import path.
             process = subprocess.Popen(
-                [sys.executable, str(launcher), "--port", str(self.port),
+                [sys.executable, "-I", str(launcher), "--port", str(self.port),
                  "--no-browser", "--config", str(config_file)],
                 cwd=web, stdout=log, stderr=subprocess.STDOUT,
             )
@@ -166,11 +182,27 @@ class LauncherTests(unittest.TestCase):
         native.sendto(b"native response", sender)
         self.assertEqual(browser.receive(), (2, packet(1, address, b"native response")))
 
+    def send_master_list(self, master, identity, validation, endpoints):
+        with master.accept()[0] as client:
+            client.settimeout(3)
+            client.sendall(b"\\basic\\\\secure\\ABCDEF")
+            terminal = b"\\final\\"
+            request = bytearray()
+            while len(request) < 1024 and not request.endswith(terminal):
+                chunk = client.recv(128)
+                if not chunk:
+                    break
+                request.extend(chunk)
+            self.assertEqual(request, identity + b"\\enctype\\0\\validate\\" + validation
+                             + b"\\list\\" + identity + terminal)
+            listing = "".join(f"\\ip\\{address}:{port}" for address, port in endpoints)
+            client.sendall(listing.encode("ascii") + terminal)
+
     def test_default_launcher_headers_origin_and_direct_native(self):
         self.start_launcher({})
         self.assertEqual(self.directory("blood"), {"servers": [], "directNative": True})
         for path, mime in (("/", "text/html"), ("/build/nblood.mjs", "text/javascript"),
-                           ("/build/nblood.wasm", "application/wasm"), ("/server-list.json", "application/json"),
+                           ("/build/nblood.wasm", "application/wasm"), ("/site-config.js", "text/javascript"),
                            ("/build/software/nblood.mjs", "text/javascript"),
                            ("/build/software/nblood.wasm", "application/wasm")):
             with self.subTest(path=path):
@@ -207,15 +239,81 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(self.get("/build/software/nblood.mjs")[0], 200)
         self.assertEqual(self.get("/build/nblood.mjs")[0], 404)
 
-    def test_configured_native_server(self):
+    def test_public_bridge_lists_configured_servers_and_rooms(self):
         native = self.udp_peer()
         _, port = native.getsockname()
-        self.start_launcher({"native": {"blood": {"address": LOCALHOST, "port": port, "name": "Native test"}}})
+        origin = "https://bridge.example"
+        self.start_launcher({
+            "publicUrl": origin,
+            "native": {"blood": {"address": LOCALHOST, "port": port, "name": "Native test"}},
+            "hosting": {"bindAddress": LOCALHOST},
+        })
         entry, = self.directory("blood")["servers"]
-        url = f"ws://{LOCALHOST}:{self.port}/net/udp?mode=join&game=blood"
+        url = "wss://bridge.example/net/udp?mode=join&game=blood"
         self.assertEqual(entry, {"game": "blood", "name": "Native test", "address": LOCALHOST,
                                  "port": port, "joinURL": url, "hosting": "native"})
-        self.check_native_roundtrip(self.client(entry["joinURL"]), native)
+        self.check_native_roundtrip(self.client(urlsplit(url).query, origin=origin), native)
+
+        host = self.client("mode=host&game=duke&name=Co-op", origin=origin)
+        opcode, payload = host.receive()
+        self.assertEqual(opcode, 1)
+        metadata = json.loads(payload)
+        room, = self.directory("duke")["servers"]
+        self.assertEqual((room["hosting"], room["name"], room["joinURL"]), ("browser", "Co-op", metadata["joinURL"]))
+
+    def test_gamespy_discovery_lists_and_relays_native_servers(self):
+        for game, game_name, cipher, validation in GAMESPY_FIXTURES:
+            with self.subTest(game=game), socket.socket() as master:
+                master.bind((LOCALHOST, 0))
+                master.listen()
+                master.settimeout(3)
+                discovered = self.udp_peer()
+                configured = self.udp_peer()
+                _, port = discovered.getsockname()
+                identity = b"\\gamename\\" + game_name.encode("ascii")
+                self.start_launcher({
+                    "gameSpy": {
+                        "masters": [f"{LOCALHOST}:{master.getsockname()[1]}"],
+                        "games": {game: {"name": game_name, "cipher": cipher}},
+                    },
+                    "native": {game: {"address": LOCALHOST, "port": configured.getsockname()[1],
+                                      "name": "Configured server"}},
+                    "servers": [{"game": game, "name": "Configured direct server", "address": "192.0.2.10",
+                                 "port": 23513, "transport": "direct"}],
+                })
+
+                def send_game_status():
+                    query, sender = discovered.recvfrom(1024)
+                    challenge = re.fullmatch(rb"\\status\\\\echo\\([a-f0-9]{32})\\", query)
+                    self.assertIsNotNone(challenge, query)
+                    discovered.sendto(identity + b"\\hostname\\Discovered server\\mapname\\E1M1\\gametype\\Co-op"
+                                      + b"\\numplayers\\2\\maxplayers\\16\\password\\True\\echo\\"
+                                      + challenge.group(1) + b"\\queryid\\1.1\\final\\", sender)
+
+                with ThreadPoolExecutor(max_workers=2) as executor:
+                    endpoints = [discovered.getsockname()] * 2
+                    listing = executor.submit(self.send_master_list, master, identity, validation, endpoints)
+                    status = executor.submit(send_game_status)
+                    entries = self.directory(game)["servers"]
+                    listing.result()
+                    status.result()
+
+                entry, = entries
+                self.assertEqual(entry["name"], "Discovered server")
+                self.assertEqual({key: entry[key] for key in ("game", "address", "port", "hosting", "map", "mode",
+                                                             "players", "maxPlayers", "passworded")}, {
+                    "game": game, "address": LOCALHOST, "port": port, "hosting": "native", "map": "E1M1",
+                    "mode": "Co-op", "players": 2, "maxPlayers": 16, "passworded": True,
+                })
+                join = urlsplit(entry["joinURL"])
+                self.assertEqual((join.scheme, join.hostname, join.port, join.path),
+                                 ("ws", LOCALHOST, self.port, "/net/udp"))
+                self.assertEqual(parse_qs(join.query), {
+                    "mode": ["join"], "game": [game], "address": [LOCALHOST], "port": [str(port)],
+                })
+                self.check_native_roundtrip(self.client(entry["joinURL"]), discovered)
+                manual = f"mode=join&game={game}&address={LOCALHOST}&port={configured.getsockname()[1]}"
+                self.check_native_roundtrip(self.client(manual), configured)
 
     def test_https_directory_only_lists_native_direct_servers_without_a_bridge(self):
         page_origin = "https://pages.example"
@@ -247,13 +345,11 @@ class LauncherTests(unittest.TestCase):
         opcode, payload = host.receive()
         self.assertEqual(opcode, 1)
         metadata = json.loads(payload)
+        self.assertFalse(metadata.get("gameSpy"))
         address = (metadata["address"], metadata["port"])
         self.assertEqual(address[0], LOCALHOST)
         self.assertEqual(host.receive(), (2, packet(2, address)))
-        entry, = self.directory("duke")["servers"]
-        self.assertEqual(entry["hosting"], "browser")
-        self.assertEqual(entry["name"], "Co-op")
-        self.assertEqual(entry["joinURL"], metadata["joinURL"])
+        self.assertEqual(self.directory("duke")["servers"], [])
         self.assertEqual(self.directory("blood")["servers"], [])
 
         native = self.udp_peer()
@@ -279,6 +375,93 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(self.directory("duke")["servers"], [])
         self.client(metadata["joinURL"], status=404)
 
+    def test_browser_rooms_advertise_to_gamespy_from_the_game_socket(self):
+        for game, game_name, cipher, validation in GAMESPY_FIXTURES:
+            with self.subTest(game=game), socket.socket() as master_list:
+                master_list.bind((LOCALHOST, 0))
+                master_list.listen()
+                master_list.settimeout(3)
+                master = self.udp_peer()
+                stun = self.udp_peer()
+                self.start_launcher({
+                    "gameSpy": {
+                        "masters": [f"{LOCALHOST}:{master_list.getsockname()[1]}:{master.getsockname()[1]}"],
+                        "games": {game: {"name": game_name, "cipher": cipher}},
+                    },
+                    "hosting": {"bindAddress": LOCALHOST, "stunServer": f"{LOCALHOST}:{stun.getsockname()[1]}"},
+                })
+
+                host = self.client(f"mode=host&game={game}")
+                opcode, payload = host.receive()
+                self.assertEqual(opcode, 1)
+                metadata = json.loads(payload)
+                self.assertTrue(metadata["gameSpy"])
+                local_address = (metadata["localEndpoint"]["address"], metadata["localEndpoint"]["port"])
+                self.assertEqual(host.receive(), (2, packet(2, local_address)))
+
+                request, sender = stun.recvfrom(1024)
+                self.assertEqual(sender, local_address)
+                public_ip = "93.184.216.34"
+                public_port = local_address[1] % 65535 + 1
+                stun.sendto(stun_mapping_reply(request, (public_ip, public_port)), sender)
+                opcode, payload = host.receive()
+                self.assertEqual(opcode, 1)
+                published = json.loads(payload)
+                self.assertTrue(published["gameSpy"])
+                self.assertEqual(published["publicEndpoint"], {"address": public_ip, "port": public_port})
+
+                native = self.udp_peer()
+                native.sendto(b"native guest", local_address)
+                self.assertEqual(host.receive(), (2, packet(1, native.getsockname(), b"native guest")))
+                status = {"name": "Discovered room", "map": "E1M1", "mode": "Co-op",
+                          "players": 2, "maxPlayers": 16, "passworded": True}
+                host.send(b"\x03" + json.dumps(status).encode("ascii"))
+                host.send(packet(1, native.getsockname(), b"host reply"))
+                self.assertEqual(native.recvfrom(1024), (b"host reply", local_address))
+
+                heartbeat = f"\\heartbeat\\{public_port}\\gamename\\{game_name}".encode("ascii")
+                self.assertEqual(master.recvfrom(1024), (heartbeat, local_address))
+
+                master.sendto(b"\\secure\\ABCDEF", local_address)
+                self.assertEqual(master.recvfrom(1024), (b"\\validate\\" + validation + b"\\final\\", local_address))
+
+                # The master's status checker can use a separate UDP socket.
+                checker = self.udp_peer()
+                checker.sendto(b"\\status\\", local_address)
+                status_reply, sender = checker.recvfrom(1024)
+                self.assertEqual(sender, local_address)
+                self.assertIn(b"\\hostname\\Discovered room\\", status_reply)
+
+                nonce = b"0123456789abcdef0123456789abcdef"
+                checker.sendto(b"\\status\\\\echo\\" + nonce + b"\\", local_address)
+                reply, sender = checker.recvfrom(1024)
+                self.assertEqual(sender, local_address)
+                fields = reply.split(b"\\")
+                self.assertEqual(fields[-2:], [b"final", b""])
+                values = dict(zip(fields[1::2], fields[2::2]))
+                expected = {
+                    b"gamename": game_name.encode("ascii"), b"hostname": b"Discovered room",
+                    b"hostport": str(public_port).encode("ascii"), b"mapname": b"E1M1",
+                    b"gametype": b"Co-op", b"numplayers": b"2", b"maxplayers": b"16",
+                    b"password": b"True", b"echo": nonce,
+                }
+                self.assertEqual({key: values[key] for key in expected}, expected)
+
+                # The master can return the same endpoint this launcher hosts.
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    identity = b"\\gamename\\" + game_name.encode("ascii")
+                    listing = executor.submit(
+                        self.send_master_list, master_list, identity, validation, [local_address])
+                    self.assertEqual(self.directory(game)["servers"], [])
+                    listing.result()
+
+                native.sendto(b"another game packet", local_address)
+                self.assertEqual(host.receive(), (2, packet(1, native.getsockname(), b"another game packet")))
+
+                host.send(struct.pack("!H", 1000), opcode=8)
+                self.assertEqual(host.receive(), (8, struct.pack("!H", 1000)))
+                self.assertEqual(self.directory(game)["servers"], [])
+
     def test_browser_room_discovers_public_endpoint_on_its_game_socket(self):
         for game in ("blood", "duke"):
             with self.subTest(game=game):
@@ -296,12 +479,11 @@ class LauncherTests(unittest.TestCase):
                 self.assertEqual(local_address[0], LOCALHOST)
                 self.assertEqual(metadata["localEndpoint"], {"address": LOCALHOST, "port": local_address[1]})
                 self.assertEqual(host.receive(), (2, packet(2, local_address)))
-                entry, = self.directory(game)["servers"]
-                self.assertEqual((entry["address"], entry["port"]), local_address)
+                self.assertEqual(self.directory(game)["servers"], [])
 
                 request, sender = stun.recvfrom(1024)
                 self.assertEqual(sender, local_address)
-                message_type, length, cookie, transaction = STUN_HEADER.unpack_from(request)
+                message_type, length, cookie, _ = STUN_HEADER.unpack_from(request)
                 self.assertEqual((message_type, cookie), (0x0001, STUN_COOKIE))
                 self.assertEqual(length, len(request) - STUN_HEADER.size)
 
@@ -313,18 +495,15 @@ class LauncherTests(unittest.TestCase):
 
                 public_ip = "93.184.216.34"
                 public_port = local_address[1] % 65535 + 1
-                mapped = struct.pack("!HHBBHI", 0x0020, 8, 0, 1, public_port ^ (cookie >> 16),
-                                     int.from_bytes(socket.inet_aton(public_ip), "big") ^ cookie)
-                stun.sendto(STUN_HEADER.pack(0x0101, len(mapped), cookie, transaction) + mapped, sender)
+                stun.sendto(stun_mapping_reply(request, (public_ip, public_port)), sender)
                 opcode, payload = host.receive()
                 self.assertEqual(opcode, 1)
                 self.assertEqual(json.loads(payload), {
                     **metadata, "publicEndpoint": {"address": public_ip, "port": public_port},
                 })
 
-                published, = self.directory(game)["servers"]
-                self.assertEqual(published, {**entry, "address": public_ip, "port": public_port})
-                guest = self.client(published["joinURL"])
+                self.assertEqual(self.directory(game)["servers"], [])
+                guest = self.client(metadata["joinURL"])
                 self.assertEqual(guest.receive(), (2, packet(2, local_address)))
                 guest.send(packet(1, local_address, b"bridge guest"))
                 opcode, payload = host.receive()
