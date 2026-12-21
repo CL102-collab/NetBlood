@@ -2786,6 +2786,9 @@ static void Menu_Pre(MenuID_t cm)
     case MENU_MAIN:
 #ifndef NETCODE_DISABLE
         MenuEntry_HideOnCondition(&ME_MAIN_MULTIPLAYER, !rnet::canHost());
+# ifdef __EMSCRIPTEN__
+        MenuEntry_DisableOnCondition(&ME_MAIN_MULTIPLAYER, browserNetIsSinglePlayer());
+# endif
 #endif
         if ((rnet::active() || g_netServer || ud.multimode > 1) && ud.recstat != 2)
         {

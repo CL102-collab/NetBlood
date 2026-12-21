@@ -8,6 +8,8 @@
 struct _ENetAddress;
 namespace netmaster { struct ServerInfo; }
 
+bool browserNetIsSinglePlayer();
+
 // Read the bridge's current host addresses. A zero public port means unavailable.
 bool browserNetGetHostAddresses(int socket, _ENetAddress& local, _ENetAddress& publicAddress);
 

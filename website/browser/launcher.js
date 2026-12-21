@@ -591,6 +591,7 @@ async function launch(event) {
       browserAudio,
       netbloodNetwork: {
         game: selectedGame,
+        singlePlayer: selectedMode === "solo",
         baseURL: bridgeURL,
         loadDirectory: signal => loadDirectory(selectedGame, signal),
         connectNative,

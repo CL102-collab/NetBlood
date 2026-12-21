@@ -244,6 +244,7 @@ constexpr double bindTimeout = 5000.;
 
 extern "C"
 {
+int nb_web_is_single_player();
 int nb_web_udp_socket();
 int nb_web_udp_bind(int, int);
 int nb_web_udp_bound(int, uint8_t *);
@@ -276,6 +277,12 @@ void decodeAddress(ENetAddress& address, const uint8_t *wire)
     memcpy(address.host.s6_addr + 12, wire, 4);
     address.port = (wire[4] << 8) | wire[5];
 }
+}
+
+bool browserNetIsSinglePlayer()
+{
+    static bool const singlePlayer = nb_web_is_single_player() != 0;
+    return singlePlayer;
 }
 
 int enet_socket_bind(ENetSocket socket, ENetAddress *address)

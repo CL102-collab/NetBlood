@@ -1427,6 +1427,8 @@ void SetupMainMenu(void)
 
 #ifdef NETCODE_DISABLE
     itemMain2.bEnable = 0; // disable multiplayer menu item for non-netcode build
+#elif defined(__EMSCRIPTEN__)
+    itemMain2.bEnable = !browserNetIsSinglePlayer();
 #endif
 }
 

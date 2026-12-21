@@ -214,6 +214,13 @@ addToLibrary({
         },
     },
 
+    nb_web_is_single_player__deps: ['$NBNet'],
+    nb_web_is_single_player__sig: 'i',
+    nb_web_is_single_player__proxy: 'sync',
+    nb_web_is_single_player() {
+        return NBNet.config().singlePlayer === true ? 1 : 0;
+    },
+
     nb_web_udp_socket__deps: ['$NBNet'],
     nb_web_udp_socket__sig: 'i',
     nb_web_udp_socket__proxy: 'sync',
