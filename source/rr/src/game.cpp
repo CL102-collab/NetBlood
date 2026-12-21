@@ -1439,6 +1439,7 @@ void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
     G_AnimateCamSprite(smoothRatio);
     g_renderDemoFirstPerson = firstPerson;
     g_renderDemoThirdPerson = demoChase;
+    rnet::ProjectileRenderScope projectiles(playerNum);
 
     if (cameraSprite >= 0)
     {
@@ -2030,6 +2031,7 @@ void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
 #ifdef USE_OPENGL
     polymost_cancelAmbientOcclusion();
 #endif
+    projectiles.restore();
     world.restore();
     G_RestoreInterpolations();
     g_renderDemoFirstPerson = previousDemoFirstPerson;
@@ -5659,6 +5661,9 @@ default_case1:
             t->y -= mulscale16(65536-smoothratio,pSprite->y-actor[i].bpos.y);
             t->z -= mulscale16(65536-smoothratio,pSprite->z-actor[i].bpos.z);
         }
+
+        if (snapshotClient && (pSprite->statnum == STAT_PROJECTILE || pSprite->picnum == HEAVYHBOMB))
+            rnet::correctProjectileSprite(*t);
 
         const int32_t sect = pSprite->sectnum;
 

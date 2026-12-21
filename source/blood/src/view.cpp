@@ -519,6 +519,26 @@ vec3_t viewPredictionPosition()
     return { predict.at50, predict.at54, predict.at58 };
 }
 
+bool viewPredictionWeaponPose(PLAYER const &player, uspritetype &shooter, int &height, int &slope, vec3_t &velocity)
+{
+    Bmemcpy(&shooter, player.pSprite, sizeof(shooter));
+    height = player.zWeapon;
+    slope = player.slope;
+    velocity = {xvel[player.nSprite], yvel[player.nSprite], zvel[player.nSprite]};
+    if (gPrediction)
+    {
+        // WeaponProcess runs after turning and looking, before moving the actor.
+        auto const &aimView = VanillaMode() ? predictOld : predict;
+        shooter.xyz = {predictOld.at50, predictOld.at54, predictOld.at58};
+        shooter.sectnum = predictOld.at68;
+        shooter.ang = fix16_to_int(aimView.at30) & kAngMask;
+        height = predictOld.at40;
+        slope = aimView.at2c;
+        velocity = {predict.at5c, predict.at60, predict.at64};
+    }
+    return unsigned(shooter.sectnum) < unsigned(numsectors);
+}
+
 vec2_t viewPredictionPendingLook()
 {
     return { ((gViewAngle - predict.at30 + 0x4000000) & 0x7ffffff) - 0x4000000, gViewLook - predict.at20 };
@@ -3554,15 +3574,28 @@ void viewProcessSprites(int32_t cX, int32_t cY, int32_t cZ, int32_t cA, int32_t 
     bool const interpolateView = gViewInterpolate && !netIntermissionActive();
     bool const firstPerson = viewPlaybackPosition(BloodDemoPlayer::camera()) == VIEWPOS_0;
     gCameraAng = cA;
+    const int firstPredicted = spritesortcnt;
+    const int spriteLimit = min(kMaxViewSprites, MAXSPRITESONSCREEN);
+    if (firstPredicted < spriteLimit)
+    {
+        const unsigned predictedCount = netPredictProjectileSprites(tsprite + firstPredicted, spriteLimit - firstPredicted);
+        for (unsigned i = 0; i < predictedCount; ++i)
+        {
+            auto const &projectile = tsprite[firstPredicted + i];
+            if (projectile.sectnum >= 0 && projectile.sectnum < numsectors && TestBitString(gotsector, projectile.sectnum))
+                tsprite[spritesortcnt++] = projectile;
+        }
+    }
     int nViewSprites = spritesortcnt;
     for (int nTSprite = spritesortcnt-1; nTSprite >= 0; nTSprite--)
     {
         tspritetype *pTSprite = &tsprite[nTSprite];
         //int nXSprite = pTSprite->extra;
         int nSprite = pTSprite->owner;
-        int nXSprite = sprite[nSprite].extra;
+        const bool predictedProjectile = nTSprite >= firstPredicted;
+        int nXSprite = predictedProjectile ? -1 : int(sprite[nSprite].extra);
         XSPRITE *pTXSprite = NULL;
-        if ((qsprite_filler[nSprite] > gDetail) || (sprite[nSprite].sectnum == -1))
+        if (!predictedProjectile && ((qsprite_filler[nSprite] > gDetail) || (sprite[nSprite].sectnum == -1)))
         {
             pTSprite->xrepeat = 0;
             continue;
@@ -3594,11 +3627,11 @@ void viewProcessSprites(int32_t cX, int32_t cY, int32_t cZ, int32_t cA, int32_t 
             pTSprite->ang = fix16_to_int(gViewSpritePredictLoc.ang);
             pTSprite->sectnum = gViewSpritePredictSector;
         }
-        else if (netPredictActive())
+        else if (netPredictActive() && !predictedProjectile)
         {
             netPredictInterpolateSprite(nSprite, pTSprite);
         }
-        else if (interpolateView && TestBitString(gInterpolateSprite, nSprite) && !(pTSprite->flags&512))
+        else if (!predictedProjectile && interpolateView && TestBitString(gInterpolateSprite, nSprite) && !(pTSprite->flags&512))
         {
             LOCATION *pPrevLoc = &gPrevSpriteLoc[nSprite];
             pTSprite->x = interpolate(pPrevLoc->x, pTSprite->x, gInterpolate);
@@ -4006,7 +4039,7 @@ void viewProcessSprites(int32_t cX, int32_t cY, int32_t cZ, int32_t cA, int32_t 
             if (pXSector && pXSector->color)
                 viewApplyFloorPal(pTSprite, pSector->floorpal);
 
-            if (pTSprite->type < kThingBase || pTSprite->type >= kThingMax || !gSpriteHit[nXSprite].florhit) {
+            if (!predictedProjectile && (pTSprite->type < kThingBase || pTSprite->type >= kThingMax || !gSpriteHit[nXSprite].florhit)) {
                 if ((pTSprite->flags & kPhysMove) && getflorzofslope(pTSprite->sectnum, pTSprite->x, pTSprite->y) >= cZ)
                     viewAddEffect(nTSprite, kViewEffectShadow);
             }

@@ -90,27 +90,13 @@ SEQINST siFloor[kMaxXSectors];
 SEQINST siSprite[kMaxXSprites];
 SEQINST siMasked[kMaxXWalls];
 
-void UpdateSprite(int nXSprite, SEQFRAME *pFrame)
+template <typename Sprite>
+static void applySpriteFrame(Sprite *pSprite, SEQFRAME const *pFrame, int nScale, int tile, int palette)
 {
-    dassert(nXSprite > 0 && nXSprite < kMaxXSprites);
-    int nSprite = xsprite[nXSprite].reference;
-    dassert(nSprite >= 0 && nSprite < kMaxSprites);
-    spritetype *pSprite = &sprite[nSprite];
-    dassert(pSprite->extra == nXSprite);
-    
-    int nScale = xsprite[nXSprite].scale; // SEQ size scaling
-
-    if (pSprite->flags & kPhysGravity)
-    {
-        if (tilesiz[pSprite->picnum].y != tilesiz[seqGetTile(pFrame)].y || picanm[pSprite->picnum].yofs != picanm[seqGetTile(pFrame)].yofs
-            || (pFrame->yrepeat && pFrame->yrepeat != pSprite->yrepeat))
-            pSprite->flags |= kPhysFalling;
-    }
-
-    pSprite->picnum = seqGetTile(pFrame);
+    pSprite->picnum = tile;
 
     if (pFrame->pal)
-        pSprite->pal = seqGetPal(pFrame);
+        pSprite->pal = palette;
 
     pSprite->shade = pFrame->shade;
 
@@ -176,6 +162,58 @@ void UpdateSprite(int nXSprite, SEQFRAME *pFrame)
     else
         pSprite->flags &= ~kHitagFlipY;
 
+}
+
+void UpdateSprite(int nXSprite, SEQFRAME *pFrame)
+{
+    dassert(nXSprite > 0 && nXSprite < kMaxXSprites);
+    int nSprite = xsprite[nXSprite].reference;
+    dassert(nSprite >= 0 && nSprite < kMaxSprites);
+    spritetype *pSprite = &sprite[nSprite];
+    dassert(pSprite->extra == nXSprite);
+
+    int nScale = xsprite[nXSprite].scale; // SEQ size scaling
+
+    if (pSprite->flags & kPhysGravity)
+    {
+        if (tilesiz[pSprite->picnum].y != tilesiz[seqGetTile(pFrame)].y || picanm[pSprite->picnum].yofs != picanm[seqGetTile(pFrame)].yofs
+            || (pFrame->yrepeat && pFrame->yrepeat != pSprite->yrepeat))
+            pSprite->flags |= kPhysFalling;
+    }
+
+    applySpriteFrame(pSprite, pFrame, nScale, seqGetTile(pFrame), seqGetPal(pFrame));
+}
+
+void seqApplyProjectileFrame(uspritetype &appearance, int sequenceId, int elapsed)
+{
+    auto *entry = gSysRes.Lookup(sequenceId, "SEQ");
+    if (!entry || gSysRes.Size(entry) < int(sizeof(Seq))) return;
+    auto const *sequence = static_cast<Seq const *>(gSysRes.Load(entry));
+    if (memcmp(sequence->signature, "SEQ\x1a", 4) != 0 || (sequence->version & 0xff00) != 0x300 ||
+        sequence->ticksPerFrame <= 0 || sequence->nFrames <= 0 ||
+        sequence->nFrames > (gSysRes.Size(entry) - int(sizeof(Seq))) / int(sizeof(SEQFRAME))) return;
+
+    int frameIndex = max(0, elapsed - 1) / sequence->ticksPerFrame;
+    if (frameIndex >= sequence->nFrames)
+    {
+        if (sequence->flags & 1) frameIndex %= sequence->nFrames;
+        else if (sequence->flags & 2)
+        {
+            appearance.cstat |= CSTAT_SPRITE_INVISIBLE;
+            return;
+        }
+        else frameIndex = sequence->nFrames - 1;
+    }
+    auto frame = sequence->frames[frameIndex];
+    if (!(sequence->version & 0xff))
+    {
+        frame.tile2 = 0;
+#ifdef NOONE_EXTENSIONS
+        frame.pal2 = 0;
+#endif
+    }
+    int const tile = seqGetTile(&frame);
+    if (unsigned(tile) < kMaxTiles) applySpriteFrame(&appearance, &frame, 0, tile, seqGetPal(&frame));
 }
 
 void UpdateWall(int nXWall, SEQFRAME *pFrame)

@@ -262,6 +262,8 @@ void WeaponPrecache(void)
     }
 }
 
+void UpdateAimVector(PLAYER *player, uspritetype const *shooter = nullptr);
+
 namespace
 {
 struct WeaponSound { int id, channel; };
@@ -270,6 +272,24 @@ constexpr int kMaxShotgunBarrels = 4;
 constexpr WeaponSound kTommyBlast{431, -1}, kFlareBlast{420, 2}, kNapalmBlast{480, 2};
 constexpr WeaponSound kTeslaBlast{470, 1}, kTeslaChargedBlast{471, 1}, kTeslaAltBlast{471, 2};
 constexpr WeaponSound kThrowSound{455, 1}, kLeechThrowSound{455, 2}, kLeechBlast{494, 2}, kVoodooAltSound{461, 2};
+
+struct TeslaMissile
+{
+    int offset, type, ammo;
+    WeaponSound sound;
+    int visibility, flash;
+};
+constexpr TeslaMissile teslaMissiles[] = {
+    {0, kMissileTeslaRegular, 1, kTeslaBlast, 20, 1},
+    {-140, kMissileTeslaRegular, 1, kTeslaBlast, 30, 1},
+    {140, kMissileTeslaRegular, 1, kTeslaBlast, 30, 1},
+    {0, kMissileTeslaAlt, 35, kTeslaChargedBlast, 40, 1},
+    {-140, kMissileTeslaAlt, 35, kTeslaChargedBlast, 50, 1},
+    {140, kMissileTeslaAlt, 35, kTeslaChargedBlast, 50, 1},
+};
+
+constexpr int muzzleOffset(int trigger, int spacing) { return trigger == 2 ? -spacing : trigger == 3 ? spacing : 0; }
+int throwSpeed(int power) { return mulscale16(power, 0x177777) + 0x66666; }
 
 constexpr WeaponSound shotgunBlast(int barrels) { return {barrels == 1 ? 411 : 412, 2}; }
 
@@ -291,6 +311,7 @@ struct PredictedWeapon
 {
     int weapon = kWeaponNone, qav = -1, timer = 0, state = 0;
     int callback = -1, ammo = 0;
+    int throwTicks = 0, throwPower = 0;
     bool loop = false, valid = false;
 } predictedWeapon;
 
@@ -465,6 +486,27 @@ void predictDischarge(PLAYER *player, WeaponSound sound, int cost, bool replay)
     predictWeaponSound(player, sound, replay);
 }
 
+void predictProjectile(PLAYER const &player, int type, int offset = 0, int speed = 0, int slopeOffset = 0, int angle = -1)
+{
+    if (!netPredictProjectileActive() || netCoopPlayerIsDowned(player.nPlayer) || netCoopPlayerIsSpectator(player.nPlayer)) return;
+    uspritetype shooter;
+    int height, slope;
+    vec3_t velocity;
+    if (!viewPredictionWeaponPose(player, shooter, height, slope, velocity)) return;
+    vec3_t direction = {0, 0, slope + slopeOffset};
+    if (type >= kMissileBase && type < kMissileMax)
+    {
+        // Autoaim is a read-only query on the snapshot's targets. Compute it
+        // on a copy so speculative aiming does not alter the received player.
+        PLAYER aimPlayer = player;
+        aimPlayer.zWeapon = height;
+        aimPlayer.slope = slope;
+        UpdateAimVector(&aimPlayer, &shooter);
+        direction = {aimPlayer.aim.dx, aimPlayer.aim.dy, aimPlayer.aim.dz};
+    }
+    actPredictProjectile(shooter, height, offset, type, direction, velocity, speed, angle);
+}
+
 void predictWeaponCallback(PLAYER *player, int trigger, bool replay)
 {
     // Predict the cue from the callback argument without running its gameplay code.
@@ -480,22 +522,64 @@ void predictWeaponCallback(PLAYER *player, int trigger, bool replay)
         predictDischarge(player, kTommyBlast, dual ? 2 : 1, replay);
     }
     else if (callback == nClientFireFlare || callback == nClientAltFireFlare)
-        predictDischarge(player, kFlareBlast, callback == nClientAltFireFlare ? 8 : 1, replay);
-    else if (callback == nClientFireTesla && trigger <= 6)
     {
-        const bool charged = trigger > 3 && predictedHasAmmo(35);
-        predictDischarge(player, charged ? kTeslaChargedBlast : kTeslaBlast, charged ? 35 : 1, replay);
+        const bool alt = callback == nClientAltFireFlare;
+        if (predictedHasAmmo(1))
+            predictProjectile(*player, alt ? kMissileFlareAlt : kMissileFlareRegular, muzzleOffset(trigger, 120));
+        predictDischarge(player, kFlareBlast, callback == nClientAltFireFlare ? 8 : 1, replay);
+    }
+    else if (callback == nClientFireTesla && unsigned(trigger - 1) < ARRAY_SIZE(teslaMissiles))
+    {
+        auto const &requested = teslaMissiles[trigger - 1];
+        auto const &shot = predictedHasAmmo(requested.ammo) ? requested : teslaMissiles[0];
+        if (predictedHasAmmo(1)) predictProjectile(*player, shot.type, shot.offset);
+        predictDischarge(player, shot.sound, shot.ammo, replay);
     }
     else if (callback == nClientAltFireTesla)
+    {
+        if (predictedHasAmmo(1)) predictProjectile(*player, kMissileTeslaAlt);
         predictDischarge(player, kTeslaAltBlast, 35, replay);
+    }
     else if (callback == nClientFireNapalm || callback == nClientFireNapalm2)
+    {
+        if (predictedHasAmmo(1))
+        {
+            if (callback == nClientFireNapalm2)
+            {
+                predictProjectile(*player, kMissileFireballNapalm, -120);
+                predictProjectile(*player, kMissileFireballNapalm, 120);
+            }
+            else predictProjectile(*player, kMissileFireballNapalm, muzzleOffset(trigger, 50));
+        }
         predictDischarge(player, kNapalmBlast, callback == nClientFireNapalm2 ? 2 : 1, replay);
+    }
+    else if (callback == nClientAltFireNapalm && predictedHasAmmo(1))
+    {
+        predictProjectile(*player, kThingNapalmBall, 0, throwSpeed(0x8000), -4730);
+        if (!gInfiniteAmmo) predictedWeapon.ammo = max(0, predictedWeapon.ammo - 12);
+    }
+    else if (callback == nClientFireSpray && predictedHasAmmo(1))
+    {
+        predictProjectile(*player, kMissileFlameSpray);
+        if (!gInfiniteAmmo) predictedWeapon.ammo = max(0, predictedWeapon.ammo - 4);
+    }
+    else if (callback == nClientFireLifeLeech && CheckAmmo(player, 8, 1))
+    {
+        predictProjectile(*player, kMissileLifeLeechRegular, 0, 0, 0, trigger == 2 ? 1024 : 0);
+        if (!gInfiniteAmmo) predictedWeapon.ammo = max(0, predictedWeapon.ammo - 1);
+    }
     else if (callback == nClientThrowCan || callback == nClientThrowBundle ||
              callback == nClientThrowProx || callback == nClientThrowRemote)
+    {
+        const int type = callback == nClientThrowCan ? kThingArmedSpray : callback == nClientThrowBundle ? kThingArmedTNTBundle
+            : callback == nClientThrowProx ? kThingArmedProxBomb : kThingArmedRemoteBomb;
+        predictProjectile(*player, type, 0, throwSpeed(predictedWeapon.throwPower), -9460);
+        predictedWeapon.throwPower = 0;
         predictWeaponSound(player, kThrowSound, replay);
+    }
 }
 
-void predictedWeaponSounds(PLAYER *player, int start, int end, bool replay)
+void predictedWeaponFrames(PLAYER *player, int start, int end, bool replay)
 {
     const int qavIndex = predictedWeapon.qav;
     if (unsigned(qavIndex) >= kQAVEnd) return;
@@ -525,7 +609,7 @@ void predictedWeaponStart(PLAYER *player, int qav, bool replay, int callback = -
     predictedWeapon.callback = callback;
     predictedWeapon.timer = max(0, weaponQAV[qav]->at10 - kTicsPerFrame);
     predictedWeapon.loop = loop;
-    predictedWeaponSounds(player, -kTicsPerFrame, 0, replay);
+    predictedWeaponFrames(player, -kTicsPerFrame, 0, replay);
 }
 }
 
@@ -541,6 +625,8 @@ void WeaponPredictReset(PLAYER const *player, uint32_t acknowledged)
     predictedWeapon.callback = player->qavCallback;
     predictedWeapon.ammo = unsigned(player->weaponAmmo) < ARRAY_SIZE(player->ammoCount)
         ? player->ammoCount[player->weaponAmmo] : INT_MAX;
+    predictedWeapon.throwPower = player->throwPower;
+    predictedWeapon.throwTicks = clamp(int32_t(uint32_t(gFrameClock) - uint32_t(player->throwTime)), 0, 240);
     predictedWeapon.loop = player->qavLoop;
     predictedWeapon.valid = true;
 }
@@ -608,7 +694,7 @@ void WeaponPredictCommand(PLAYER *player, GINPUT const &input, bool replay, uint
     if (w.qav >= 0 && w.qav < kQAVEnd && weaponQAV[w.qav] && w.timer > 0)
     {
         const int elapsed = weaponQAV[w.qav]->at10 - w.timer;
-        predictedWeaponSounds(player, elapsed - kTicsPerFrame, elapsed, replay);
+        predictedWeaponFrames(player, elapsed - kTicsPerFrame, elapsed, replay);
         w.timer -= kTicsPerFrame;
     }
     if (w.loop)
@@ -628,15 +714,19 @@ void WeaponPredictCommand(PLAYER *player, GINPUT const &input, bool replay, uint
         return;
     }
     w.timer = max(0, w.timer);
-    // Throw charging is presentation only. Fuses and projectile creation remain
-    // entirely on the server, including a server rejection after a correction.
+    if ((w.weapon == kWeaponTNT && w.state == 6) || (w.weapon == kWeaponSprayCan && w.state == 7) ||
+        (w.weapon == kWeaponProxyTNT && w.state == 9) || (w.weapon == kWeaponRemoteTNT && w.state == 13))
+    {
+        w.throwTicks = min(w.throwTicks + kTicsPerFrame, 240);
+        w.throwPower = divscale16(w.throwTicks, 240);
+    }
     if (w.weapon == kWeaponTNT)
     {
         if (w.state == 4) { if (!secondary || primary) w.state = 5; return; }
         if (w.state == 5)
         {
             if (secondary) { w.state = 1; predictedWeaponStart(player, 22, replay); }
-            else if (primary) w.state = 6;
+            else if (primary) { w.state = 6; w.throwTicks = 0; }
             return;
         }
         if (w.state == 6) { if (!primary) { w.state = 1; predictedWeaponStart(player, 23, replay, nClientThrowBundle); } return; }
@@ -647,7 +737,7 @@ void WeaponPredictCommand(PLAYER *player, GINPUT const &input, bool replay, uint
         if (w.state == 6)
         {
             if (secondary) { w.state = 3; predictedWeaponStart(player, 13, replay); }
-            else if (primary) w.state = 7;
+            else if (primary) { w.state = 7; w.throwTicks = 0; }
             return;
         }
         if (w.state == 7) { if (!primary) { w.state = 1; predictedWeaponStart(player, 14, replay, nClientThrowCan); } return; }
@@ -681,16 +771,20 @@ void WeaponPredictCommand(PLAYER *player, GINPUT const &input, bool replay, uint
     {
     case kWeaponPitchfork: predictedWeaponStart(player, 2, replay); break;
     case kWeaponSprayCan:
-        if (w.state == 3) { w.state = secondary ? 5 : 4; predictedWeaponStart(player, secondary ? 12 : 10, replay, -1, primary); }
+        if (w.state == 3)
+        {
+            w.state = secondary ? 5 : 4;
+            predictedWeaponStart(player, secondary ? 12 : 10, replay, primary ? nClientFireSpray : -1, primary);
+        }
         break;
     case kWeaponTNT:
-        if (w.state == 3) { w.state = secondary ? 4 : 6; predictedWeaponStart(player, 21, replay); }
+        if (w.state == 3) { w.state = secondary ? 4 : 6; w.throwTicks = 0; predictedWeaponStart(player, 21, replay); }
         break;
     case kWeaponProxyTNT:
-        if (w.state == 7) { w.state = secondary ? 8 : 9; predictedWeaponStart(player, secondary ? 28 : 27, replay); }
+        if (w.state == 7) { w.state = secondary ? 8 : 9; w.throwTicks = 0; predictedWeaponStart(player, secondary ? 28 : 27, replay); }
         break;
     case kWeaponRemoteTNT:
-        if (w.state == 10) { w.state = secondary ? 11 : 13; predictedWeaponStart(player, secondary ? 38 : 36, replay); }
+        if (w.state == 10) { w.state = secondary ? 11 : 13; w.throwTicks = 0; predictedWeaponStart(player, secondary ? 38 : 36, replay); }
         else if (w.state == 11 && primary) { w.state = 12; predictedWeaponStart(player, 40, replay); }
         break;
     case kWeaponShotgun:
@@ -735,12 +829,13 @@ void WeaponPredictCommand(PLAYER *player, GINPUT const &input, bool replay, uint
         if (primary || (gGameOptions.nGameType <= kGameTypeCoop && !predictedHasAmmo(1) && player->pXSprite->health < (25 << 4)))
         {
             predictWeaponSound(player, kLeechBlast, replay);
-            predictedWeaponStart(player, 116, replay);
+            predictedWeaponStart(player, 116, replay, nClientFireLifeLeech);
         }
         else
         {
             predictedWeaponStart(player, 119, replay);
             predictWeaponSound(player, kLeechThrowSound, replay);
+            predictProjectile(*player, kThingDroppedLifeLeech, 0, 0x19999, -4730);
             w.state = -1;
         }
         break;
@@ -850,17 +945,17 @@ WEAPONTRACK gWeaponTrack[] = {
     { 0x6000, 0x6000, 0x71, 0x55, 0, false },
 };
 
-void UpdateAimVector(PLAYER * pPlayer)
+void UpdateAimVector(PLAYER *pPlayer, uspritetype const *shooter)
 {
     short nSprite;
     spritetype *pSprite;
     dassert(pPlayer != NULL);
-    spritetype *pPSprite = pPlayer->pSprite;
+    auto const *pPSprite = shooter ? shooter : reinterpret_cast<uspriteptr_t>(pPlayer->pSprite);
     // Hitscan autoaim must select the same historical targets as the trace.
     // Restore before weapon callbacks can apply damage or spawn projectiles.
     bool const hitscanWeapon = pPlayer->curWeapon == kWeaponPitchfork || pPlayer->curWeapon == kWeaponShotgun
         || pPlayer->curWeapon == kWeaponTommy || pPlayer->curWeapon == kWeaponBeast;
-    NetLagCompensationScope lagCompensation(hitscanWeapon ? pPSprite : nullptr);
+    NetLagCompensationScope lagCompensation(hitscanWeapon ? pPlayer->pSprite : nullptr);
     int x = pPSprite->x;
     int y = pPSprite->y;
     int z = pPlayer->zWeapon;
@@ -881,7 +976,7 @@ void UpdateAimVector(PLAYER * pPlayer)
         for (nSprite = headspritestat[kStatDude]; nSprite >= 0; nSprite = nextspritestat[nSprite])
         {
             pSprite = &sprite[nSprite];
-            if (pSprite == pPSprite)
+            if (pSprite->index == pPSprite->index)
                 continue;
             if (!gGameOptions.bFriendlyFire && IsTargetTeammate(pPlayer, pSprite))
                 continue;
@@ -1629,7 +1724,7 @@ void FireSpray(int, PLAYER *pPlayer)
 void ThrowCan(int, PLAYER *pPlayer)
 {
     sfxKill3DSound(pPlayer->pSprite, -1, 441);
-    int nSpeed = mulscale16(pPlayer->throwPower, 0x177777)+0x66666;
+    int nSpeed = throwSpeed(pPlayer->throwPower);
     playWeaponSound(pPlayer, kThrowSound);
     spritetype *pSprite = playerFireThing(pPlayer, 0, -9460, kThingArmedSpray, nSpeed);
     if (pSprite)
@@ -1670,7 +1765,7 @@ void ExplodeCan(int, PLAYER *pPlayer)
 void ThrowBundle(int, PLAYER *pPlayer)
 {
     sfxKill3DSound(pPlayer->pSprite, 16, -1);
-    int nSpeed = mulscale16(pPlayer->throwPower, 0x177777)+0x66666;
+    int nSpeed = throwSpeed(pPlayer->throwPower);
     playWeaponSound(pPlayer, kThrowSound);
     spritetype *pSprite = playerFireThing(pPlayer, 0, -9460, kThingArmedTNTBundle, nSpeed);
     int nXSprite = pSprite->extra;
@@ -1704,7 +1799,7 @@ void ExplodeBundle(int, PLAYER *pPlayer)
 
 void ThrowProx(int, PLAYER *pPlayer)
 {
-    int nSpeed = mulscale16(pPlayer->throwPower, 0x177777)+0x66666;
+    int nSpeed = throwSpeed(pPlayer->throwPower);
     playWeaponSound(pPlayer, kThrowSound);
     spritetype *pSprite = playerFireThing(pPlayer, 0, -9460, kThingArmedProxBomb, nSpeed);
     evPost(pSprite->index, 3, 240, kCmdOn, pPlayer->nSprite);
@@ -1721,7 +1816,7 @@ void DropProx(int, PLAYER *pPlayer)
 
 void ThrowRemote(int, PLAYER *pPlayer)
 {
-    int nSpeed = mulscale16(pPlayer->throwPower, 0x177777)+0x66666;
+    int nSpeed = throwSpeed(pPlayer->throwPower);
     playWeaponSound(pPlayer, kThrowSound);
     spritetype *pSprite = playerFireThing(pPlayer, 0, -9460, kThingArmedRemoteBomb, nSpeed);
     int nXSprite = pSprite->extra;
@@ -1937,16 +2032,7 @@ void AltFireSpread2(int nTrigger, PLAYER *pPlayer)
 
 void FireFlare(int nTrigger, PLAYER *pPlayer)
 {
-    int offset = 0;
-    switch (nTrigger)
-    {
-    case 2:
-        offset = -120;
-        break;
-    case 3:
-        offset = 120;
-        break;
-    }
+    int offset = muzzleOffset(nTrigger, 120);
     playerFireMissile(pPlayer, offset, pPlayer->aim.dx, pPlayer->aim.dy, pPlayer->aim.dz, kMissileFlareRegular);
     UseAmmo(pPlayer, 1, 1);
     playWeaponSound(pPlayer, kFlareBlast);
@@ -1956,16 +2042,7 @@ void FireFlare(int nTrigger, PLAYER *pPlayer)
 
 void AltFireFlare(int nTrigger, PLAYER *pPlayer)
 {
-    int offset = 0;
-    switch (nTrigger)
-    {
-    case 2:
-        offset = -120;
-        break;
-    case 3:
-        offset = 120;
-        break;
-    }
+    int offset = muzzleOffset(nTrigger, 120);
     playerFireMissile(pPlayer, offset, pPlayer->aim.dx, pPlayer->aim.dy, pPlayer->aim.dz, kMissileFlareAlt);
     UseAmmo(pPlayer, 1, 8);
     playWeaponSound(pPlayer, kFlareBlast);
@@ -2134,35 +2211,15 @@ void DropVoodoo(int nTrigger, PLAYER *pPlayer)
     }
 }
 
-struct TeslaMissile
-{
-    int at0; // offset
-    int at4; // id
-    int at8; // ammo use
-    WeaponSound sound;
-    int at10; // light
-    int at14; // weapon flash
-};
-
 void FireTesla(int nTrigger, PLAYER *pPlayer)
 {
-    TeslaMissile teslaMissile[6] = 
+    if (unsigned(nTrigger - 1) < ARRAY_SIZE(teslaMissiles))
     {
-        { 0, 306, 1, kTeslaBlast, 20, 1 },
-        { -140, 306, 1, kTeslaBlast, 30, 1 },
-        { 140, 306, 1, kTeslaBlast, 30, 1 },
-        { 0, 302, 35, kTeslaChargedBlast, 40, 1 },
-        { -140, 302, 35, kTeslaChargedBlast, 50, 1 },
-        { 140, 302, 35, kTeslaChargedBlast, 50, 1 },
-    };
-    if (nTrigger > 0 && nTrigger <= 6)
-    {
-        nTrigger--;
-        TeslaMissile *pMissile = &teslaMissile[nTrigger];
-        if (!checkAmmo2(pPlayer, 7, pMissile->at8))
+        auto const *pMissile = &teslaMissiles[nTrigger - 1];
+        if (!checkAmmo2(pPlayer, 7, pMissile->ammo))
         {
-            pMissile = &teslaMissile[0];
-            if (!checkAmmo2(pPlayer, 7, pMissile->at8))
+            pMissile = &teslaMissiles[0];
+            if (!checkAmmo2(pPlayer, 7, pMissile->ammo))
             {
                 pPlayer->weaponState = -1;
                 pPlayer->weaponQav = 76;
@@ -2170,11 +2227,11 @@ void FireTesla(int nTrigger, PLAYER *pPlayer)
                 return;
             }
         }
-        playerFireMissile(pPlayer, pMissile->at0, pPlayer->aim.dx, pPlayer->aim.dy, pPlayer->aim.dz, pMissile->at4);
-        UseAmmo(pPlayer, pPlayer->weaponAmmo, pMissile->at8);
+        playerFireMissile(pPlayer, pMissile->offset, pPlayer->aim.dx, pPlayer->aim.dy, pPlayer->aim.dz, pMissile->type);
+        UseAmmo(pPlayer, pPlayer->weaponAmmo, pMissile->ammo);
         playWeaponSound(pPlayer, pMissile->sound);
-        pPlayer->visibility = pMissile->at10;
-        pPlayer->flashEffect = pMissile->at14;
+        pPlayer->visibility = pMissile->visibility;
+        pPlayer->flashEffect = pMissile->flash;
     }
 }
 
@@ -2190,16 +2247,7 @@ void AltFireTesla(int nTrigger, PLAYER *pPlayer)
 
 void FireNapalm(int nTrigger, PLAYER *pPlayer)
 {
-    int offset = 0;
-    switch (nTrigger)
-    {
-    case 2:
-        offset = -50;
-        break;
-    case 3:
-        offset = 50;
-        break;
-    }
+    int offset = muzzleOffset(nTrigger, 50);
     playerFireMissile(pPlayer, offset, pPlayer->aim.dx, pPlayer->aim.dy, pPlayer->aim.dz, kMissileFireballNapalm);
     playWeaponSound(pPlayer, kNapalmBlast);
     UseAmmo(pPlayer, 4, 1);
@@ -2220,7 +2268,7 @@ void AltFireNapalm(int nTrigger, PLAYER *pPlayer)
 {
     UNREFERENCED_PARAMETER(nTrigger);
     char UNUSED(bAkimbo) = powerupCheck(pPlayer, kPwUpTwoGuns);
-    int nSpeed = mulscale16(0x8000, 0x177777)+0x66666;
+    int nSpeed = throwSpeed(0x8000);
     spritetype *pMissile = playerFireThing(pPlayer, 0, -4730, kThingNapalmBall, nSpeed);
     if (pMissile)
     {
@@ -2243,7 +2291,7 @@ void FireLifeLeech(int nTrigger, PLAYER *pPlayer)
     int r1 = Random2(2000);
     int r2 = Random2(2000);
     int r3 = Random2(1000);
-    spritetype *pMissile = playerFireMissile(pPlayer, 0, pPlayer->aim.dx+r1, pPlayer->aim.dy+r2, pPlayer->aim.dz+r3, 315);
+    spritetype *pMissile = playerFireMissile(pPlayer, 0, pPlayer->aim.dx+r1, pPlayer->aim.dy+r2, pPlayer->aim.dz+r3, kMissileLifeLeechRegular);
     if (pMissile)
     {
         XSPRITE *pXSprite = &xsprite[pMissile->extra];

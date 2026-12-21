@@ -212,20 +212,21 @@ int32_t A_GetHitscanRange(int spriteNum)
     return (FindDistance2D(hitData.x - SX(spriteNum), hitData.y - SY(spriteNum)));
 }
 
-static int A_FindTargetSprite(const spritetype *pSprite, int projAng, int projecTile)
+static int A_FindTargetSprite(const spritetype *pSprite, int projAng, int projecTile, DukePlayer_t const* predicted = nullptr)
 {
     static int const aimstats[] = {
         STAT_PLAYER, STAT_DUMMYPLAYER, STAT_ACTOR, STAT_ZOMBIEACTOR
     };
 
     int const playerNum = pSprite->picnum == APLAYER ? P_GetP(pSprite) : -1;
+    auto const* player = predicted ? predicted : playerNum >= 0 ? g_player[playerNum].ps : nullptr;
 
-    if (playerNum != -1)
+    if (player)
     {
-        if (!g_player[playerNum].ps->auto_aim && (!RRRA || projecTile != RPG2) && (!REALITY || projecTile != DN64TILE2606))
+        if (!player->auto_aim && (!RRRA || projecTile != RPG2) && (!REALITY || projecTile != DN64TILE2606))
             return -1;
 
-        if (g_player[playerNum].ps->auto_aim == 2)
+        if (player->auto_aim == 2)
         {
             switch (DYNAMICTILEMAP(projecTile))
             {
@@ -244,10 +245,13 @@ static int A_FindTargetSprite(const spritetype *pSprite, int projAng, int projec
         }
     }
 
-    int const spriteAng = pSprite->ang;
+    int const spriteAng = predicted ? fix16_to_int(predicted->q16ang) : int(pSprite->ang);
+    vec3_t const origin = predicted ? vec3_t{ predicted->pos.x, predicted->pos.y, predicted->pos.z + PHEIGHT }
+                                   : pSprite->xyz;
+    int const originSector = predicted ? predicted->cursectnum : int(pSprite->sectnum);
 
-    int isShrinker = (!RR && pSprite->picnum == APLAYER && g_player[playerNum].ps->curr_weapon == SHRINKER_WEAPON);
-    int isFreezer  = (!RR && !REALITY && pSprite->picnum == APLAYER && g_player[playerNum].ps->curr_weapon == FREEZE_WEAPON);
+    int isShrinker = (!RR && player && player->curr_weapon == SHRINKER_WEAPON);
+    int isFreezer  = (!RR && !REALITY && player && player->curr_weapon == FREEZE_WEAPON);
 
     if (WW2GI)
     {
@@ -269,6 +273,8 @@ static int A_FindTargetSprite(const spritetype *pSprite, int projAng, int projec
 
         for (bssize_t spriteNum=headspritestat[aimstats[k]]; spriteNum >= 0; spriteNum=nextspritestat[spriteNum])
         {
+            if (predicted && pSprite == &sprite[spriteNum])
+                continue;
             if ((sprite[spriteNum].xrepeat > 0 && sprite[spriteNum].extra >= 0 &&
                  (sprite[spriteNum].cstat & (257 + 32768)) == 257) &&
                 (A_CheckEnemySprite(&sprite[spriteNum]) || k < 2))
@@ -286,7 +292,7 @@ static int A_FindTargetSprite(const spritetype *pSprite, int projAng, int projec
                         continue;
                 }
 
-                vec2_t const vd = { (SX(spriteNum) - pSprite->x), (SY(spriteNum) - pSprite->y) };
+                vec2_t const vd = { SX(spriteNum) - origin.x, SY(spriteNum) - origin.y };
 
                 if ((d1.y * vd.x <= d1.x * vd.y) && (d2.y * vd.x >= d2.x * vd.y))
                 {
@@ -296,9 +302,9 @@ static int A_FindTargetSprite(const spritetype *pSprite, int projAng, int projec
                     {
                         int onScreen = 1;
 
-                        if (pSprite->picnum == APLAYER)
+                        if (player)
                         {
-                            const DukePlayer_t *const ps = g_player[P_GetP(pSprite)].ps;
+                            auto const* ps = player;
                             if (REALITY && ps->auto_aim != 4)
                             {
                                 float const viewang = RT_GetAngle(fix16_to_float(ps->q16horiz + ps->q16horizoff - F16(100)), 128.f) * 1024.f / fPI;
@@ -307,12 +313,12 @@ static int A_FindTargetSprite(const spritetype *pSprite, int projAng, int projec
                                 onScreen = abs(targetang - viewang) < projAng;
                             }
                             else
-                                onScreen = (klabs(scale(SZ(spriteNum)-pSprite->z,10,spriteDist)-fix16_to_int(ps->q16horiz+ps->q16horizoff-F16(100))) < 100);
+                                onScreen = (klabs(scale(SZ(spriteNum)-origin.z,10,spriteDist)-fix16_to_int(ps->q16horiz+ps->q16horizoff-F16(100))) < 100);
                         }
 
                         int const zOffset = (!RR && ((!REALITY && PN(spriteNum) == ORGANTIC) || PN(spriteNum) == ROTATEGUN)) ? 0 : ZOFFSET5;
                         int const canSee = cansee(SX(spriteNum), SY(spriteNum), SZ(spriteNum) - zOffset, SECT(spriteNum),
-                                                  pSprite->x, pSprite->y, pSprite->z - ZOFFSET5, pSprite->sectnum);
+                                                  origin.x, origin.y, origin.z - ZOFFSET5, originSector);
 
                         if (onScreen && canSee)
                         {
@@ -351,7 +357,8 @@ static int32_t safeFindDistance2D(int x, int y)
 //  1: do sprite center adjustment (cen-=(8<<8)) for GREENSLIME or ROTATEGUN
 //  2: do auto getangle only if not RECON (if clear, do unconditionally)
 static int GetAutoAimAng(int spriteNum, int playerNum, int projecTile, int zAdjust, int aimFlags,
-                               const vec3_t *startPos, int projVel, int32_t *pZvel, int *pAng)
+                       const vec3_t *startPos, int projVel, int32_t *pZvel, int *pAng,
+                       DukePlayer_t const* predicted = nullptr)
 {
     int returnSprite = -1;
     int aimang;
@@ -360,6 +367,8 @@ static int GetAutoAimAng(int spriteNum, int playerNum, int projecTile, int zAdju
 
     if (projecTile == DN64TILE2606)
         aimang = 192;
+    else if (predicted)
+        aimang = predicted->auto_aim == 3 ? AUTO_AIM_ANGLE << 1 : AUTO_AIM_ANGLE;
     else
     {
         Gv_SetVar(g_aimAngleVarID, (g_player[playerNum].ps->auto_aim == 3 && (!RRRA || projecTile != RPG2)) ? AUTO_AIM_ANGLE<<1 : AUTO_AIM_ANGLE, spriteNum, playerNum);
@@ -369,7 +378,7 @@ static int GetAutoAimAng(int spriteNum, int playerNum, int projecTile, int zAdju
         aimang = Gv_GetVar(g_aimAngleVarID, spriteNum, playerNum);
     }
     if (aimang > 0)
-        returnSprite = A_FindTargetSprite(&sprite[spriteNum], aimang, projecTile);
+        returnSprite = A_FindTargetSprite(&sprite[spriteNum], aimang, projecTile, predicted);
 
     if (returnSprite >= 0)
     {
@@ -380,7 +389,8 @@ static int GetAutoAimAng(int spriteNum, int playerNum, int projecTile, int zAdju
             ((pSprite->picnum >= GREENSLIME && pSprite->picnum <= GREENSLIME + 7) || pSprite->picnum == ROTATEGUN))
             zCenter -= ZOFFSET3;
 
-        int spriteDist = safeldist(g_player[playerNum].ps->i, &sprite[returnSprite]);
+        int const spriteDist = predicted ? max(1, ldist(&predicted->pos, pSprite))
+                                         : safeldist(g_player[playerNum].ps->i, pSprite);
         *pZvel         = tabledivide32_noinline((pSprite->z - startPos->z - zCenter) * projVel, spriteDist);
 
         if (!(aimFlags&2) || sprite[returnSprite].picnum != RECON)
@@ -571,6 +581,29 @@ static int Proj_CheckBlood(vec3_t const *const srcVect, hitdata_t const *const h
         return 1;
 
     return 0;
+}
+
+static vec3_t P_RocketMuzzle(vec3_t pos, int angle)
+{
+    pos.x += sintable[(348 + angle + 512) & 2047] / 448;
+    pos.y += sintable[(348 + angle) & 2047] / 448;
+    pos.z -= ZOFFSET;
+    return pos;
+}
+
+static vec3_t P_ShrinkerMuzzle(vec3_t pos, int angle)
+{
+    pos.x += sintable[(1024 + angle) & 2047] >> 12;
+    pos.y += sintable[(512 + angle) & 2047] >> 12;
+    pos.z += 2 << 8;
+    return pos;
+}
+
+static vec2_t P_DevastatorMuzzleOffset(int angle, bool left)
+{
+    int const dx = sintable[angle & 2047];
+    int const dy = sintable[(angle + 1536) & 2047];
+    return left ? vec2_t{ -dx / 644, -dy / 644 } : vec2_t{ dx >> 8, dy >> 8 };
 }
 
 int A_Shoot(int const spriteNum, int projecTile)
@@ -1359,8 +1392,8 @@ growspark_rr:
                 vel <<= 1;
             }
 
-            int const returnSprite = A_InsertSprite(spriteSectnum, startPos.x + (sintable[(348 + shootAng + 512) & 2047] / 448),
-                                                    startPos.y + (sintable[(shootAng + 348) & 2047] / 448), startPos.z - (1 << 8),
+            vec3_t const muzzle = P_RocketMuzzle(startPos, shootAng);
+            int const returnSprite = A_InsertSprite(spriteSectnum, muzzle.x, muzzle.y, muzzle.z,
                                                     projecTile2, 0, 14, 14, shootAng, vel, Zvel, spriteNum, 4);
             spritetype *const pReturn = &sprite[returnSprite];
 
@@ -1478,16 +1511,9 @@ growspark_rr:
                 pReturn->ang += 16 - (krand2() & 31);
                 pReturn->zvel += 256 - (krand2() & 511);
 
-                if (g_player[playerNum].ps->hbomb_hold_delay)
-                {
-                    pReturn->x -= sintable[shootAng & 2047] / 644;
-                    pReturn->y -= sintable[(shootAng + 1024 + 512) & 2047] / 644;
-                }
-                else
-                {
-                    pReturn->x += sintable[shootAng & 2047] >> 8;
-                    pReturn->y += sintable[(shootAng + 1024 + 512) & 2047] >> 8;
-                }
+                auto const offset = P_DevastatorMuzzleOffset(shootAng, pPlayer->hbomb_hold_delay != 0);
+                pReturn->x += offset.x;
+                pReturn->y += offset.y;
                 pReturn->xrepeat >>= 1;
                 pReturn->yrepeat >>= 1;
             }
@@ -1611,8 +1637,8 @@ growspark_rr:
             else
                 Zvel = 0;
 
-            int const returnSprite = A_InsertSprite(spriteSectnum, startPos.x + (sintable[(512 + shootAng + 512) & 2047] >> 12),
-                                                    startPos.y + (sintable[(shootAng + 512) & 2047] >> 12), startPos.z + (2 << 8),
+            vec3_t const muzzle = P_ShrinkerMuzzle(startPos, shootAng);
+            int const returnSprite = A_InsertSprite(spriteSectnum, muzzle.x, muzzle.y, muzzle.z,
                                                     SHRINKSPARK, -16, 28, 28, shootAng, 768, Zvel, spriteNum, 4);
             sprite[returnSprite].cstat    = 128;
             sprite[returnSprite].clipdist = 32;
@@ -5721,6 +5747,89 @@ namespace
 constexpr int DukeShotgunFireFrame = 4;
 constexpr int DukeChaingunShotInterval = 3;
 
+uspritetype DukePipebombLaunch(DukePlayer_t const& player, uint32_t inputBits)
+{
+    bool const roll = player.on_ground && TEST_SYNC_KEY(inputBits, SK_CROUCH);
+    int const angle = fix16_to_int(player.q16ang);
+    int const pitch = fix16_to_int(player.q16horiz + player.q16horizoff - F16(100)) * 20;
+    uspritetype shot{};
+    shot.xyz = { player.pos.x + (sintable[(angle + 512) & 2047] >> 6),
+                 player.pos.y + (sintable[angle & 2047] >> 6),
+                 player.pos.z + (roll ? ZOFFSET3 : 0) };
+    shot.sectnum = player.cursectnum;
+    shot.statnum = STAT_ACTOR;
+    shot.picnum = HEAVYHBOMB;
+    shot.owner = player.i;
+    shot.ang = angle;
+    shot.shade = -16;
+    shot.xrepeat = shot.yrepeat = 9;
+    shot.xvel = (roll ? 15 : 140) + (player.hbomb_hold_delay << 5);
+    shot.zvel = roll ? pitch : -512 - pitch;
+    shot.yvel = roll ? 3 : 0;
+    return shot;
+}
+
+void DukePredictPipebomb(DukePlayer_t const& player, uspritetype shot, uint32_t sequence)
+{
+    int const angle = shot.ang;
+    hitdata_t hit;
+    auto& owner = sprite[player.i];
+    uint16_t const ownerFlags = owner.cstat;
+    owner.cstat &= ~CSTAT_SPRITE_BLOCK_HITSCAN;
+    hitscan(&player.pos, player.cursectnum, sintable[(angle + 512) & 2047],
+            sintable[angle & 2047], 0, &hit, CLIPMASK1);
+    owner.cstat = ownerFlags;
+    if (FindDistance2D(hit.x - player.pos.x, hit.y - player.pos.y) < 512)
+    {
+        shot.ang += 1024;
+        shot.xvel /= 3;
+        shot.zvel /= 3;
+    }
+    rnet::predictProjectile(shot, sequence);
+}
+
+void DukePredictMissile(int player, DukePlayer_t const& state, int weaponTile, uint32_t sequence)
+{
+    if (weaponTile != RPG && weaponTile != SHRINKER && weaponTile != FREEZEBLAST)
+        return;
+    if (VM_HaveEvent(EVENT_GETAUTOAIMANGLE))
+        return;
+
+    bool const shrink = weaponTile == SHRINKER;
+    bool const freeze = weaponTile == FREEZEBLAST;
+    bool const devastator = weaponTile == RPG && state.curr_weapon == DEVISTATOR_WEAPON;
+    vec3_t pos = state.pos;
+    pos.z += state.pyoff + ZOFFSET6 + (freeze ? (3 << 8) : 0);
+    int angle = fix16_to_int(state.q16ang);
+    int32_t zvel = 0;
+    int const speed = shrink ? 768 : 644;
+    if (GetAutoAimAng(state.i, player, weaponTile, shrink ? ZOFFSET6 : (8 << 8),
+                      shrink ? 0 : 2, &pos, speed, &zvel, &angle, &state) < 0)
+        zvel = fix16_to_int(F16(100) - state.q16horiz - state.q16horizoff) * (shrink ? 98 : 81);
+
+    uspritetype shot{};
+    shot.xyz = shrink ? P_ShrinkerMuzzle(pos, angle) : P_RocketMuzzle(pos, angle);
+    shot.picnum = shrink ? SHRINKSPARK : weaponTile;
+    shot.sectnum = state.cursectnum;
+    shot.statnum = STAT_PROJECTILE;
+    shot.owner = state.i;
+    shot.ang = angle;
+    shot.shade = shrink ? -16 : 0;
+    shot.xrepeat = shot.yrepeat = shrink ? 28 : freeze || devastator ? 7 : 14;
+    shot.cstat = 128;
+    shot.clipdist = shrink ? 32 : freeze ? 40 : 4;
+    shot.xvel = speed;
+    shot.zvel = zvel - (freeze ? 32 : 0);
+    if (devastator)
+    {
+        // The server's random spread is resolved with the authoritative shot.
+        auto const offset = P_DevastatorMuzzleOffset(angle, state.hbomb_hold_delay != 0);
+        shot.x += offset.x;
+        shot.y += offset.y;
+    }
+    rnet::predictProjectile(shot, sequence);
+}
+
 // The weapon state machine can advance a detached local copy. Only its
 // authoritative invocation may run scripts, spawn objects or apply hits.
 struct DukeWeaponEffects
@@ -5729,14 +5838,15 @@ struct DukeWeaponEffects
     DukePlayer_t &state;
     bool predict;
     uint32_t sequence;
+    bool replay;
 
     void sound(int number) const
     {
-        if (predict)
+        if (predict && !replay)
             rnet::audio::predictWeaponSound(player, number, sequence);
-        else if (sequence)
+        else if (!predict && sequence)
             rnet::audio::playWeaponSound(player, number, sequence);
-        else
+        else if (!predict)
             A_PlaySound(number, state.i);
     }
 
@@ -5744,6 +5854,7 @@ struct DukeWeaponEffects
     {
         if (predict)
         {
+            DukePredictMissile(player, state, projectile, sequence);
             if (projectile == RPG)
                 sound(RPG_SHOOT);
             else if (projectile == HANDHOLDINGLASER && P_CanPlaceTripbomb(state))
@@ -5761,7 +5872,8 @@ struct DukeWeaponEffects
 };
 }
 
-static void P_ProcessWeapon(int playerNum, uint32_t playerBits, DukePlayer_t *predicted = nullptr, uint32_t soundCommand = 0)
+static void P_ProcessWeapon(int playerNum, uint32_t playerBits, DukePlayer_t *predicted = nullptr,
+                            uint32_t predictionCommand = 0, bool replay = false)
 {
     DukePlayer_t *const pPlayer      = predicted ? predicted : g_player[playerNum].ps;
     int16_t *const      weaponFrame  = &pPlayer->kickback_pic;
@@ -5769,8 +5881,8 @@ static void P_ProcessWeapon(int playerNum, uint32_t playerBits, DukePlayer_t *pr
     int const           sectorLotag  = sector[pPlayer->cursectnum].lotag;
     bool const duke = DUKE && !REALITY && !NAM_WW2GI;
     bool const instantHitscan = duke && rnet::rules::instantHitscan();
-    uint32_t const sequence = predicted ? soundCommand : (duke ? rnet::appliedInputSequence(playerNum) : 0);
-    DukeWeaponEffects const effects{playerNum, *pPlayer, predicted != nullptr, sequence};
+    uint32_t const sequence = predicted ? predictionCommand : (duke ? rnet::appliedInputSequence(playerNum) : 0);
+    DukeWeaponEffects const effects{playerNum, *pPlayer, predicted != nullptr, sequence, replay};
 
     if (REALITY)
         return RT_P_ProcessWeapon(playerNum);
@@ -6841,36 +6953,19 @@ static void P_ProcessWeapon(int playerNum, uint32_t playerBits, DukePlayer_t *pr
                 {
                     pPlayer->ammo_amount[pPlayer->curr_weapon]--;
 
-                    if (!predicted)
+                    auto const shot = DukePipebombLaunch(*pPlayer, playerBits);
+                    if (predicted)
+                        DukePredictPipebomb(*pPlayer, shot, sequence);
+                    else
                     {
-                        int pipeBombZvel;
-                        int pipeBombFwdVel;
-
-                        if (pPlayer->on_ground && TEST_SYNC_KEY(playerBits, SK_CROUCH))
-                        {
-                            pipeBombFwdVel = 15;
-                            pipeBombZvel   = (fix16_to_int(pPlayer->q16horiz + pPlayer->q16horizoff - F16(100)) * 20);
-                        }
-                        else
-                        {
-                            pipeBombFwdVel = 140;
-                            pipeBombZvel   = -512 - (fix16_to_int(pPlayer->q16horiz + pPlayer->q16horizoff - F16(100)) * 20);
-                        }
-
-                        int pipeSpriteNum = A_InsertSprite(pPlayer->cursectnum,
-                                           pPlayer->pos.x+(sintable[(fix16_to_int(pPlayer->q16ang)+512)&2047]>>6),
-                                           pPlayer->pos.y+(sintable[fix16_to_int(pPlayer->q16ang)&2047]>>6),
-                                           pPlayer->pos.z,HEAVYHBOMB,-16,9,9,
-                                           fix16_to_int(pPlayer->q16ang),(pipeBombFwdVel+(pPlayer->hbomb_hold_delay<<5)),pipeBombZvel,pPlayer->i,1);
-                        
+                        int const pipeSpriteNum = A_InsertSprite(shot.sectnum, shot.x, shot.y, pPlayer->pos.z,
+                            shot.picnum, shot.shade, shot.xrepeat, shot.yrepeat, shot.ang, shot.xvel, shot.zvel,
+                            shot.owner, shot.statnum);
                         if (NAM)
                             sprite[pipeSpriteNum].extra = mulscale(krand2(), 30, 14)+90;
 
-                        if (pipeBombFwdVel == 15)
-                        {
-                            sprite[pipeSpriteNum].yvel = 3;
-                            sprite[pipeSpriteNum].z += ZOFFSET3;
-                        }
+                        sprite[pipeSpriteNum].yvel = shot.yvel;
+                        sprite[pipeSpriteNum].z = shot.z;
 
                         if (A_GetHitscanRange(pPlayer->i) < 512)
                         {
@@ -7302,7 +7397,7 @@ static void P_AdvanceWeaponPosition(DukePlayer_t &player)
     }
 }
 
-void P_PredictWeapon(int playerNum, DukePlayer_t &state, uint32_t inputBits, uint32_t soundCommand)
+void P_PredictWeapon(int playerNum, DukePlayer_t &state, uint32_t inputBits, uint32_t sequence, bool replay)
 {
     if (TEST_SYNC_KEY(inputBits, SK_QUICK_KICK) && state.quick_kick == 0 &&
         (state.curr_weapon != KNEE_WEAPON || state.kickback_pic == 0))
@@ -7310,7 +7405,7 @@ void P_PredictWeapon(int playerNum, DukePlayer_t &state, uint32_t inputBits, uin
 
     P_AdvanceQuickKick(state);
     P_AdvanceWeaponPosition(state);
-    P_ProcessWeapon(playerNum, inputBits, &state, soundCommand);
+    P_ProcessWeapon(playerNum, inputBits, &state, sequence, replay);
 }
 
 void P_EndLevel(void)

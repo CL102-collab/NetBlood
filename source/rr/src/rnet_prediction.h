@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "player.h"
+#include <vector>
 
 namespace rnet
 {
@@ -26,4 +27,31 @@ void suspendWeaponProjection();
 void resetWeaponPrediction(uint32_t lastInput, uint32_t acknowledgedInput);
 void predictWeapon(const input_t& input, uint32_t sequence, bool replay);
 const DukePlayer_t* predictedWeaponPlayer(int player);
+
+void predictProjectile(uspritetype const& shot, uint32_t sequence);
+void correctProjectileSprite(tspritetype& shot);
+
+class ProjectileRenderScope
+{
+public:
+    explicit ProjectileRenderScope(int player);
+    ~ProjectileRenderScope();
+    void restore();
+
+    ProjectileRenderScope(ProjectileRenderScope const&) = delete;
+    ProjectileRenderScope& operator=(ProjectileRenderScope const&) = delete;
+
+private:
+    struct SpriteState
+    {
+        int16_t index;
+        int16_t previousSectorLink;
+        int16_t nextSectorLink;
+        uspritetype sprite;
+        actor_t actor;
+        spriteext_t extension;
+        spritesmooth_t smoothing;
+    };
+    std::vector<SpriteState> temporary;
+};
 }

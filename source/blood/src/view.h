@@ -137,6 +137,7 @@ void viewCycleCoopSpectator();
 void viewInitializePrediction(bool resetInterpolation = true);
 void viewUpdatePrediction(GINPUT *pInput);
 vec3_t viewPredictionPosition();
+bool viewPredictionWeaponPose(PLAYER const &player, uspritetype &shooter, int &height, int &slope, vec3_t &velocity);
 vec2_t viewPredictionPendingLook();
 void viewPredictionApplyPendingLook(vec2_t pending);
 void viewPredictionSnap();

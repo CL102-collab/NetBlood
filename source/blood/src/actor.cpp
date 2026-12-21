@@ -27,6 +27,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "mmulti.h"
 #include "common.h"
 #include "common_game.h"
+#include "netpredict.h"
 
 #include "actor.h"
 #include "ai.h"
@@ -4243,11 +4244,10 @@ void ProcessTouchObjects(spritetype *pSprite, int nXSprite)
     #endif
 }
 
-void actAirDrag(spritetype *pSprite, int a2)
+static void applyAirDrag(int nSector, vec3_t &velocity, int drag)
 {
     int vbp = 0;
     int v4 = 0;
-    int nSector = pSprite->sectnum;
     dassert(nSector >= 0 && nSector < kMaxSectors);
     sectortype *pSector = &sector[nSector];
     int nXSector = pSector->extra;
@@ -4264,9 +4264,19 @@ void actAirDrag(spritetype *pSprite, int a2)
             v4 = mulscale30(vcx, Sin(pXSector->windAng));
         }
     }
-    xvel[pSprite->index] += mulscale16(vbp-xvel[pSprite->index], a2);
-    yvel[pSprite->index] += mulscale16(v4-yvel[pSprite->index], a2);
-    zvel[pSprite->index] -= mulscale16(zvel[pSprite->index], a2);
+    velocity.x += mulscale16(vbp-velocity.x, drag);
+    velocity.y += mulscale16(v4-velocity.y, drag);
+    velocity.z -= mulscale16(velocity.z, drag);
+}
+
+void actAirDrag(spritetype *pSprite, int drag)
+{
+    const int index = pSprite->index;
+    vec3_t velocity = {xvel[index], yvel[index], zvel[index]};
+    applyAirDrag(pSprite->sectnum, velocity, drag);
+    xvel[index] = velocity.x;
+    yvel[index] = velocity.y;
+    zvel[index] = velocity.z;
 }
 
 int MoveThing(spritetype *pSprite)
@@ -6166,20 +6176,37 @@ spritetype * actSpawnThing(int nSector, int x, int y, int z, int nThingType)
     return pSprite;
 }
 
+static vec3_t projectileMuzzle(uspritetype const &shooter, spritetype &source, uint16_t mask,
+                               int offset, int height, int missileClipDist, int &hit)
+{
+    const int angle = shooter.ang;
+    const bool missile = missileClipDist >= 0;
+    const int clipDistance = shooter.clipdist + (missile ? missileClipDist : 0);
+    vec3_t position = {shooter.x + mulscale30(offset, Cos(angle + 512)) + mulscale28(clipDistance, Cos(angle)),
+                       shooter.y + mulscale30(offset, Sin(angle + 512)) + mulscale28(clipDistance, Sin(angle)),
+                       height};
+    const uint16_t sourceCstat = source.cstat;
+    source.cstat &= ~mask;
+    hit = HitScanAtPosition({shooter.x, shooter.y, height}, shooter.sectnum, angle,
+        position.x - shooter.x, position.y - shooter.y, 0, CLIPMASK0, clipDistance);
+    source.cstat = sourceCstat;
+    if (hit != -1)
+    {
+        const int distance = missile && (hit == 3 || hit == 0) ? 16
+            : (missile ? missileClipDist : int(shooter.clipdist)) * 8;
+        position.x = gHitInfo.hitx - mulscale30(Cos(angle), distance);
+        position.y = gHitInfo.hity - mulscale30(Sin(angle), distance);
+    }
+    return position;
+}
+
 spritetype * actFireThing(spritetype *pSprite, int a2, int a3, int a4, int thingType, int a6)
 {
     dassert(thingType >= kThingBase && thingType < kThingMax);
-    int x = pSprite->x+mulscale30(a2, Cos(pSprite->ang+512));
-    int y = pSprite->y+mulscale30(a2, Sin(pSprite->ang+512));
-    int z = pSprite->z+a3;
-    x += mulscale28(pSprite->clipdist, Cos(pSprite->ang));
-    y += mulscale28(pSprite->clipdist, Sin(pSprite->ang));
-    if (HitScan(pSprite, z, x-pSprite->x, y-pSprite->y, 0, CLIPMASK0, pSprite->clipdist) != -1)
-    {
-        x = gHitInfo.hitx-mulscale28(pSprite->clipdist<<1, Cos(pSprite->ang));
-        y = gHitInfo.hity-mulscale28(pSprite->clipdist<<1, Sin(pSprite->ang));
-    }
-    spritetype *pThing = actSpawnThing(pSprite->sectnum, x, y, z, thingType);
+    int hit;
+    const vec3_t position = projectileMuzzle(*reinterpret_cast<uspriteptr_t>(pSprite), *pSprite,
+        CSTAT_SPRITE_BLOCK_HITSCAN, a2, pSprite->z + a3, -1, hit);
+    spritetype *pThing = actSpawnThing(pSprite->sectnum, position.x, position.y, position.z, thingType);
     actPropagateSpriteOwner(pThing, pSprite);
     pThing->ang = pSprite->ang;
     xvel[pThing->index] = mulscale30(a6, Cos(pThing->ang));
@@ -6195,31 +6222,12 @@ spritetype* actFireMissile(spritetype *pSprite, int a2, int a3, int a4, int a5, 
 {
     
     dassert(nType >= kMissileBase && nType < kMissileMax);
-    char v4 = 0;
     int nSprite = pSprite->index;
     MissileType *pMissileInfo = &missileInfo[nType-kMissileBase];
-    int x = pSprite->x+mulscale30(a2, Cos(pSprite->ang+512));
-    int y = pSprite->y+mulscale30(a2, Sin(pSprite->ang+512));
-    int z = pSprite->z+a3;
-    int clipdist = pMissileInfo->clipDist+pSprite->clipdist;
-    x += mulscale28(clipdist, Cos(pSprite->ang));
-    y += mulscale28(clipdist, Sin(pSprite->ang));
-    int hit = HitScan(pSprite, z, x-pSprite->x, y-pSprite->y, 0, CLIPMASK0, clipdist);
-    if (hit != -1)
-    {
-        if (hit == 3 || hit == 0)
-        {
-            v4 = 1;
-            x = gHitInfo.hitx-mulscale30(Cos(pSprite->ang), 16);
-            y = gHitInfo.hity-mulscale30(Sin(pSprite->ang), 16);
-        }
-        else
-        {
-            x = gHitInfo.hitx-mulscale28(pMissileInfo->clipDist<<1, Cos(pSprite->ang));
-            y = gHitInfo.hity-mulscale28(pMissileInfo->clipDist<<1, Sin(pSprite->ang));
-        }
-    }
-    spritetype *pMissile = actSpawnSprite(pSprite->sectnum, x, y, z, 5, 1);
+    int hit;
+    const vec3_t position = projectileMuzzle(*reinterpret_cast<uspriteptr_t>(pSprite), *pSprite,
+        CSTAT_SPRITE_BLOCK_HITSCAN, a2, pSprite->z + a3, pMissileInfo->clipDist, hit);
+    spritetype *pMissile = actSpawnSprite(pSprite->sectnum, position.x, position.y, position.z, kStatProjectile, 1);
     int nMissile = pMissile->index;
     SetBitString(show2dsprite, nMissile);
     pMissile->type = nType;
@@ -6243,12 +6251,119 @@ spritetype* actFireMissile(spritetype *pSprite, int a2, int a3, int a4, int a5, 
    
     actBuildMissile(pMissile, nXSprite, nSprite);
     
-    if (v4)
+    if (hit == 3 || hit == 0)
     {
         actImpactMissile(pMissile, hit);
         pMissile = NULL;
     }
     return pMissile;
+}
+
+void actPredictProjectile(uspritetype const &shooter, int height, int offset, int type,
+                          vec3_t direction, vec3_t shooterVelocity, int speed, int angle)
+{
+    const bool missile = type >= kMissileBase && type < kMissileMax;
+    if (!missile && (type < kThingBase || type >= kThingMax)) return;
+    auto &source = sprite[shooter.index];
+    const auto hitInfo = gHitInfo;
+    const auto hitScanGoal = hitscangoal;
+    int hit;
+    uspritetype appearance = {};
+    appearance.xyz = projectileMuzzle(shooter, source, CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_BLOCK_HITSCAN, offset, height,
+        missile ? missileInfo[type - kMissileBase].clipDist : -1, hit);
+    gHitInfo = hitInfo;
+    hitscangoal = hitScanGoal;
+    if (missile && (hit == 3 || hit == 0)) return;
+    appearance.sectnum = shooter.sectnum;
+    updatesector(appearance.x, appearance.y, &appearance.sectnum);
+    if (unsigned(appearance.sectnum) >= unsigned(numsectors)) return;
+    appearance.type = type;
+    appearance.ang = shooter.ang;
+    appearance.owner = shooter.index;
+    appearance.extra = -1;
+    appearance.cstat = CSTAT_SPRITE_YCENTER;
+    vec3_t velocity;
+    int visualSequence = -1;
+    if (missile)
+    {
+        auto const &info = missileInfo[type - kMissileBase];
+        appearance.statnum = kStatProjectile;
+        appearance.picnum = info.picnum;
+        appearance.shade = info.shade;
+        appearance.xrepeat = info.xrepeat;
+        appearance.yrepeat = info.yrepeat;
+        appearance.clipdist = info.clipDist;
+        appearance.ang = angle >= 0 ? angle : (shooter.ang + info.angleOfs) & kAngMask;
+        velocity = {mulscale14(info.velocity, direction.x), mulscale14(info.velocity, direction.y),
+                    mulscale14(info.velocity, direction.z)};
+        if (type == kMissileFlameSpray)
+        {
+            visualSequence = 0;
+            velocity.x += shooterVelocity.x;
+            velocity.y += shooterVelocity.y;
+            velocity.z += shooterVelocity.z;
+        }
+        else if (type == kMissileFireballNapalm) visualSequence = 61;
+    }
+    else
+    {
+        auto const &info = thingInfo[type - kThingBase];
+        appearance.statnum = kStatThing;
+        appearance.picnum = info.picnum;
+        appearance.shade = type == kThingArmedSpray ? -128 : info.shade;
+        appearance.pal = info.pal;
+        appearance.clipdist = info.clipdist;
+        appearance.xrepeat = info.xrepeat ? info.xrepeat : 64;
+        appearance.yrepeat = info.yrepeat ? info.yrepeat : 64;
+        appearance.cstat |= info.cstat;
+        appearance.flags = info.flags;
+        velocity = {mulscale30(speed, Cos(shooter.ang)) + shooterVelocity.x / 2,
+                    mulscale30(speed, Sin(shooter.ang)) + shooterVelocity.y / 2,
+                    mulscale14(speed, direction.z) + shooterVelocity.z / 2};
+        if (type == kThingNapalmBall) visualSequence = 22;
+    }
+    netPredictSpawnProjectile(appearance, velocity, visualSequence);
+}
+
+bool actAdvancePredictedProjectile(uspritetype &appearance, vec3_t &velocity)
+{
+    const bool thing = appearance.statnum == kStatThing;
+    int nSector = appearance.sectnum;
+    if (unsigned(nSector) >= unsigned(numsectors) || unsigned(appearance.owner) >= kMaxSprites) return false;
+    if (thing || appearance.type == kMissileFlameSpray)
+        applyAirDrag(nSector, velocity, thing ? 128 : 0x1000);
+
+    auto &owner = sprite[appearance.owner];
+    const uint16_t sourceCstat = owner.cstat;
+    owner.cstat &= ~(CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_BLOCK_HITSCAN);
+    int top, bottom;
+    GetSpriteExtents(&appearance, &top, &bottom);
+    vec3_t &position = appearance.xyz;
+    const int offsetTop = top - position.z, offsetBottom = bottom - position.z;
+    const int distance = appearance.clipdist << 2;
+    const int previousTraceCount = clipmoveboxtracenum;
+    if (!thing) clipmoveboxtracenum = 1;
+    const unsigned hit = ClipMove(&position.x, &position.y, &position.z, &nSector,
+        velocity.x >> 12, velocity.y >> 12, distance, -offsetTop / 4, offsetBottom / 4, CLIPMASK0);
+    clipmoveboxtracenum = previousTraceCount;
+    int ceiling = 0, floor = 0, ceilingHit, floorHit;
+    const bool canMove = !hit && unsigned(nSector) < unsigned(numsectors);
+    if (canMove)
+        GetZRangeAtXYZ(position.x, position.y, position.z, nSector,
+            &ceiling, &ceilingHit, &floor, &floorHit, distance, CLIPMASK0);
+    owner.cstat = sourceCstat;
+    if (!canMove) return false;
+
+    position.z += velocity.z >> 8;
+    if (thing && (appearance.flags & kPhysGravity) && position.z + offsetBottom < floor)
+    {
+        position.z += 455;
+        velocity.z += 58254;
+    }
+    if (position.z + offsetTop <= ceiling || position.z + offsetBottom >= floor) return false;
+    CheckLink(&position.x, &position.y, &position.z, &nSector);
+    appearance.sectnum = nSector;
+    return true;
 }
 
 void actBuildMissile(spritetype* pMissile, int nXSprite, int nSprite) {

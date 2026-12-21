@@ -3,6 +3,7 @@
 #include "compat.h"
 #include "build.h"
 #include "common_game.h"
+#include "actor.h"
 #include "cosmeticrandom.h"
 #include "db.h"
 #include "gameutil.h"
@@ -14,6 +15,7 @@
 #include "mmulti.h"
 #include "network.h"
 #include "player.h"
+#include "seq.h"
 #include "timer.h"
 #include "view.h"
 #include "weapon.h"
@@ -68,6 +70,15 @@ struct PredictedSound { uint32_t sequence, time, spriteGeneration; int sprite, s
 std::deque<PredictedSound> sounds;
 uint32_t predictingSequence = 0;
 bool predictingLiveCommand = false;
+struct PredictedProjectile
+{
+    uspritetype sprite;
+    vec3_t previousPosition, velocity;
+    int previousSector, sequenceId, age;
+};
+constexpr unsigned MaxPredictedProjectiles = 64;
+std::vector<PredictedProjectile> projectiles;
+bool predictingProjectiles = false;
 CosmeticRandomGenerator commandCosmetics;
 std::deque<PresentationSnapshot> presentationSnapshots;
 PresentationSnapshot const *renderFrom = nullptr, *renderTo = nullptr;
@@ -221,8 +232,27 @@ RenderFrames entityRenderFrames(int index)
     // Several continuous steps can span more than a single teleport threshold.
     return motionRenderFrames([index](PresentationSnapshot const &frame) -> Entity const & { return frame.entities[index]; });
 }
+
+bool advanceProjectile(PredictedProjectile &projectile)
+{
+    // The alternate flare bursts into authoritative child missiles. Limit all
+    // other previews to one second if the server stops acknowledging input.
+    if (projectile.age >= (projectile.sprite.type == kMissileFlareAlt ? 30 : kTicRate)) return false;
+    projectile.previousPosition = projectile.sprite.xyz;
+    projectile.previousSector = projectile.sprite.sectnum;
+    if (projectile.sequenceId >= 0)
+        seqApplyProjectileFrame(projectile.sprite, projectile.sequenceId, projectile.age);
+    projectile.age += kTicsPerFrame;
+    return actAdvancePredictedProjectile(projectile.sprite, projectile.velocity);
+}
+
 void predict(Command const &command, bool replay)
 {
+    for (auto it = projectiles.begin(); it != projectiles.end();)
+    {
+        if (advanceProjectile(*it)) ++it;
+        else it = projectiles.erase(it);
+    }
     if (gPrediction && localPlayerValid() && gMe->pXSprite->health > 0)
     {
         GINPUT input = command.input;
@@ -233,7 +263,9 @@ void predict(Command const &command, bool replay)
     // one-shot sounds (which are deliberately not emitted during replay).
     commandCosmetics.seed(command.cosmeticSeed);
     predictingLiveCommand = !replay;
+    predictingProjectiles = netIsClient() && !netDemoIsPlaying() && localPlayerValid() && gMe->pXSprite->health > 0;
     WeaponPredictCommand(gMe, command.input, replay, command.sequence);
+    predictingProjectiles = false;
     predictingLiveCommand = false;
 }
 }
@@ -248,6 +280,7 @@ void netPredictReset()
     netPredictEndRender();
     commands.clear();
     sounds.clear();
+    projectiles.clear();
     presentationSnapshots.clear();
     renderFrom = renderTo = nullptr;
     stats = {};
@@ -278,6 +311,7 @@ void netPredictCommand(uint32_t sequence, GINPUT const &input)
         // Never replay an incomplete suffix as if it followed the ACK. Stop
         // speculative movement until the server catches up with this history.
         commands.pop_front();
+        projectiles.clear();
         overflowed = true;
         ++stats.historyOverflows;
     }
@@ -295,6 +329,10 @@ void netPredictBeforeSnapshot()
 
 void netPredictSnapshot(uint32_t acknowledgedCommand, uint32_t serverTick, bool discontinuity)
 {
+    // The installed world already contains the result of every acknowledged
+    // shot. Rebuild only launches still ahead of the ACK, including their
+    // movement, so rejected or corrected shots cannot leave a second sprite.
+    projectiles.clear();
     if (netIntermissionActive())
     {
         // Inputs sent before the match ended can remain ahead of the final
@@ -374,6 +412,40 @@ void netPredictSnapshot(uint32_t acknowledgedCommand, uint32_t serverTick, bool 
     if (discontinuity || (!first && resetLocal)) ++stats.discontinuities;
     stats.acknowledgedCommand = acknowledgedCommand;
     stats.pendingCommands = uint32_t(commands.size());
+}
+
+void netPredictSpawnProjectile(uspritetype const &appearance, vec3_t velocity, int sequenceId)
+{
+    if (!predictingProjectiles || projectiles.size() >= MaxPredictedProjectiles) return;
+    PredictedProjectile projectile = {appearance, appearance.xyz, velocity, appearance.sectnum, sequenceId, 0};
+    if (advanceProjectile(projectile)) projectiles.push_back(projectile);
+}
+
+bool netPredictProjectileActive() { return predictingProjectiles; }
+
+unsigned netPredictProjectileSprites(tspritetype *output, unsigned capacity)
+{
+    if (!netPredictActive() || !localPlayerValid() || gMe->pXSprite->health <= 0) return 0;
+    int const fraction = gViewInterpolate ? netPredictLocalFraction() : 65536;
+    unsigned count = 0;
+    for (auto const &projectile : projectiles)
+    {
+        if (count == capacity) break;
+        if (projectile.sprite.cstat & CSTAT_SPRITE_INVISIBLE) continue;
+        auto &render = output[count++];
+        static_assert(sizeof(render) == sizeof(projectile.sprite), "Projectile sprite layout changed");
+        Bmemcpy(&render, &projectile.sprite, sizeof(render));
+        // The renderer expects an owner index, even for effect-only sprites.
+        render.owner = gMe->pSprite->index;
+        render.clipdist = 0;
+        if (projectile.previousSector == render.sectnum)
+        {
+            render.x = lerp(projectile.previousPosition.x, render.x, fraction);
+            render.y = lerp(projectile.previousPosition.y, render.y, fraction);
+            render.z = lerp(projectile.previousPosition.z, render.z, fraction);
+        }
+    }
+    return count;
 }
 
 static void rememberSound(int soundId, int variants, int channel)
@@ -529,15 +601,31 @@ void netPredictEndRender()
 void netPredictInterpolateSprite(int index, tspritetype *s)
 {
     if (s->flags & 512) return;
-    auto const frames = entityRenderFrames(index);
+    auto frames = entityRenderFrames(index);
     if (!frames.from) return;
+    auto const &current = sprite[index];
+    int fraction = remoteFraction;
+    // At handoff the local shot is already ahead of the buffered remote
+    // world. Show its latest confirmed pose, then interpolate new snapshots
+    // with one interval of delay to limit the backward correction.
+    if (netIsClient() && !netDemoIsPlaying() && localPlayerValid() && current.owner == (gMe->nPlayer | kMaxSprites) &&
+        (current.statnum == kStatProjectile || (current.statnum == kStatThing &&
+         (current.type == kThingNapalmBall || current.type == kThingArmedSpray || current.type == kThingArmedTNTBundle ||
+          current.type == kThingArmedProxBomb || current.type == kThingArmedRemoteBomb || current.type == kThingDroppedLifeLeech))))
+    {
+        if (presentationSnapshots.size() < 2) return;
+        auto const &previous = presentationSnapshots[presentationSnapshots.size() - 2];
+        auto const &latest = presentationSnapshots.back();
+        if (!continuousSpriteMotion(previous, latest, index)) return;
+        frames = {&previous, &latest};
+        fraction = int(std::min<uint64_t>(65536, uint64_t(timerGetTicks() - snapshotTime) * 65536 / snapshotInterval));
+    }
     auto const &from = frames.from->entities[index];
     auto const &to = frames.to->entities[index];
-    auto const &current = sprite[index];
-    s->x += lerp(from.x, to.x, remoteFraction) - current.x;
-    s->y += lerp(from.y, to.y, remoteFraction) - current.y;
-    s->z += lerp(from.z, to.z, remoteFraction) - current.z;
-    int const angle = from.angle + (((to.angle - from.angle + 1024) & 2047) - 1024) * remoteFraction / 65536;
+    s->x += lerp(from.x, to.x, fraction) - current.x;
+    s->y += lerp(from.y, to.y, fraction) - current.y;
+    s->z += lerp(from.z, to.z, fraction) - current.z;
+    int const angle = from.angle + (((to.angle - from.angle + 1024) & 2047) - 1024) * fraction / 65536;
     s->ang = (s->ang + angle - current.ang) & 2047;
 }
 

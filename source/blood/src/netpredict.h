@@ -43,6 +43,12 @@ struct NetPlayerView
 };
 bool netPredictPlayerView(int player, NetPlayerView &view);
 
+// Weapon QAV callbacks submit visual launches while predicting a command.
+// These sprites never enter the simulation's sprite or sector lists.
+bool netPredictProjectileActive();
+void netPredictSpawnProjectile(uspritetype const &appearance, vec3_t velocity, int sequenceId = -1);
+unsigned netPredictProjectileSprites(tspritetype *output, unsigned capacity);
+
 // Weapon presentation marks a sound before playing it. Authoritative sound
 // events tagged with the generating command consume exactly one local match.
 // Returns a cosmetic sound choice while tracking the full variant range.

@@ -41,6 +41,7 @@ static vec3_t predicted, predictedOld;
 static unsigned liveWeaponCalls = 0, replayWeaponCalls = 0;
 static std::vector<std::array<int, 3>> liveWeaponChoices, replayWeaponChoices;
 static std::vector<int> liveWeaponSounds;
+static bool predictProjectiles = false, rejectReplayedShots = false, blockProjectiles = false;
 
 bool netIsClient() { return client; }
 bool netDemoIsPlaying() { return playback; }
@@ -71,6 +72,13 @@ vec3_t viewPredictionPosition() { return predicted; }
 vec2_t viewPredictionPendingLook() { return {0, 0}; }
 void viewPredictionApplyPendingLook(vec2_t) {}
 void viewPredictionSnap() { predictedOld = predicted; }
+bool actAdvancePredictedProjectile(uspritetype &appearance, vec3_t &velocity)
+{
+    if (blockProjectiles) return false;
+    appearance.x += velocity.x;
+    return true;
+}
+void seqApplyProjectileFrame(uspritetype &appearance, int, int elapsed) { appearance.picnum = 100 + elapsed; }
 void WeaponPredictReset(PLAYER const *, uint32_t) {}
 void WeaponPredictCommand(PLAYER *, GINPUT const &input, bool replay, uint32_t)
 {
@@ -86,6 +94,22 @@ void WeaponPredictCommand(PLAYER *, GINPUT const &input, bool replay, uint32_t)
     }
     if (input.buttonFlags.shoot2)
         netPredictRememberSound(replay ? 412 : 411, 2);
+    if (predictProjectiles && input.buttonFlags.shoot && !(replay && rejectReplayedShots))
+    {
+        uspritetype appearance{};
+        appearance.x = predicted.x;
+        appearance.sectnum = 0;
+        appearance.type = kMissileFlareRegular;
+        appearance.statnum = kStatProjectile;
+        appearance.picnum = 100;
+        appearance.xrepeat = appearance.yrepeat = 32;
+        netPredictSpawnProjectile(appearance, {40, 0, 0}, 61);
+        if (input.buttonFlags.shoot2)
+        {
+            appearance.y = 64;
+            netPredictSpawnProjectile(appearance, {40, 0, 0});
+        }
+    }
 }
 
 static void check(bool value, const char *message)
@@ -105,6 +129,7 @@ static void reset(uint32_t ack = 0, int16_t sectors = 1)
     numsectors = sectors;
     client = true; playback = false; intermission = false; clockMs = 0;
     gViewInterpolate = 1;
+    predictProjectiles = rejectReplayedShots = blockProjectiles = false;
     for (auto &player : gPlayer) player = {};
     std::memset(sprite, 0, sizeof(sprite));
     std::memset(generations, 0, sizeof(generations));
@@ -328,6 +353,88 @@ static void checkLocalCameraReconciliation()
     netPredictBeforeSnapshot(); sprite[0].x = 20000; netPredictSnapshot(4, 7, false);
     check(predictedOld.x == 20000 && predicted.x == 20000 && renderedLocalX() == 20000,
           "teleports snap both camera endpoints instead of blending across the map");
+}
+
+static void checkProjectilePrediction()
+{
+    reset();
+    predictProjectiles = true;
+    gViewInterpolate = 0;
+    tspritetype missiles[3]{};
+    auto projectileCount = [&]() {
+        netPredictBeginRender();
+        unsigned const count = netPredictProjectileSprites(missiles, 3);
+        netPredictEndRender();
+        return count;
+    };
+    auto twoShots = input(0);
+    twoShots.buttonFlags.shoot2 = 1;
+
+    netPredictCommand(1, twoShots);
+    check(projectileCount() == 2 && missiles[0].y != missiles[1].y && sprite[0].x == 0,
+          "shots from one command produce distinct render sprites without mutating the world");
+    int const initialX = missiles[0].x;
+    netPredictCommand(1, twoShots);
+    check(projectileCount() == 2 && missiles[0].x == initialX,
+          "a duplicate command neither spawns nor advances speculative shots");
+    clockMs = 34;
+    netPredictCommand(2, GINPUT{});
+    check(projectileCount() == 2 && missiles[0].x > initialX && missiles[0].picnum > 100 && missiles[1].picnum == 100,
+          "pending shots advance and step their visual sequences before the server ACK");
+    int const advancedX = missiles[0].x;
+    snapshot(0, 2, 0);
+    check(projectileCount() == 2 && missiles[0].x == advancedX,
+          "replaying still-pending commands preserves flight and does not duplicate shots");
+    snapshot(1, 3, 0);
+    check(projectileCount() == 0, "an ACK retires all speculative shots from that command");
+
+    netPredictCommand(3, twoShots);
+    check(projectileCount() == 2, "further unacknowledged shots still predict");
+    rejectReplayedShots = true;
+    snapshot(2, 4, 0);
+    check(projectileCount() == 0, "a corrected weapon state can cancel a pending shot");
+    netPredictCommand(4, twoShots);
+    blockProjectiles = true;
+    netPredictCommand(5, GINPUT{});
+    check(projectileCount() == 0, "a collision ends the speculative flight");
+
+    blockProjectiles = false;
+    netPredictCommand(6, twoShots);
+    intermission = true;
+    snapshot(5, 5, 0);
+    intermission = false;
+    check(projectileCount() == 0, "intermission discards speculative projectiles");
+    netPredictReset();
+    snapshot(6, 6, 0);
+    client = false;
+    playback = true;
+    netPredictCommand(7, twoShots);
+    check(projectileCount() == 0, "packet playback emits no speculative projectiles");
+
+    reset();
+    for (int i = 3; i <= 4; ++i)
+    {
+        sprite[i].index = i;
+        sprite[i].statnum = kStatProjectile;
+        sprite[i].type = kMissileFlareRegular;
+        sprite[i].owner = kMaxSprites | (i - 3);
+        sprite[i].x = 100;
+    }
+    snapshot(0, 2, 0);
+    auto renderShotX = [](int index) {
+        tspritetype shot{};
+        shot.x = sprite[index].x;
+        netPredictBeginRender();
+        netPredictInterpolateSprite(index, &shot);
+        netPredictEndRender();
+        return shot.x;
+    };
+    check(renderShotX(3) == 100, "a newly confirmed local projectile renders at its first authoritative pose");
+    sprite[3].x = sprite[4].x = 200;
+    snapshot(0, 3, 0);
+    clockMs += 17;
+    check(renderShotX(3) > renderShotX(4) && renderShotX(3) < 200,
+          "a confirmed local shot follows the recent pair while a remote shot stays on the buffered timeline");
 }
 
 // Positions follow one constant velocity in server time. Snapshot arrivals
@@ -643,6 +750,7 @@ int main()
     checkPredictedCosmetics();
     checkNativeWeaponFeedback();
     checkLocalCameraReconciliation();
+    checkProjectilePrediction();
     checkBufferedRemotePresentation();
     checkFastGeometryPresentation();
     checkPausedPacketDemoPresentation();
@@ -712,5 +820,5 @@ int main()
     playback = false;
     check(!netPredictActive(), "offline and legacy demo paths stay independent");
     netPredictReset(); check(!netPredictActive() && netPredictGetStats().commands == 0, "session reset clears prediction history");
-    std::puts("prediction: cosmetic RNG isolation/variation, stable animation replay, ACK/replay, wrap, correction, overflow recovery, feedback dedup, intermission freeze, buffered interpolation, generation, teleport passed");
+    std::puts("prediction: cosmetic RNG isolation/variation, stable animation replay, ACK/replay, wrap, correction, overflow recovery, feedback dedup, speculative projectiles, intermission freeze, buffered interpolation, generation, teleport passed");
 }

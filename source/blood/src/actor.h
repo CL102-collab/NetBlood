@@ -256,6 +256,9 @@ void actKickObject(spritetype *pSprite1, spritetype *pSprite2);
 void actTouchFloor(spritetype *pSprite, int nSector);
 void ProcessTouchObjects(spritetype *pSprite, int nXSprite);
 void actAirDrag(spritetype *pSprite, int a2);
+void actPredictProjectile(uspritetype const &shooter, int height, int offset, int type,
+                          vec3_t direction, vec3_t shooterVelocity, int speed = 0, int angle = -1);
+bool actAdvancePredictedProjectile(uspritetype &appearance, vec3_t &velocity);
 int MoveThing(spritetype *pSprite);
 void MoveDude(spritetype *pSprite);
 int MoveMissile(spritetype *pSprite);

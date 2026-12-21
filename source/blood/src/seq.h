@@ -97,6 +97,7 @@ inline int seqGetPal(SEQFRAME* pFrame)
 
 int seqRegisterClient(void(*pClient)(int, int));
 void seqPrecacheId(int id);
+void seqApplyProjectileFrame(uspritetype &appearance, int sequenceId, int elapsed);
 SEQINST* GetInstance(int nType, int nXIndex);
 void UnlockInstance(SEQINST *pInst);
 void seqSpawn(int nSeq, int nType, int nXIndex, int nCallbackID = -1);

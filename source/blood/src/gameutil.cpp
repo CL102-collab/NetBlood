@@ -389,28 +389,31 @@ bool IntersectRay(int wx, int wy, int wdx, int wdy, int x1, int y1, int z1, int 
 int HitScan(spritetype *pSprite, int z, int dx, int dy, int dz, unsigned int nMask, int nRange)
 {
     dassert(pSprite != NULL);
+    const uint16_t cstat = pSprite->cstat;
+    pSprite->cstat &= ~CSTAT_SPRITE_BLOCK_HITSCAN;
+    const int hit = HitScanAtPosition({pSprite->x, pSprite->y, z}, pSprite->sectnum, pSprite->ang, dx, dy, dz, nMask, nRange);
+    pSprite->cstat = cstat;
+    return hit;
+}
+
+int HitScanAtPosition(vec3_t const &position, int sectorIndex, int angle, int dx, int dy, int dz, unsigned nMask, int nRange)
+{
     dassert(dx != 0 || dy != 0);
     gHitInfo.hitsect = -1;
     gHitInfo.hitwall = -1;
     gHitInfo.hitsprite = -1;
-    int x = pSprite->x;
-    int y = pSprite->y;
-    int nSector = pSprite->sectnum;
-    int bakCstat = pSprite->cstat;
-    pSprite->cstat &= ~256;
     if (nRange)
     {
-        hitscangoal.x = x + mulscale30(nRange << 4, Cos(pSprite->ang));
-        hitscangoal.y = y + mulscale30(nRange << 4, Sin(pSprite->ang));
+        hitscangoal.x = position.x + mulscale30(nRange << 4, Cos(angle));
+        hitscangoal.y = position.y + mulscale30(nRange << 4, Sin(angle));
     }
     else
     {
         hitscangoal.x = hitscangoal.y = 0x1fffffff;
     }
-    vec3_t pos = { x, y, z };
     hitdata_t hitData;
     hitData.xyz.z = gHitInfo.hitz;
-    hitscan(&pos, nSector, dx, dy, dz << 4, &hitData, nMask);
+    hitscan(&position, sectorIndex, dx, dy, dz << 4, &hitData, nMask);
     gHitInfo.hitsect = hitData.sect;
     gHitInfo.hitwall = hitData.wall;
     gHitInfo.hitsprite = hitData.sprite;
@@ -418,7 +421,6 @@ int HitScan(spritetype *pSprite, int z, int dx, int dy, int dz, unsigned int nMa
     gHitInfo.hity = hitData.xyz.y;
     gHitInfo.hitz = hitData.xyz.z;
     hitscangoal.x = hitscangoal.y = 0x1fffffff;
-    pSprite->cstat = bakCstat;
     if (gHitInfo.hitsprite >= kMaxSprites || gHitInfo.hitwall >= kMaxWalls || gHitInfo.hitsect >= kMaxSectors)
         return -1;
     if (gHitInfo.hitsprite >= 0)
@@ -434,7 +436,7 @@ int HitScan(spritetype *pSprite, int z, int dx, int dy, int dz, unsigned int nMa
         return 4;
     }
     if (gHitInfo.hitsect >= 0)
-        return 1 + (z < gHitInfo.hitz);
+        return 1 + (position.z < gHitInfo.hitz);
     return -1;
 }
 
