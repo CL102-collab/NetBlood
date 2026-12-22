@@ -42,6 +42,9 @@ static unsigned liveWeaponCalls = 0, replayWeaponCalls = 0;
 static std::vector<std::array<int, 3>> liveWeaponChoices, replayWeaponChoices;
 static std::vector<int> liveWeaponSounds;
 static bool predictProjectiles = false, rejectReplayedShots = false, blockProjectiles = false;
+struct ProjectileKind { int16_t status, type; };
+constexpr ProjectileKind flare{kStatProjectile, kMissileFlareRegular};
+static ProjectileKind predictedProjectileKind = flare;
 
 bool netIsClient() { return client; }
 bool netDemoIsPlaying() { return playback; }
@@ -99,8 +102,8 @@ void WeaponPredictCommand(PLAYER *, GINPUT const &input, bool replay, uint32_t)
         uspritetype appearance{};
         appearance.x = predicted.x;
         appearance.sectnum = 0;
-        appearance.type = kMissileFlareRegular;
-        appearance.statnum = kStatProjectile;
+        appearance.type = predictedProjectileKind.type;
+        appearance.statnum = predictedProjectileKind.status;
         appearance.picnum = 100;
         appearance.xrepeat = appearance.yrepeat = 32;
         netPredictSpawnProjectile(appearance, {40, 0, 0}, 61);
@@ -130,6 +133,7 @@ static void reset(uint32_t ack = 0, int16_t sectors = 1)
     client = true; playback = false; intermission = false; clockMs = 0;
     gViewInterpolate = 1;
     predictProjectiles = rejectReplayedShots = blockProjectiles = false;
+    predictedProjectileKind = flare;
     for (auto &player : gPlayer) player = {};
     std::memset(sprite, 0, sizeof(sprite));
     std::memset(generations, 0, sizeof(generations));
@@ -410,31 +414,160 @@ static void checkProjectilePrediction()
     playback = true;
     netPredictCommand(7, twoShots);
     check(projectileCount() == 0, "packet playback emits no speculative projectiles");
+}
 
+static void setAuthoritativeProjectile(int index, int owner, int x, ProjectileKind kind = flare)
+{
+    sprite[index].index = index;
+    sprite[index].statnum = kind.status;
+    sprite[index].type = kind.type;
+    sprite[index].owner = kMaxSprites | owner;
+    sprite[index].x = x;
+}
+
+static tspritetype renderShot(int index, bool latest = false)
+{
+    tspritetype shot{};
+    shot.xyz = sprite[index].xyz;
+    shot.sectnum = sprite[index].sectnum;
+    netPredictBeginRender(latest);
+    netPredictInterpolateSprite(index, &shot);
+    netPredictEndRender();
+    return shot;
+}
+
+static void checkProjectileSnapshotCadence(ProjectileKind kind)
+{
     reset();
-    for (int i = 3; i <= 4; ++i)
+    uint32_t nextTick = 2;
+    int lastLocalX = 0, lastRemoteX = 0;
+    for (uint32_t time = 0; time <= 600; ++time)
     {
-        sprite[i].index = i;
-        sprite[i].statnum = kStatProjectile;
-        sprite[i].type = kMissileFlareRegular;
-        sprite[i].owner = kMaxSprites | (i - 3);
-        sprite[i].x = 100;
+        clockMs = time;
+        if (time == (nextTick - 1) * 1000 / 30)
+        {
+            const int before = renderShot(3).x;
+            netPredictBeforeSnapshot();
+            setAuthoritativeProjectile(3, 0, (nextTick - 1) * 100, kind);
+            setAuthoritativeProjectile(4, 1, (nextTick - 1) * 100, kind);
+            netPredictSnapshot(0, nextTick, false);
+            if (nextTick == 2)
+                check(renderShot(3).x == 100, "a new authoritative projectile starts at its first available pose");
+            if (time >= 200)
+                check(std::abs(renderShot(3).x - before) <= 1, "a packet arrival does not jump the confirmed local projectile");
+            nextTick += nextTick % 3 == 2 ? 2 : 1;
+        }
+        if (time % 10 == 0)
+        {
+            const int localX = renderShot(3).x, remoteX = renderShot(4).x;
+            if (time >= 200)
+            {
+                check(localX - lastLocalX >= 27 && localX - lastLocalX <= 33,
+                      "confirmed local shots advance at a steady rate through alternating snapshot gaps");
+                check(remoteX - lastRemoteX >= 27 && remoteX - lastRemoteX <= 33,
+                      "observers also see steady flight through alternating snapshot gaps");
+                check(localX > remoteX, "the shooter draws from the same clock one tick ahead of observers");
+            }
+            lastLocalX = localX;
+            lastRemoteX = remoteX;
+        }
     }
-    snapshot(0, 2, 0);
-    auto renderShotX = [](int index) {
-        tspritetype shot{};
-        shot.x = sprite[index].x;
-        netPredictBeginRender();
-        netPredictInterpolateSprite(index, &shot);
-        netPredictEndRender();
-        return shot.x;
+    check(renderShot(3, true).x == sprite[3].x, "stepping to a snapshot uses its authoritative shot position");
+}
+
+static void checkProjectileHandoff(ProjectileKind kind)
+{
+    reset();
+    predictProjectiles = true;
+    predictedProjectileKind = kind;
+    clockMs = 34;
+    netPredictCommand(1, input(0));
+    clockMs = 67;
+    netPredictCommand(2, GINPUT{});
+    clockMs = 84;
+    tspritetype preview{};
+    check(netPredictProjectileSprites(&preview, 1) == 1 && preview.x > 40, "an unacknowledged shot leads the server spawn");
+
+    netPredictBeforeSnapshot();
+    setAuthoritativeProjectile(3, 0, 40, kind);
+    generations[3] = 1;
+    netPredictSnapshot(1, 3, false);
+    check(netPredictProjectileSprites(&preview, 1) == 0 && renderShot(3).x == preview.x,
+          "the first authoritative pose starts at the displayed preview without a second sprite");
+
+    clockMs = 101;
+    netPredictBeforeSnapshot();
+    setAuthoritativeProjectile(3, 0, 80, kind);
+    netPredictSnapshot(2, 4, false);
+    clockMs = 118;
+    check(renderShot(3).x > preview.x, "the projectile continues moving while the first flight segment buffers");
+
+    clockMs = 135;
+    netPredictBeforeSnapshot();
+    setAuthoritativeProjectile(3, 0, 8, kind);
+    ++generations[3];
+    netPredictSnapshot(2, 5, false);
+    check(renderShot(3).x == 8, "a reused projectile slot never inherits the previous launch's render correction");
+}
+
+static void checkPairedProjectileHandoff(bool ambiguous)
+{
+    reset();
+    predictProjectiles = true;
+    constexpr ProjectileKind napalm{kStatProjectile, kMissileFireballNapalm};
+    predictedProjectileKind = napalm;
+    clockMs = 34;
+    auto akimbo = input(0);
+    akimbo.buttonFlags.shoot2 = 1;
+    netPredictCommand(1, akimbo);
+    clockMs = 67;
+    netPredictCommand(2, GINPUT{});
+    clockMs = 84;
+    tspritetype previews[2]{};
+    check(netPredictProjectileSprites(previews, 2) == 2, "both launch lanes have a preview before acknowledgment");
+
+    netPredictBeforeSnapshot();
+    setAuthoritativeProjectile(3, 0, 40, napalm);
+    setAuthoritativeProjectile(4, 0, 40, napalm);
+    sprite[3].y = ambiguous ? 32 : 64;
+    sprite[4].y = ambiguous ? 32 : 0;
+    generations[3] = generations[4] = 1;
+    netPredictSnapshot(1, 3, false);
+    check(netPredictProjectileSprites(previews, 2) == 0, "confirmed paired shots replace their previews");
+    auto const first = renderShot(3), second = renderShot(4);
+    if (ambiguous)
+        check(first.x == 40 && second.x == 40, "ambiguous generations use their authoritative poses");
+    else
+        check(first.x == previews[1].x && first.y == previews[1].y && second.x == previews[0].x && second.y == previews[0].y,
+              "paired launches hand off by their flight lanes even when server sprite indices are reversed");
+}
+
+static void checkProjectilePortal(ProjectileKind kind)
+{
+    reset(0, 4);
+    // Install a shot that crosses an ordinary portal, followed by a warp.
+    auto place = [kind](uint32_t tick, int x, int sect) {
+        netPredictBeforeSnapshot();
+        setAuthoritativeProjectile(3, 0, x, kind);
+        sprite[3].sectnum = sect;
+        clockMs = (tick - 1) * 1000 / 30;
+        netPredictSnapshot(0, tick, false);
     };
-    check(renderShotX(3) == 100, "a newly confirmed local projectile renders at its first authoritative pose");
-    sprite[3].x = sprite[4].x = 200;
-    snapshot(0, 3, 0);
+    place(2, 100, 0);
+    place(3, 200, 0);
+    place(4, 300, 1);
+    place(5, 400, 1);
+    clockMs += 8;
+    const auto before = renderShot(3);
+    check(before.x > 200 && before.x < 250 && before.sectnum == 0,
+          "missiles cross visible wall portals without skipping the earlier sector");
     clockMs += 17;
-    check(renderShotX(3) > renderShotX(4) && renderShotX(3) < 200,
-          "a confirmed local shot follows the recent pair while a remote shot stays on the buffered timeline");
+    const auto after = renderShot(3);
+    check(after.x > 250 && after.x < 300 && after.sectnum == 1,
+          "the interpolated projectile sector changes as the missile crosses the wall");
+    place(6, 750, 3);
+    const auto warped = renderShot(3);
+    check(warped.x == 750 && warped.sectnum == 3, "projectile warps start a new authoritative motion");
 }
 
 // Positions follow one constant velocity in server time. Snapshot arrivals
@@ -751,6 +884,21 @@ int main()
     checkNativeWeaponFeedback();
     checkLocalCameraReconciliation();
     checkProjectilePrediction();
+    static constexpr ProjectileKind flights[] = {
+        flare, {kStatProjectile, kMissileFlareAlt}, {kStatProjectile, kMissileFireballNapalm},
+        {kStatProjectile, kMissileTeslaRegular}, {kStatProjectile, kMissileTeslaAlt},
+        {kStatProjectile, kMissileFlameSpray}, {kStatProjectile, kMissileLifeLeechRegular},
+        {kStatThing, kThingNapalmBall}, {kStatThing, kThingArmedTNTBundle}, {kStatThing, kThingArmedSpray},
+        {kStatThing, kThingArmedProxBomb}, {kStatThing, kThingArmedRemoteBomb}, {kStatThing, kThingDroppedLifeLeech},
+    };
+    for (auto const kind : flights)
+    {
+        checkProjectileSnapshotCadence(kind);
+        checkProjectileHandoff(kind);
+        checkProjectilePortal(kind);
+    }
+    checkPairedProjectileHandoff(false);
+    checkPairedProjectileHandoff(true);
     checkBufferedRemotePresentation();
     checkFastGeometryPresentation();
     checkPausedPacketDemoPresentation();

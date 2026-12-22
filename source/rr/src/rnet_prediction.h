@@ -29,7 +29,11 @@ void predictWeapon(const input_t& input, uint32_t sequence, bool replay);
 const DukePlayer_t* predictedWeaponPlayer(int player);
 
 void predictProjectile(uspritetype const& shot, uint32_t sequence);
-void correctProjectileSprite(tspritetype& shot);
+void clearProjectilePresentation();
+void beginProjectileSnapshot(double now, bool continuous);
+void updateProjectileSnapshot(int localPlayer, uint32_t lastInput, uint32_t acknowledgedInput, unsigned tickSpan, double now);
+void finishProjectileReplay(double now);
+bool projectilePresentationPose(int index, vec3_t& pos, int16_t& sector);
 
 class ProjectileRenderScope
 {
@@ -53,5 +57,6 @@ private:
         spritesmooth_t smoothing;
     };
     std::vector<SpriteState> temporary;
+    double previousFrameTime;
 };
 }

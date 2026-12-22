@@ -2,6 +2,7 @@
 // Tests use the production codec and graph validator directly. The game-only
 // capture/apply integration is discarded by linker section GC.
 #include "../../source/rr/src/rnet_snapshot.cpp"
+#include "rnet_projectile_motion.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -407,6 +408,44 @@ void testWeaponInterpolation()
     require(hidden.weapon == SHOTGUN_WEAPON && hidden.drop == 90, "unholstering does not interpolate through a raised pose");
 }
 
+void testProjectileFlight()
+{
+    constexpr vec3_t origin{1000, 300, 2048}, velocity{120, -40, 32};
+    const auto straight = rnet::projectileFlight(origin, velocity, origin);
+    const auto halfway = straight.sample(0.5);
+    require(halfway.x == 1060 && halfway.y == 280 && halfway.z == 2064,
+            "confirmed projectiles advance continuously in all three axes");
+    require(straight.sample(12).x == straight.sample(4).x, "projectile continuation stops after a bounded packet gap");
+    require(straight.sample(6, 8).x == origin.x + 6 * velocity.x && straight.sample(12, 8).x == straight.sample(8, 8).x,
+            "lower snapshot rates extend continuous flight to a longer bounded interval");
+
+    // Alternate server snapshot spans and vary their arrival time without
+    // changing the projectile speed on the server.
+    struct Arrival { int tick; double time; };
+    constexpr Arrival arrivals[] = {{1, 1.10}, {3, 3.00}, {4, 4.12}, {6, 6.04}, {7, 7.18}, {9, 9.02}};
+    auto flight = straight;
+    double previousArrival = 0;
+    for (auto const &arrival : arrivals)
+    {
+        const auto displayed = flight.sample(arrival.time - previousArrival);
+        const vec3_t authoritative{origin.x + arrival.tick * velocity.x, origin.y + arrival.tick * velocity.y,
+                                   origin.z + arrival.tick * velocity.z};
+        flight = rnet::projectileFlight(authoritative, velocity, displayed);
+        const auto next = flight.sample(0);
+        require(next.x == displayed.x && next.y == displayed.y && next.z == displayed.z,
+                "new snapshots preserve the currently presented projectile position");
+        const int advance = flight.sample(0.25).x - next.x;
+        require(advance >= 24 && advance <= 36, "alternating snapshot spans do not stall or lurch the projectiles");
+        previousArrival = arrival.time;
+    }
+
+    const vec3_t preview{origin.x + 200, origin.y - 65, origin.z + 50};
+    const auto handoff = rnet::projectileFlight(origin, velocity, preview);
+    require(handoff.sample(0).x == preview.x && handoff.sample(0).y == preview.y,
+            "server confirmation starts at the predicted projectile pose");
+    require(handoff.sample(1).x > preview.x, "an ahead-of-server preview continues forward through handoff");
+}
+
 void testTripbombActionValidation()
 {
     auto w = world();
@@ -529,6 +568,7 @@ int main()
     testGeometryInterpolation(*w);
     testSectorRiderInterpolation();
     testWeaponInterpolation();
+    testProjectileFlight();
     testTripbombActionValidation();
     printf("Rednukem canonical snapshots: %u assertions passed (%zu-byte fixture)\n",assertions,original.size());
 }

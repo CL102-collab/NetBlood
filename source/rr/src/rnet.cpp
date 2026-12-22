@@ -350,6 +350,7 @@ void clearHistory() {
     localCommands.clear();
     missingWeaponInput = false;
     clearWeaponPrediction();
+    clearProjectilePresentation();
     for (auto& slot : slots) {
         slot.acknowledged = slot.applied = 0;
         slot.commands.clear(); slot.held = input_t{};
@@ -746,8 +747,10 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
         bool const interpolatePresentation = interval > 0 && !demoControl.state.seeking;
         bool const smoothAutomap = !cinematic && ud.overhead_on && !ud.scrollmode && screenpeek == local
             && canPredictMovement(local) && !ud.pause_on && g_player[local].ps->on_crane < 0;
-        double const mapViewTime = smoothAutomap ? timerGetFractionalTicks() : 0;
-        auto const previousMapView = smoothAutomap ? predictedAutomapView(mapViewTime) : AutomapView{};
+        double const snapshotTime = timerGetFractionalTicks();
+        auto const previousMapView = smoothAutomap ? predictedAutomapView(snapshotTime) : AutomapView{};
+        bool const continuousProjectiles = presentationTime > 0 && tickSpan > 0 && tickSpan <= TickRate + 2;
+        if (!cinematic) beginProjectileSnapshot(snapshotTime, continuousProjectiles);
         if (!(cinematic ? validate(canonical, error) : apply(canonical, local, interpolatePresentation, error))) {
             fail("Invalid server snapshot: " + error);
             return;
@@ -770,17 +773,21 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
         lastApplied = seq; serverTick = time;
         while (!localCommands.empty() && !netwire::newer(localCommands.front().sequence, applied)) localCommands.pop_front();
         if (missingWeaponInput && !netwire::newer(discardedInputSequence, applied)) missingWeaponInput = false;
-        if (cinematic)
+        if (cinematic) {
             clearWeaponPrediction();
+            clearProjectilePresentation();
+        }
         else
         {
+            updateProjectileSnapshot(local, inputSequence, applied, tickSpan, snapshotTime);
             resetWeaponPrediction(inputSequence, applied);
             for (auto const& cmd : localCommands)
             {
                 predict(cmd.input, true);
                 if (!missingWeaponInput) predictWeapon(cmd.input, cmd.sequence, true);
             }
-            if (smoothAutomap) reconcileAutomapView(previousMapView, mapViewTime);
+            finishProjectileReplay(snapshotTime);
+            if (smoothAutomap) reconcileAutomapView(previousMapView, snapshotTime);
         }
         netwire::Writer ack; ack.u32(seq); send(-1, SnapshotAck, ack.data);
         social::snapshot(seq, unsigned(localCommands.size()));

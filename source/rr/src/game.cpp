@@ -1166,8 +1166,10 @@ unsigned G_CollectRealtimeLights(RealtimeLight *lights, vec3_t const &viewPos, i
         }
         else
         {
-            if (source.statnum == STAT_DEFAULT || source.statnum == STAT_STANDABLE || projectile
-                || source.statnum == STAT_MISC || source.statnum == STAT_ACTOR)
+            bool const sampled = (projectile || source.statnum == STAT_ACTOR) &&
+                rnet::projectilePresentationPose(spriteNum, lightSprite.xyz, lightSprite.sectnum);
+            if (!sampled && (source.statnum == STAT_DEFAULT || source.statnum == STAT_STANDABLE || projectile
+                || source.statnum == STAT_MISC || source.statnum == STAT_ACTOR))
             {
                 lightSprite.x -= mulscale16(65536 - smoothRatio, source.x - actor[spriteNum].bpos.x);
                 lightSprite.y -= mulscale16(65536 - smoothRatio, source.y - actor[spriteNum].bpos.y);
@@ -5636,6 +5638,7 @@ default_case1:
         bool const protectedBody = ps && ps->i == i && (spriteext[i].flags & SPREXT_SPAWN_PROTECTED);
         bool const snapshotBody = ps && ps->i == i && !downedBody && ps->newowner == -1
             && (snapshotPlayback || (snapshotClient && bodyPlayer != myconnectindex));
+        bool sampledProjectile = false;
 
         // Downed players skip normal movement updates. Interpolating from the
         // last standing position would replay that movement every frame cycle.
@@ -5657,13 +5660,25 @@ default_case1:
         else if (!downedBody && ((pSprite->statnum == STAT_DEFAULT && pSprite->picnum != CRANEPOLE) || pSprite->statnum == STAT_PLAYER ||
                  pSprite->statnum == STAT_STANDABLE || pSprite->statnum == STAT_PROJECTILE || pSprite->statnum == STAT_MISC || pSprite->statnum == STAT_ACTOR))
         {
-            t->x -= mulscale16(65536-smoothratio,pSprite->x-actor[i].bpos.x);
-            t->y -= mulscale16(65536-smoothratio,pSprite->y-actor[i].bpos.y);
-            t->z -= mulscale16(65536-smoothratio,pSprite->z-actor[i].bpos.z);
+            vec3_t flight;
+            int16_t flightSector;
+            sampledProjectile = snapshotClient && (pSprite->statnum == STAT_PROJECTILE || pSprite->statnum == STAT_ACTOR) &&
+                rnet::projectilePresentationPose(i, flight, flightSector);
+            if (sampledProjectile)
+            {
+                t->x += flight.x - pSprite->x;
+                t->y += flight.y - pSprite->y;
+                t->z += flight.z - pSprite->z;
+                if (t->sectnum == pSprite->sectnum)
+                    t->sectnum = flightSector;
+            }
+            else
+            {
+                t->x -= mulscale16(65536-smoothratio,pSprite->x-actor[i].bpos.x);
+                t->y -= mulscale16(65536-smoothratio,pSprite->y-actor[i].bpos.y);
+                t->z -= mulscale16(65536-smoothratio,pSprite->z-actor[i].bpos.z);
+            }
         }
-
-        if (snapshotClient && (pSprite->statnum == STAT_PROJECTILE || pSprite->picnum == HEAVYHBOMB))
-            rnet::correctProjectileSprite(*t);
 
         const int32_t sect = pSprite->sectnum;
 
@@ -5907,7 +5922,8 @@ default_case1:
                 break;
             }
 #endif
-            frameOffset = getofs_viewtype_mirrored<7>(t->cstat, pSprite->ang - getangle(pSprite->x-ourx, pSprite->y-oury));
+            frameOffset = getofs_viewtype_mirrored<7>(t->cstat, pSprite->ang -
+                (sampledProjectile ? getangle(t->x - ourx, t->y - oury) : getangle(pSprite->x - ourx, pSprite->y - oury)));
             t->picnum = RPG+frameOffset;
             break;
         case RPG2__STATICRR:

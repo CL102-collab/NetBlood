@@ -63,6 +63,9 @@ struct PresentationSnapshot
 struct RenderFrames { PresentationSnapshot const *from, *to; };
 // Cover the normal one- and two-tick snapshot gaps, with a tick for jitter.
 constexpr double PresentationDelay = 3;
+// The firing client can stay one tick closer to the server while retaining
+// enough history for the usual alternating one- and two-tick snapshot gaps.
+constexpr double LocalProjectileLead = 1;
 constexpr double TicksPerMillisecond = kTicsPerSec / 1000.0;
 constexpr size_t PresentationHistory = 8;
 std::deque<Command> commands;
@@ -74,10 +77,19 @@ struct PredictedProjectile
 {
     uspritetype sprite;
     vec3_t previousPosition, velocity;
+    uint32_t command;
     int previousSector, sequenceId, age;
 };
 constexpr unsigned MaxPredictedProjectiles = 64;
 std::vector<PredictedProjectile> projectiles;
+struct ProjectileHandoff
+{
+    int index;
+    uint32_t generation, motionStartTick;
+    vec3_t offset, previewStep;
+    double startTick, firstSnapshotTick, duration;
+};
+std::vector<ProjectileHandoff> projectileHandoffs;
 bool predictingProjectiles = false;
 CosmeticRandomGenerator commandCosmetics;
 std::deque<PresentationSnapshot> presentationSnapshots;
@@ -90,9 +102,11 @@ bool initialized = false, beforeSnapshot = false, rendering = false, overflowed 
 uint32_t snapshotTick = 0, snapshotTime = 0, commandTime = 0, lastCommand = 0;
 uint32_t snapshotInterval = 34;
 double presentationClock = -PresentationDelay, presentationRate = 1, presentedTick = 0, snapshotSpacing = 1;
+double renderedProjectileTick = 0;
 NetLagCompensationTime renderedTime;
 bool haveRenderedTime = false;
 bool haveCommand = false;
+bool renderLatestSnapshot = false;
 int remoteFraction = 65536;
 
 bool newer(uint32_t a, uint32_t b) { return int32_t(a - b) > 0; }
@@ -122,22 +136,49 @@ bool sameEntity(Entity const &a, Entity const &b)
     // The sprite sector lists describe the newest snapshot.
     return a.sector == b.sector && continuousMotion(a, b);
 }
+bool ordinaryPortal(int from, int to)
+{
+    return unsigned(from) < unsigned(numsectors) && unsigned(to) < unsigned(numsectors) &&
+        sector[from].type != kSectorTeleport && AreSectorsNeighbors(from, to);
+}
 bool continuousCameraMotion(Entity const &a, Entity const &b)
 {
     // The camera is free to cross ordinary wall portals. Warps between
     // disconnected sectors and changes of sprite identity start a new pose history.
-    return continuousMotion(a, b) && (a.sector == b.sector ||
-        (unsigned(a.sector) < unsigned(numsectors) && unsigned(b.sector) < unsigned(numsectors) &&
-         sector[a.sector].type != kSectorTeleport && AreSectorsNeighbors(a.sector, b.sector)));
+    return continuousMotion(a, b) && (a.sector == b.sector || ordinaryPortal(a.sector, b.sector));
+}
+bool projectileFlight(Entity const &pose)
+{
+    if (pose.status == kStatProjectile) return true;
+    if (pose.status != kStatThing) return false;
+    switch (pose.type)
+    {
+    case kThingNapalmBall:
+    case kThingArmedSpray:
+    case kThingArmedTNTStick:
+    case kThingArmedTNTBundle:
+    case kThingArmedProxBomb:
+    case kThingArmedRemoteBomb:
+    case kThingDroppedLifeLeech:
+    case kThingBone:
+    case kThingPodFireBall:
+    case kThingPodGreenBall:
+    case kThingVoodooHead:
+        return true;
+    default:
+        return false;
+    }
 }
 bool continuousSpriteMotion(PresentationSnapshot const &from, PresentationSnapshot const &to, int index)
 {
     auto const &a = from.entities[index];
     auto const &b = to.entities[index];
-    if (a.sector != b.sector || !sameSpriteIdentity(a, b) || !continuousXY(a, b))
+    if (!sameSpriteIdentity(a, b) || !continuousXY(a, b))
         return false;
 
     int64_t const dz = int64_t(b.z) - a.z;
+    if (a.sector != b.sector)
+        return projectileFlight(b) && klabs(dz) < 32768 && ordinaryPortal(a.sector, b.sector);
     if (klabs(dz) < 32768) return true;
     if (unsigned(b.sector) >= to.sectors.size()) return false;
 
@@ -207,14 +248,34 @@ void captureWorld(uint32_t tick, double timelineTick)
             {p.bobWidth, p.bobHeight}, {p.swayWidth, p.swayHeight}, p.pSprite->sectnum}};
     }
 }
+RenderFrames framesAt(double tick)
+{
+    auto const next = std::lower_bound(presentationSnapshots.begin(), presentationSnapshots.end(), tick,
+        [](PresentationSnapshot const &frame, double time) { return frame.timelineTick < time; });
+    return {next == presentationSnapshots.begin() ? &*next : &*(next - 1), &*next};
+}
+int frameFraction(RenderFrames frames, double tick)
+{
+    const double span = frames.to->timelineTick - frames.from->timelineTick;
+    return span > 0 ? int(clamp((tick - frames.from->timelineTick) / span, 0.0, 1.0) * 65536) : 65536;
+}
+double presentationTarget(uint32_t now)
+{
+    return presentationClock + (now - snapshotTime) * TicksPerMillisecond * presentationRate;
+}
+double localProjectileTick(uint32_t now)
+{
+    return clamp(std::max(presentedTick, presentationTarget(now)) + LocalProjectileLead,
+        presentationSnapshots.front().timelineTick, presentationSnapshots.back().timelineTick);
+}
 template<typename ReadPose>
-RenderFrames motionRenderFrames(ReadPose pose)
+RenderFrames motionRenderFrames(ReadPose pose, RenderFrames frames)
 {
     uint32_t const motionStart = pose(presentationSnapshots.back()).motionStartTick;
     auto const sameMotion = [&](PresentationSnapshot const &frame) {
         return pose(frame).motionStartTick == motionStart;
     };
-    if (sameMotion(*renderTo)) return {sameMotion(*renderFrom) ? renderFrom : renderTo, renderTo};
+    if (sameMotion(*frames.to)) return {sameMotion(*frames.from) ? frames.from : frames.to, frames.to};
 
     // Let geometry and riders snap to the start of the new motion together,
     // then hold there until the buffered clock reaches it.
@@ -222,7 +283,7 @@ RenderFrames motionRenderFrames(ReadPose pose)
     while (first + 1 != presentationSnapshots.rend() && sameMotion(*(first + 1))) ++first;
     return {&*first, &*first};
 }
-RenderFrames entityRenderFrames(int index)
+RenderFrames entityRenderFrames(int index, RenderFrames frames)
 {
     if (!netPredictActive() || !gViewInterpolate || !renderFrom || unsigned(index) >= kMaxSprites) return {};
     auto const &newest = presentationSnapshots.back().entities[index];
@@ -230,7 +291,120 @@ RenderFrames entityRenderFrames(int index)
 
     // Compare motion segments rather than the distance to the newest pose.
     // Several continuous steps can span more than a single teleport threshold.
-    return motionRenderFrames([index](PresentationSnapshot const &frame) -> Entity const & { return frame.entities[index]; });
+    return motionRenderFrames([index](PresentationSnapshot const &frame) -> Entity const & { return frame.entities[index]; }, frames);
+}
+
+bool localProjectile(Entity const &pose)
+{
+    return pose.owner == (gMe->nPlayer | kMaxSprites) && projectileFlight(pose);
+}
+
+int projectileSector(vec3_t const &position, int previous, int current)
+{
+    if (previous == current || inside(position.x, position.y, current) == 1) return current;
+    return inside(position.x, position.y, previous) == 1 ? previous : -1;
+}
+
+vec3_t predictedProjectilePosition(PredictedProjectile const &projectile, int fraction, int &sectorIndex)
+{
+    auto const &position = projectile.sprite.xyz;
+    sectorIndex = projectile.sprite.sectnum;
+    if (projectile.previousSector != sectorIndex && !ordinaryPortal(projectile.previousSector, sectorIndex))
+        return position;
+    auto const &previous = projectile.previousPosition;
+    const vec3_t interpolated = {lerp(previous.x, position.x, fraction), lerp(previous.y, position.y, fraction),
+        lerp(previous.z, position.z, fraction)};
+    const int interpolatedSector = projectileSector(interpolated, projectile.previousSector, sectorIndex);
+    // A straight line between two reachable poses can cut a sector corner.
+    if (interpolatedSector < 0) return position;
+    sectorIndex = interpolatedSector;
+    return interpolated;
+}
+
+void reconcileProjectileHandoffs(uint32_t acknowledgedCommand, uint32_t now)
+{
+    auto const &latest = presentationSnapshots.back();
+    auto const &previous = presentationSnapshots[presentationSnapshots.size() - 2];
+    const double flightTick = localProjectileTick(now);
+    projectileHandoffs.erase(std::remove_if(projectileHandoffs.begin(), projectileHandoffs.end(),
+        [&](ProjectileHandoff const &handoff) {
+            auto const &pose = latest.entities[handoff.index];
+            return pose.generation != handoff.generation || pose.motionStartTick != handoff.motionStartTick ||
+                flightTick >= handoff.firstSnapshotTick + handoff.duration;
+        }), projectileHandoffs.end());
+
+    auto const acknowledged = [acknowledgedCommand](PredictedProjectile const &projectile) {
+        return !newer(projectile.command, acknowledgedCommand);
+    };
+    if (std::none_of(projectiles.begin(), projectiles.end(), acknowledged)) return;
+
+    struct FreshProjectile { int index; unsigned matches = 0; };
+    std::vector<FreshProjectile> fresh;
+    for (int i = 0; i < kMaxSprites; ++i)
+        if (localProjectile(latest.entities[i]) && !sameSpriteIdentity(previous.entities[i], latest.entities[i]))
+            fresh.push_back({i});
+
+    const int fraction = netPredictLocalFraction();
+    struct Match { PredictedProjectile const *preview; size_t freshIndex; vec3_t displayed; };
+    std::vector<Match> matches;
+    for (auto const &preview : projectiles)
+    {
+        auto const &shot = preview.sprite;
+        if (!acknowledged(preview) || (shot.cstat & CSTAT_SPRITE_INVISIBLE)) continue;
+        const auto sameType = [&](FreshProjectile const &candidate) {
+            auto const &pose = latest.entities[candidate.index];
+            return pose.type == shot.type && pose.status == shot.statnum &&
+                (shot.type != kMissileFlareAlt || sprite[candidate.index].clipdist == shot.clipdist);
+        };
+        const bool sharedType = std::count_if(projectiles.begin(), projectiles.end(), [&](PredictedProjectile const &other) {
+            return acknowledged(other) && other.sprite.type == shot.type && other.sprite.statnum == shot.statnum;
+        }) > 1 || std::count_if(fresh.begin(), fresh.end(), sameType) > 1;
+
+        int displayedSector;
+        const vec3_t displayed = predictedProjectilePosition(preview, fraction, displayedSector);
+        const double horizontalSpeed = std::hypot(double(preview.velocity.x), double(preview.velocity.y));
+        size_t match = 0;
+        unsigned matchedCount = 0;
+        for (size_t i = 0; i < fresh.size(); ++i)
+        {
+            auto const &candidate = fresh[i];
+            if (!sameType(candidate)) continue;
+            auto const &pose = latest.entities[candidate.index];
+            const int64_t dx = int64_t(displayed.x) - pose.x;
+            const int64_t dy = int64_t(displayed.y) - pose.y;
+            if (pose.sector != displayedSector || klabs(dx) > 4096 || klabs(dy) > 4096 ||
+                klabs(int64_t(displayed.z) - pose.z) > 16384 ||
+                klabs(((shot.ang - pose.angle + kAng180) & kAngMask) - kAng180) > kAng45 / 4)
+                continue;
+            // Same-type volleys can be paired only when the authoritative
+            // shot is close to the matching barrel's line of travel.
+            if (sharedType && (horizontalSpeed == 0 ||
+                std::abs(double(dx) * preview.velocity.y - double(dy) * preview.velocity.x) > 40 * horizontalSpeed))
+                continue;
+            ++fresh[i].matches;
+            ++matchedCount;
+            match = i;
+        }
+        if (matchedCount == 1) matches.push_back({&preview, match, displayed});
+    }
+    for (auto const &match : matches)
+    {
+        auto const &candidate = fresh[match.freshIndex];
+        if (candidate.matches != 1) continue;
+        auto const &pose = latest.entities[candidate.index];
+        auto const &projectile = *match.preview;
+        auto const &shot = projectile.sprite;
+        auto const &displayed = match.displayed;
+
+        // Continue the predicted motion while the buffered clock has only the
+        // spawn sample. Then fade to positions from the actual flight history.
+        auto const &priorPosition = projectile.previousPosition;
+        vec3_t const step = projectile.previousSector == shot.sectnum
+            ? vec3_t{shot.x - priorPosition.x, shot.y - priorPosition.y, shot.z - priorPosition.z} : vec3_t{};
+        projectileHandoffs.push_back({candidate.index, pose.generation, pose.motionStartTick,
+            {displayed.x - pose.x, displayed.y - pose.y, displayed.z - pose.z}, step, flightTick, latest.timelineTick,
+            std::max(8.0, double(projectile.age / kTicsPerFrame + 4))});
+    }
 }
 
 bool advanceProjectile(PredictedProjectile &projectile)
@@ -281,6 +455,7 @@ void netPredictReset()
     commands.clear();
     sounds.clear();
     projectiles.clear();
+    projectileHandoffs.clear();
     presentationSnapshots.clear();
     renderFrom = renderTo = nullptr;
     stats = {};
@@ -289,9 +464,11 @@ void netPredictReset()
     snapshotInterval = 34;
     presentationClock = -PresentationDelay;
     presentedTick = 0;
+    renderedProjectileTick = 0;
     presentationRate = snapshotSpacing = 1;
     renderedTime = {};
     haveRenderedTime = false;
+    renderLatestSnapshot = false;
     WeaponPredictReset(nullptr);
 }
 
@@ -329,10 +506,6 @@ void netPredictBeforeSnapshot()
 
 void netPredictSnapshot(uint32_t acknowledgedCommand, uint32_t serverTick, bool discontinuity)
 {
-    // The installed world already contains the result of every acknowledged
-    // shot. Rebuild only launches still ahead of the ACK, including their
-    // movement, so rejected or corrected shots cannot leave a second sprite.
-    projectiles.clear();
     if (netIntermissionActive())
     {
         // Inputs sent before the match ended can remain ahead of the final
@@ -343,7 +516,12 @@ void netPredictSnapshot(uint32_t acknowledgedCommand, uint32_t serverTick, bool 
         stats.pendingCommands = 0;
         discontinuity = true;
     }
-    if (!localPlayerValid()) return;
+    if (!localPlayerValid())
+    {
+        projectiles.clear();
+        projectileHandoffs.clear();
+        return;
+    }
     const bool first = !initialized;
     const uint32_t tickDelta = serverTick - snapshotTick;
     bool const resetWorld = first || discontinuity || !beforeSnapshot || tickDelta == 0 || tickDelta > kTicsPerSec
@@ -369,7 +547,7 @@ void netPredictSnapshot(uint32_t acknowledgedCommand, uint32_t serverTick, bool 
         snapshotSpacing = presentationSnapshots.size() == 1 ? tickDelta : (7 * snapshotSpacing + tickDelta) / 8;
         // Correct small phase errors gradually. Changing the clock itself on
         // each arrival would briefly stall or jump the displayed motion.
-        double const estimate = presentationClock + (now - snapshotTime) * TicksPerMillisecond * presentationRate;
+        double const estimate = presentationTarget(now);
         double const delay = clamp(snapshotSpacing + 1, PresentationDelay, double(kTicsPerSec));
         double const desiredTick = timelineTick - delay;
         double const error = desiredTick - estimate;
@@ -381,6 +559,14 @@ void netPredictSnapshot(uint32_t acknowledgedCommand, uint32_t serverTick, bool 
     snapshotInterval = (!first && tickDelta > 0 && tickDelta <= kTicsPerSec) ? (tickDelta * 1000 + kTicsPerSec - 1) / kTicsPerSec : 34;
     snapshotTick = serverTick;
     snapshotTime = now;
+    if (resetWorld || !continuousCameraMotion(previousLocal, local) || !netIsClient() || netDemoIsPlaying() ||
+        !gViewInterpolate || gMe->pXSprite->health <= 0)
+        projectileHandoffs.clear();
+    else
+        reconcileProjectileHandoffs(acknowledgedCommand, now);
+    // The installed world already contains the result of every acknowledged
+    // shot. Replay only commands that are still pending.
+    projectiles.clear();
     initialized = true;
     if (first) commandTime = snapshotTime;
     renderFrom = renderTo = nullptr;
@@ -417,7 +603,7 @@ void netPredictSnapshot(uint32_t acknowledgedCommand, uint32_t serverTick, bool 
 void netPredictSpawnProjectile(uspritetype const &appearance, vec3_t velocity, int sequenceId)
 {
     if (!predictingProjectiles || projectiles.size() >= MaxPredictedProjectiles) return;
-    PredictedProjectile projectile = {appearance, appearance.xyz, velocity, appearance.sectnum, sequenceId, 0};
+    PredictedProjectile projectile = {appearance, appearance.xyz, velocity, predictingSequence, appearance.sectnum, sequenceId, 0};
     if (advanceProjectile(projectile)) projectiles.push_back(projectile);
 }
 
@@ -438,12 +624,9 @@ unsigned netPredictProjectileSprites(tspritetype *output, unsigned capacity)
         // The renderer expects an owner index, even for effect-only sprites.
         render.owner = gMe->pSprite->index;
         render.clipdist = 0;
-        if (projectile.previousSector == render.sectnum)
-        {
-            render.x = lerp(projectile.previousPosition.x, render.x, fraction);
-            render.y = lerp(projectile.previousPosition.y, render.y, fraction);
-            render.z = lerp(projectile.previousPosition.z, render.z, fraction);
-        }
+        int sectorIndex;
+        render.xyz = predictedProjectilePosition(projectile, fraction, sectorIndex);
+        render.sectnum = sectorIndex;
     }
     return count;
 }
@@ -512,7 +695,9 @@ int netPredictLocalFraction()
 void netPredictBeginRender(bool useLatestSnapshot)
 {
     if (!netPredictActive() || rendering) return;
-    const uint32_t elapsed = timerGetTicks() - snapshotTime;
+    renderLatestSnapshot = useLatestSnapshot;
+    const uint32_t now = timerGetTicks();
+    const uint32_t elapsed = now - snapshotTime;
     haveRenderedTime = true;
     netLagFrame(int(std::min<uint32_t>(elapsed, 10000)) - int(snapshotInterval));
     auto const &newest = presentationSnapshots.back();
@@ -534,14 +719,13 @@ void netPredictBeginRender(bool useLatestSnapshot)
         return;
     }
 
-    double const target = presentationClock + elapsed * TicksPerMillisecond * presentationRate;
+    double const target = presentationTarget(now);
     presentedTick = clamp(std::max(presentedTick, target), presentationSnapshots.front().timelineTick, newest.timelineTick);
-    auto const nextFrame = std::lower_bound(presentationSnapshots.begin(), presentationSnapshots.end(), presentedTick,
-        [](PresentationSnapshot const &frame, double tick) { return frame.timelineTick < tick; });
-    renderTo = &*nextFrame;
-    renderFrom = nextFrame == presentationSnapshots.begin() ? renderTo : &*(nextFrame - 1);
-    double const span = renderTo->timelineTick - renderFrom->timelineTick;
-    remoteFraction = span > 0 ? int((presentedTick - renderFrom->timelineTick) * 65536 / span) : 65536;
+    renderedProjectileTick = localProjectileTick(now);
+    auto const frames = framesAt(presentedTick);
+    renderFrom = frames.from;
+    renderTo = frames.to;
+    remoteFraction = frameFraction(frames, presentedTick);
     renderedTime = netcommandtime::interpolate(renderFrom->tick, renderTo->tick, unsigned(remoteFraction));
     if (presentedTick == newest.timelineTick || newest.sectors.size() != size_t(numsectors) || newest.walls.size() != size_t(numwalls)) return;
 
@@ -550,7 +734,8 @@ void netPredictBeginRender(bool useLatestSnapshot)
     for (int i = 0; i < numsectors; ++i)
     {
         auto &s = sector[i];
-        auto const frames = motionRenderFrames([i](PresentationSnapshot const &frame) -> SectorPosition const & { return frame.sectors[i]; });
+        auto const frames = motionRenderFrames([i](PresentationSnapshot const &frame) -> SectorPosition const & { return frame.sectors[i]; },
+            {renderFrom, renderTo});
         auto const &from = frames.from->sectors[i];
         auto const &to = frames.to->sectors[i];
         SectorPosition const next = {lerp(from.ceiling, to.ceiling, remoteFraction), lerp(from.floor, to.floor, remoteFraction),
@@ -566,7 +751,8 @@ void netPredictBeginRender(bool useLatestSnapshot)
     for (int i = 0; i < numwalls; ++i)
     {
         auto &w = wall[i];
-        auto const frames = motionRenderFrames([i](PresentationSnapshot const &frame) -> WallPosition const & { return frame.walls[i]; });
+        auto const frames = motionRenderFrames([i](PresentationSnapshot const &frame) -> WallPosition const & { return frame.walls[i]; },
+            {renderFrom, renderTo});
         auto const &from = frames.from->walls[i];
         auto const &to = frames.to->walls[i];
         WallPosition const next = {lerp(from.x, to.x, remoteFraction), lerp(from.y, to.y, remoteFraction)};
@@ -600,31 +786,44 @@ void netPredictEndRender()
 
 void netPredictInterpolateSprite(int index, tspritetype *s)
 {
-    if (s->flags & 512) return;
-    auto frames = entityRenderFrames(index);
-    if (!frames.from) return;
+    if ((s->flags & 512) || !renderFrom || unsigned(index) >= kMaxSprites) return;
     auto const &current = sprite[index];
-    int fraction = remoteFraction;
-    // At handoff the local shot is already ahead of the buffered remote
-    // world. Show its latest confirmed pose, then interpolate new snapshots
-    // with one interval of delay to limit the backward correction.
-    if (netIsClient() && !netDemoIsPlaying() && localPlayerValid() && current.owner == (gMe->nPlayer | kMaxSprites) &&
-        (current.statnum == kStatProjectile || (current.statnum == kStatThing &&
-         (current.type == kThingNapalmBall || current.type == kThingArmedSpray || current.type == kThingArmedTNTBundle ||
-          current.type == kThingArmedProxBomb || current.type == kThingArmedRemoteBomb || current.type == kThingDroppedLifeLeech))))
-    {
-        if (presentationSnapshots.size() < 2) return;
-        auto const &previous = presentationSnapshots[presentationSnapshots.size() - 2];
-        auto const &latest = presentationSnapshots.back();
-        if (!continuousSpriteMotion(previous, latest, index)) return;
-        frames = {&previous, &latest};
-        fraction = int(std::min<uint64_t>(65536, uint64_t(timerGetTicks() - snapshotTime) * 65536 / snapshotInterval));
-    }
+    auto const &latest = presentationSnapshots.back().entities[index];
+    const bool localFlight = !renderLatestSnapshot && netIsClient() && !netDemoIsPlaying() && localPlayerValid() && localProjectile(latest);
+    const double flightTick = localFlight ? renderedProjectileTick : presentedTick;
+    const auto sample = localFlight ? framesAt(flightTick) : RenderFrames{renderFrom, renderTo};
+    auto const frames = entityRenderFrames(index, sample);
+    if (!frames.from) return;
+    const int fraction = localFlight ? frameFraction(frames, flightTick) : remoteFraction;
     auto const &from = frames.from->entities[index];
     auto const &to = frames.to->entities[index];
-    s->x += lerp(from.x, to.x, fraction) - current.x;
-    s->y += lerp(from.y, to.y, fraction) - current.y;
-    s->z += lerp(from.z, to.z, fraction) - current.z;
+    vec3_t position = {lerp(from.x, to.x, fraction), lerp(from.y, to.y, fraction), lerp(from.z, to.z, fraction)};
+    if (localFlight)
+        for (auto const &handoff : projectileHandoffs)
+        {
+            if (handoff.index != index || handoff.generation != latest.generation || handoff.motionStartTick != latest.motionStartTick)
+                continue;
+            const double advance = clamp(std::min(flightTick, handoff.firstSnapshotTick) - handoff.startTick, 0.0, 2.0);
+            const double remaining = clamp(1.0 - (flightTick - handoff.firstSnapshotTick) / handoff.duration, 0.0, 1.0);
+            const int x = position.x + int((handoff.offset.x + handoff.previewStep.x * advance) * remaining);
+            const int y = position.y + int((handoff.offset.y + handoff.previewStep.y * advance) * remaining);
+            if (inside(x, y, latest.sector) == 1)
+                position = {x, y, position.z + int((handoff.offset.z + handoff.previewStep.z * advance) * remaining)};
+            break;
+        }
+    if (projectileFlight(latest) && s->sectnum == current.sectnum)
+    {
+        const int interpolatedSector = projectileSector(position, from.sector, to.sector);
+        if (interpolatedSector < 0)
+        {
+            position = {to.x, to.y, to.z};
+            s->sectnum = to.sector;
+        }
+        else s->sectnum = interpolatedSector;
+    }
+    s->x += position.x - current.x;
+    s->y += position.y - current.y;
+    s->z += position.z - current.z;
     int const angle = from.angle + (((to.angle - from.angle + 1024) & 2047) - 1024) * fraction / 65536;
     s->ang = (s->ang + angle - current.ang) & 2047;
 }

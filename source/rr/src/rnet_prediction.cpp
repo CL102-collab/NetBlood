@@ -3,6 +3,7 @@
 #include "gameexec.h"
 #include "rnet.h"
 #include "rnet_prediction.h"
+#include "rnet_projectile_motion.h"
 #include "rnet_rules.h"
 #include "../../blood/src/netprotocol.h"
 
@@ -51,108 +52,176 @@ struct PredictedProjectile
     vec3_t previous;
     uint32_t sequence;
     int16_t previousSector;
+    vec3_t correction{};
     bool stopping = false;
     bool stopped = false;
 };
 
 std::vector<PredictedProjectile> projectiles;
-std::vector<int16_t> observedProjectiles;
 
-struct ProjectileCorrection
+struct PreviewSample
 {
-    int16_t index;
-    int16_t tile;
-    vec3_t offset;
-    vec3_t lastPosition;
-    double start;
+    uint32_t sequence;
+    uspritetype shot;
+    bool matched = false;
 };
 
-std::vector<ProjectileCorrection> projectileCorrections;
-constexpr double ProjectileCorrectionMs = 3 * 1000.0 / TickRate;
+struct SnapshotProjectile
+{
+    int16_t index, tile, owner, status, sector;
+    uint8_t lastTransport;
+    ProjectileFlight flight;
+    vec3_t displayed;
+};
 
-uspritetype projectilePose(PredictedProjectile const& prediction, int ratio)
+std::vector<PreviewSample> previousPreviews;
+std::vector<SnapshotProjectile> flights, nextFlights;
+int16_t flightIndex[MAXSPRITES];
+double projectileSnapshotTime = 0;
+double projectileFrameTime = -1;
+double projectileHorizonTicks = ProjectileExtrapolationTicks;
+constexpr double ProjectileTickMs = 1000.0 / TickRate;
+
+bool dukeProjectilePresentation()
+{
+    return DUKE && !RR && !NAM_WW2GI && !REALITY && !DEER && client();
+}
+
+uspritetype projectilePose(PredictedProjectile const& prediction, int ratio, double now)
 {
     auto shot = prediction.shot;
+    double const elapsed = (now - projectileSnapshotTime) / ProjectileTickMs;
+    int const remaining = int(65536 * clamp(1.0 - elapsed / 3.0, 0.0, 1.0));
     shot.x = prediction.previous.x + mulscale16(shot.x - prediction.previous.x, ratio);
     shot.y = prediction.previous.y + mulscale16(shot.y - prediction.previous.y, ratio);
     shot.z = prediction.previous.z + mulscale16(shot.z - prediction.previous.z, ratio);
+    shot.x += mulscale16(prediction.correction.x, remaining);
+    shot.y += mulscale16(prediction.correction.y, remaining);
+    shot.z += mulscale16(prediction.correction.z, remaining);
     if (ratio < 65536)
         shot.sectnum = prediction.previousSector;
     return shot;
 }
 
-bool wasLocalProjectile(int i, int playerSprite)
+bool travelingProjectile(spritetype const& s)
 {
-    auto const& s = sprite[i];
-    if (s.owner != playerSprite)
-        return false;
-    if (s.statnum == STAT_ACTOR)
-        return s.picnum == HEAVYHBOMB;
-    return s.statnum == STAT_PROJECTILE && (s.picnum == RPG || s.picnum == FREEZEBLAST || s.picnum == SHRINKSPARK);
+    if (s.statnum == STAT_PROJECTILE)
+        return s.picnum != KNEE && s.picnum != RADIUSEXPLOSION && s.picnum != TONGUE;
+    return s.statnum == STAT_ACTOR && (s.picnum == HEAVYHBOMB || s.picnum == MORTER || s.picnum == BOUNCEMINE);
 }
 
-void reconcileProjectiles(int playerSprite, uint32_t acknowledgedInput)
+bool nearbyProjectilePos(vec3_t a, vec3_t b, int xyLimit, int zLimit)
 {
-    double const now = timerGetFractionalTicks();
-    projectileCorrections.erase(std::remove_if(projectileCorrections.begin(), projectileCorrections.end(),
-        [playerSprite, now](auto& correction) {
-            auto const& s = sprite[correction.index];
-            if (now - correction.start >= ProjectileCorrectionMs || s.picnum != correction.tile ||
-                !wasLocalProjectile(correction.index, playerSprite) || ldist(&s, &correction.lastPosition) > 4096 ||
-                klabs(s.z - correction.lastPosition.z) > (64 << 8))
-                return true;
-            correction.lastPosition = s.xyz;
-            return false;
-        }), projectileCorrections.end());
+    return klabs(int64_t(a.x) - b.x) <= xyLimit && klabs(int64_t(a.y) - b.y) <= xyLimit &&
+        klabs(int64_t(a.z) - b.z) <= zLimit;
+}
 
-    std::vector<int16_t> current;
-    for (int stat : { STAT_PROJECTILE, STAT_ACTOR })
-        for (int i = headspritestat[stat]; i >= 0; i = nextspritestat[i])
-            if (wasLocalProjectile(i, playerSprite))
-                current.push_back(i);
+bool projectileSector(vec3_t origin, int16_t sector, vec3_t pos, int16_t& result, int status)
+{
+    result = sector;
+    updatesectorz(pos.x, pos.y, pos.z, &result);
+    int const wallMask = CSTAT_WALL_1WAY | (status == STAT_PROJECTILE ? CSTAT_WALL_BLOCK_HITSCAN : CSTAT_WALL_BLOCK);
+    return unsigned(result) < unsigned(numsectors) &&
+        cansee(origin.x, origin.y, origin.z, sector, pos.x, pos.y, pos.z, result, wallMask);
+}
 
-    auto const acknowledged = [acknowledgedInput](auto const& shot) {
-        return !netwire::newer(shot.sequence, acknowledgedInput);
-    };
-    int const ratio = predictionFraction(now);
-    for (auto const& prediction : projectiles)
+vec3_t sampleProjectile(SnapshotProjectile const& shot, double now, int16_t& sector)
+{
+    vec3_t const origin = shot.flight.position;
+    vec3_t const pos = shot.flight.sample((now - projectileSnapshotTime) / ProjectileTickMs, projectileHorizonTicks);
+    sector = shot.sector;
+    if (pos.x == origin.x && pos.y == origin.y && pos.z == origin.z)
+        return origin;
+    if (projectileSector(origin, shot.sector, pos, sector, shot.status))
+        return pos;
+
+    // Clamp a presentation-only continuation at the last visible point when
+    // the server trajectory ends at a wall, plane or moving door.
+    vec3_t visible = origin, blocked = pos;
+    sector = shot.sector;
+    for (int step = 0; step < 6; ++step)
     {
-        if (!acknowledged(prediction) || prediction.stopped || prediction.stopping)
-            continue;
-        auto const pose = projectilePose(prediction, ratio);
-        // Acknowledge every speculative shot. Smooth only if there is exactly
-        // one acknowledged shot and one new server sprite of this type nearby.
-        if (std::count_if(projectiles.begin(), projectiles.end(), [&](auto const& other) {
-            return other.shot.picnum == pose.picnum && acknowledged(other);
-        }) != 1)
-            continue;
-
-        int16_t match = -1;
-        for (int16_t i : current)
+        vec3_t const middle{ visible.x + (blocked.x - visible.x) / 2,
+                             visible.y + (blocked.y - visible.y) / 2,
+                             visible.z + (blocked.z - visible.z) / 2 };
+        int16_t nextSector;
+        if (projectileSector(origin, shot.sector, middle, nextSector, shot.status))
         {
-            auto const& s = sprite[i];
-            if (s.picnum != pose.picnum || s.xrepeat != pose.xrepeat || s.sectnum != pose.sectnum ||
-                std::find(observedProjectiles.begin(), observedProjectiles.end(), i) != observedProjectiles.end())
-                continue;
-            if (match >= 0)
-            {
-                match = -1;
-                break;
-            }
-            match = i;
+            visible = middle;
+            sector = nextSector;
         }
-        if (match < 0)
-            continue;
-        auto const origin = sprite[match].xyz;
-        if (ldist(&origin, &pose) > 2048 || klabs(origin.z - pose.z) > (16 << 8) ||
-            !cansee(origin.x, origin.y, origin.z, pose.sectnum, pose.x, pose.y, pose.z, pose.sectnum))
-            continue;
-
-        projectileCorrections.push_back({ match, pose.picnum,
-            { pose.x - origin.x, pose.y - origin.y, pose.z - origin.z }, origin, now });
+        else
+            blocked = middle;
     }
-    observedProjectiles = std::move(current);
-    projectiles.clear();
+    return visible;
+}
+
+SnapshotProjectile const* previousFlight(int index)
+{
+    int const slot = flightIndex[index];
+    return unsigned(slot) < flights.size() && flights[slot].index == index ? &flights[slot] : nullptr;
+}
+
+bool sameProjectile(SnapshotProjectile const& previous, spritetype const& current, actor_t const& currentActor,
+                    unsigned tickSpan)
+{
+    if (previous.tile != current.picnum || previous.owner != current.owner || previous.status != current.statnum ||
+        previous.lastTransport != currentActor.lasttransport ||
+        !nearbyProjectilePos(previous.flight.position, current.xyz, min(32768u, tickSpan * 1536), tickSpan * 8192))
+        return false;
+    if (current.picnum == RPG || current.picnum == SHRINKSPARK)
+    {
+        // Duke can recycle a spent missile's slot immediately. Straight
+        // missiles cannot reappear a substantial distance behind themselves.
+        auto const& last = previous.flight.position;
+        auto const& step = previous.flight.step;
+        int64_t const advance = (int64_t(current.x) - last.x) * step.x + (int64_t(current.y) - last.y) * step.y;
+        if (advance < -128 * (klabs(step.x) + klabs(step.y)))
+            return false;
+    }
+    return true;
+}
+
+vec3_t projectileStep(spritetype const& s, actor_t const& a)
+{
+    // bpos is the position from the server's last simulation tick. Ignore
+    // discontinuous changes, non-moving hitscan markers, and scripted jumps.
+    if ((!s.xvel && !s.zvel) || !nearbyProjectilePos(s.xyz, a.bpos, 1536, 8192))
+        return {};
+    return { s.x - a.bpos.x, s.y - a.bpos.y, s.z - a.bpos.z };
+}
+
+PreviewSample* matchingPreview(spritetype const& current, int localSprite, vec3_t step,
+                               uint32_t lastInput, uint32_t acknowledgedInput)
+{
+    if (current.owner != localSprite)
+        return nullptr;
+    auto const gap = min(lastInput - acknowledgedInput, 12u);
+    PreviewSample* match = nullptr;
+    int bestDistance = INT_MAX;
+    for (auto& preview : previousPreviews)
+    {
+        auto const& s = preview.shot;
+        if (preview.matched || netwire::newer(preview.sequence, acknowledgedInput) || s.picnum != current.picnum ||
+            s.xrepeat != current.xrepeat || !nearbyProjectilePos(s.xyz, current.xyz, 4096, 16384))
+            continue;
+        vec3_t const expected{ s.x - step.x * int(gap), s.y - step.y * int(gap), s.z - step.z * int(gap) };
+        int const cost = klabs(current.x - expected.x) + klabs(current.y - expected.y) +
+            (klabs(current.z - expected.z) >> 4) + klabs(((s.ang - current.ang + 1024) & 2047) - 1024);
+        if (cost < bestDistance)
+        {
+            match = &preview;
+            bestDistance = cost;
+        }
+        else if (cost == bestDistance)
+            match = nullptr;
+    }
+    if (!match || bestDistance > 2048)
+        return nullptr;
+    int16_t sector;
+    if (!projectileSector(current.xyz, current.sectnum, match->shot.xyz, sector, current.statnum))
+        return nullptr;
+    return match;
 }
 
 void advanceProjectile(PredictedProjectile& prediction)
@@ -345,8 +414,6 @@ void clearWeaponPrediction()
 {
     weaponPrediction = {};
     projectiles.clear();
-    observedProjectiles.clear();
-    projectileCorrections.clear();
 }
 
 void suspendWeaponProjection()
@@ -366,7 +433,7 @@ void resetWeaponPrediction(uint32_t lastInput, uint32_t acknowledgedInput)
     auto const& player = *g_player[myconnectindex].ps;
     // The snapshot includes the results of acknowledged input. Rebuild only
     // flights launched during replay of the commands still in flight.
-    reconcileProjectiles(player.i, acknowledgedInput);
+    projectiles.clear();
     // Inputs already in flight at a new life or after a passive view belong
     // to the old presentation. Resume from the authoritative weapon state.
     if (!weaponPrediction.hasSnapshot || weaponPrediction.state.i != player.i)
@@ -442,33 +509,145 @@ void predictProjectile(uspritetype const& shot, uint32_t sequence)
     advanceProjectile(projectiles.back());
 }
 
-void correctProjectileSprite(tspritetype& shot)
+void clearProjectilePresentation()
 {
-    for (auto const& correction : projectileCorrections)
+    flights.clear();
+    nextFlights.clear();
+    previousPreviews.clear();
+    projectileHorizonTicks = ProjectileExtrapolationTicks;
+}
+
+void beginProjectileSnapshot(double now, bool continuous)
+{
+    if (!dukeProjectilePresentation())
+        return;
+    previousPreviews.clear();
+    if (!continuous)
     {
-        if (correction.index != shot.owner || unsigned(shot.sectnum) >= unsigned(numsectors))
+        flights.clear();
+        return;
+    }
+
+    for (auto& flight : flights)
+    {
+        int16_t sec;
+        flight.displayed = sampleProjectile(flight, now, sec);
+    }
+    int const ratio = predictionFraction(now);
+    for (auto const& preview : projectiles)
+    {
+        if (preview.stopped || (preview.stopping && ratio == 65536))
             continue;
-        double const elapsed = timerGetFractionalTicks() - correction.start;
-        int const ratio = int(65536 * clamp(1.0 - elapsed / ProjectileCorrectionMs, 0.0, 1.0));
-        if (ratio == 0)
-            break;
-        vec3_t const origin = shot.xyz;
-        vec3_t const pos{ origin.x + mulscale16(correction.offset.x, ratio),
-                          origin.y + mulscale16(correction.offset.y, ratio),
-                          origin.z + mulscale16(correction.offset.z, ratio) };
-        if (inside(pos.x, pos.y, shot.sectnum) == 1 &&
-            pos.z > getceilzofslope(shot.sectnum, pos.x, pos.y) && pos.z <= getflorzofslope(shot.sectnum, pos.x, pos.y))
-            shot.xyz = pos;
-        break;
+        auto shot = projectilePose(preview, ratio, now);
+        updatesectorz(shot.x, shot.y, shot.z, &shot.sectnum);
+        if (unsigned(shot.sectnum) < unsigned(numsectors))
+            previousPreviews.push_back({ preview.sequence, shot });
     }
 }
 
-ProjectileRenderScope::ProjectileRenderScope(int player)
+void updateProjectileSnapshot(int localPlayer, uint32_t lastInput, uint32_t acknowledgedInput, unsigned tickSpan, double now)
 {
+    if (!dukeProjectilePresentation())
+        return;
+    nextFlights.clear();
+    bool const moving = !ud.pause_on && !rules::frozen();
+    int const localSprite = g_player[localPlayer].ps->i;
+    for (int stat : { STAT_PROJECTILE, STAT_ACTOR })
+    {
+        for (int i = headspritestat[stat]; i >= 0; i = nextspritestat[i])
+        {
+            auto const& s = sprite[i];
+            if (!travelingProjectile(s) || unsigned(s.sectnum) >= unsigned(numsectors))
+                continue;
+            auto const& a = actor[i];
+            // Once explosives settle, the existing moving-sector interpolation
+            // keeps them attached to the floor that supports them.
+            if (s.statnum == STAT_ACTOR && !s.xvel && !s.zvel && s.z >= a.floorz - ZOFFSET - 1)
+                continue;
+            auto const* previous = previousFlight(i);
+            vec3_t const position = s.xyz;
+            vec3_t displayed = position;
+            vec3_t step{};
+            if (moving)
+            {
+                step = projectileStep(s, a);
+                bool const continuous = previous && sameProjectile(*previous, s, a, min(tickSpan, TickRate + 2));
+                if (continuous)
+                {
+                    displayed = previous->displayed;
+                    if (nearbyProjectilePos(previous->flight.position, position, 0, 0))
+                        step = {};
+                }
+                else if (auto* preview = matchingPreview(s, localSprite, step, lastInput, acknowledgedInput))
+                {
+                    displayed = preview->shot.xyz;
+                    preview->matched = true;
+                }
+                else if (previous)
+                    step = {};
+            }
+            nextFlights.push_back({ int16_t(i), s.picnum, s.owner, s.statnum, s.sectnum, a.lasttransport,
+                                   projectileFlight(position, step, displayed), displayed });
+        }
+    }
+    for (auto const& old : flights)
+        flightIndex[old.index] = -1;
+    flights.swap(nextFlights);
+    for (size_t i = 0; i < flights.size(); ++i)
+        flightIndex[flights[i].index] = int16_t(i);
+    projectileSnapshotTime = now;
+    unsigned const interval = tickSpan <= TickRate + 2 ? tickSpan : 0;
+    projectileHorizonTicks = max(ProjectileExtrapolationTicks, double(min(interval, TickRate) + 2));
+}
+
+void finishProjectileReplay(double now)
+{
+    int const ratio = predictionFraction(now);
+    for (auto& preview : projectiles)
+    {
+        auto const previous = std::find_if(previousPreviews.begin(), previousPreviews.end(), [&](auto const& sample) {
+            return !sample.matched && sample.sequence == preview.sequence && sample.shot.picnum == preview.shot.picnum;
+        });
+        if (previous == previousPreviews.end())
+            continue;
+        auto const current = projectilePose(preview, ratio, now);
+        auto const& shown = previous->shot;
+        if (current.sectnum == shown.sectnum && nearbyProjectilePos(current.xyz, shown.xyz, 1536, 8192))
+            preview.correction = { shown.x - current.x, shown.y - current.y, shown.z - current.z };
+    }
+    previousPreviews.clear();
+}
+
+bool projectilePresentationPose(int index, vec3_t& pos, int16_t& sector)
+{
+    if (flights.empty())
+        return false;
+    auto const* flight = previousFlight(index);
+    if (!flight)
+        return false;
+    if (ud.pause_on || rules::frozen())
+    {
+        pos = flight->flight.position;
+        sector = flight->sector;
+    }
+    else
+    {
+        double const now = projectileFrameTime >= 0 ? projectileFrameTime : timerGetFractionalTicks();
+        pos = sampleProjectile(*flight, now, sector);
+    }
+    return true;
+}
+
+ProjectileRenderScope::ProjectileRenderScope(int player)
+    : previousFrameTime(projectileFrameTime)
+{
+    if (!flights.empty() || !projectiles.empty())
+        projectileFrameTime = timerGetFractionalTicks();
     if (projectiles.empty() || !canPredictWeapon(player))
         return;
 
-    int const ratio = predictionInterpolationFraction();
+    double const now = projectileFrameTime;
+    int const ratio = predictionFraction(now);
     int16_t freeSprite = headspritestat[MAXSTATUS];
     for (auto const& prediction : projectiles)
     {
@@ -477,7 +656,7 @@ ProjectileRenderScope::ProjectileRenderScope(int player)
         if (prediction.stopped || (prediction.stopping && ratio == 65536))
             continue;
 
-        auto shot = projectilePose(prediction, ratio);
+        auto shot = projectilePose(prediction, ratio, now);
         updatesectorz(shot.x, shot.y, shot.z, &shot.sectnum);
         if (unsigned(shot.sectnum) >= unsigned(numsectors))
             continue;
@@ -519,6 +698,7 @@ ProjectileRenderScope::~ProjectileRenderScope()
 
 void ProjectileRenderScope::restore()
 {
+    projectileFrameTime = previousFrameTime;
     for (auto it = temporary.rbegin(); it != temporary.rend(); ++it)
     {
         int const index = it->index;

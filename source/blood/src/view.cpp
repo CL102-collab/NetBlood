@@ -3487,17 +3487,19 @@ static unsigned viewCollectRealtimeLights(RealtimeLight *lights, int32_t cX, int
         if (lightSources)
             bitmap_set(lightSources, nSprite);
 
-        // Tracked spritetype fields notify spritechanged[] on assignment and
-        // must only be modified inside the global sprite array. This local
-        // render-only copy uses the identical, untracked sprite layout.
-        uspritetype lightSprite;
-        Bmemcpy(&lightSprite, &source, sizeof(lightSprite));
+        tspritetype lightSprite;
+        renderMakeTSpriteFromSprite(&lightSprite, nSprite);
         if (gView && gView->pSprite == &source && IsPlayerSprite(&source) && gViewInterpolate && !VanillaMode())
         {
             lightSprite.x = gViewSpritePredictLoc.x;
             lightSprite.y = gViewSpritePredictLoc.y;
             lightSprite.z = gViewSpritePredictLoc.z;
             lightSprite.ang = fix16_to_int(gViewSpritePredictLoc.ang);
+        }
+        else if (netPredictActive() &&
+                 (source.statnum == kStatProjectile || source.statnum == kStatFlare || source.statnum == kStatThing))
+        {
+            netPredictInterpolateSprite(nSprite, &lightSprite);
         }
         else if (gViewInterpolate && TestBitString(gInterpolateSprite, nSprite) && !(source.flags & 512))
         {
