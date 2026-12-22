@@ -8,7 +8,7 @@ validated world snapshots; they do not run a second copy of the gameplay
 simulation. Players can join after a level has started.
 
 This protocol is separate from NBlood's protocol and from the original
-lockstep multiplayer protocol. Live sessions use Rednukem protocol 4.
+lockstep multiplayer protocol. Live sessions use Rednukem protocol 5.
 Clients and servers must use the same live protocol version and compatible base
 game data. Duke Nukem 64, NAM/NAPALM, World War II GI, and Deer Huntin' are
 outside this multiplayer port's scope.

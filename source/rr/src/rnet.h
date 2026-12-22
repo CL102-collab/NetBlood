@@ -13,7 +13,7 @@ namespace rnet
 {
 namespace rules { struct HostSettings; }
 
-constexpr uint32_t Protocol = 4;
+constexpr uint32_t Protocol = 5;
 constexpr uint16_t ValidationRevision = 1; // Expanded map and snapshot validation.
 constexpr uint32_t ValidationRevisionTag = 0x524e0000; // ENet connect data carries the revision in the low 16 bits.
 constexpr uint16_t JoinProofConnectBit = 0x8000; // Keep handshake capability independent of the gameplay protocol.
@@ -33,6 +33,8 @@ bool dedicated();
 bool playback();
 bool inGame();
 int snapshotInterpolationFraction();
+int expectedSnapshotIntervalMs();
+int movingSpriteInterpolationFraction();
 uint32_t tick();
 uint32_t mapSerial();
 int localPlayer();

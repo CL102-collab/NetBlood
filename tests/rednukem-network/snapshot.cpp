@@ -8,7 +8,10 @@
 
 int32_t APLAYER = 1405;
 int32_t BOLT1 = BOLT1__STATIC;
+int32_t BOUNCEMINE = BOUNCEMINE__STATIC;
 int32_t GREENSLIME = GREENSLIME__STATIC;
+int32_t HEAVYHBOMB = HEAVYHBOMB__STATIC;
+int32_t MORTER = MORTER__STATIC;
 int32_t SIDEBOLT1 = SIDEBOLT1__STATIC;
 int32_t TRIPBOMB = TRIPBOMB__STATIC;
 int32_t g_gameType = GAMEFLAG_DUKE;
@@ -79,6 +82,58 @@ void rejected(rnet::World& w,const char* why)
     std::string error;
     require(!rnet::validate(encode(w),error),why);
     require(!error.empty(),"rejections have diagnostics");
+}
+
+void testCompactSnapshots()
+{
+    auto w = world();
+    constexpr int highSlot = MAXSPRITES - 1;
+    constexpr int deletedSlot = 15;
+    w->sprites[highSlot].sectnum = 0;
+    w->sprites[highSlot].statnum = STAT_NETALLOC;
+    w->sprites[deletedSlot].x = -42;
+    w->actors[deletedSlot].t_data[1] = -55;
+    w->extensions[deletedSlot].alpha = 0.5f;
+
+    rnet::GameVar sparse;
+    sparse.id = 4;
+    sparse.kind = 2;
+    sparse.values.assign(MAXSPRITES, 9);
+    sparse.values[deletedSlot] = -77;
+    sparse.values[highSlot - 1] = 123;
+    w->vars.push_back(sparse);
+    auto dense = std::move(sparse);
+    dense.id = 5;
+    for (int i = 0; i < MAXSPRITES; ++i) dense.values[i] = i;
+    w->vars.push_back(std::move(dense));
+    w->varCount = w->vars.size();
+
+    auto const compact = encode(*w);
+    std::string error;
+    auto decoded = std::make_unique<rnet::World>();
+    require(rnet::decode(compact, *decoded, error), "decode compact sprite and actor variables");
+    require(decoded->sprites[highSlot].statnum == STAT_NETALLOC, "compact snapshot keeps high sprite indices");
+    require(decoded->sprites[highSlot - 1].statnum == MAXSTATUS && decoded->sprites[highSlot - 1].sectnum == MAXSECTORS,
+            "omitted sprite slots stay free");
+    require(decoded->sprites[deletedSlot].statnum == MAXSTATUS && decoded->actors[deletedSlot].t_data[1] == -55,
+            "compact snapshot retains deleted-slot state");
+    w->version = decoded->version = rnet::DenseVersion;
+    auto const legacy = encode(*w);
+    require(compact.size() < legacy.size() / 10, "compact snapshot omits unused sprite records");
+    require(encode(*decoded) == legacy, "compact snapshot preserves the dense canonical fields");
+    require(rnet::decode(legacy, *decoded, error), "decode snapshots from older packet demos");
+
+    std::vector<uint8_t> records;
+    rnet::Writer writer{records};
+    uint16_t count = 2, slot = highSlot;
+    writer(count);
+    writer(slot);
+    rnet::spriteRecord(writer, *w, slot);
+    writer(slot);
+    require(writer.finish(), "encode malformed sprite records");
+    rnet::Reader reader{records};
+    rnet::compactSprites(reader, *decoded);
+    require(!reader.ok, "reject duplicate sprite indices");
 }
 
 void testHorizontalPortals()
@@ -360,6 +415,104 @@ void testSectorRiderInterpolation()
     }
 }
 
+void testMovingSpriteInterpolation()
+{
+    auto storage = world();
+    auto& w = *storage;
+    auto& gib = w.sprites[1];
+    gib.sectnum = 0;
+    gib.statnum = STAT_MISC;
+    gib.picnum = JIBS2__STATIC;
+    gib.xyz = { 512, 1024, 8192 };
+    w.sprites[2] = gib;
+    w.sprites[2].statnum = STAT_ACTOR;
+    w.sprites[2].picnum = LIZTROOP__STATIC;
+    w.sprites[3] = gib;
+    w.sprites[3].statnum = STAT_ACTOR;
+    w.sprites[3].picnum = HEAVYHBOMB;
+    w.sprites[4] = gib;
+    w.sprites[5] = gib;
+    w.sprites[5].z = INT32_MIN;
+    stagePresentationWorld(w);
+
+    gib.xyz = { 1024, 1280, 12288 };
+    w.actors[1].bpos = { 896, 1216, 11264 };
+    w.sprites[2].x = 1024;
+    w.sprites[3].x = 1024;
+    w.sprites[4].x = 1024;
+    ++w.actors[4].lasttransport;
+    w.sprites[5].z = INT32_MAX;
+    rnet::captureWorldMotion(w, true);
+    stagePresentationWorld(w);
+    {
+        rnet::WorldInterpolation drawing(32768, true);
+        require(sprite[1].x == 768 && sprite[1].y == 1152 && sprite[1].z == 10240,
+                "gib interpolates across the whole snapshot interval in a static room");
+        require(actor[1].bpos.x == sprite[1].x && actor[1].bpos.y == sprite[1].y && actor[1].bpos.z == sprite[1].z,
+                "snapshot pose suppresses a second interpolation over the last simulation tick");
+        require(sprite[2].x == 768 && sprite[3].x == 1024,
+                "moving actors interpolate regardless of geometry and bombs retain projectile presentation");
+        require(sprite[4].x == 1024 && sprite[5].z == INT32_MAX,
+                "transport and large jumps do not interpolate");
+    }
+    require(sprite[1].x == gib.x && sprite[1].y == gib.y && sprite[1].z == gib.z && actor[1].bpos.z == 11264,
+            "gib position and last simulation tick pose are restored after drawing");
+    {
+        rnet::WorldInterpolation drawing(65536, true);
+        require(sprite[1].z == gib.z && actor[1].bpos.z == gib.z,
+                "waiting for the next snapshot does not replay gib travel");
+    }
+}
+
+void testMovingSpriteRebase()
+{
+    auto storage = world();
+    auto& w = *storage;
+    auto& gib = w.sprites[1];
+    gib.sectnum = 0;
+    gib.statnum = STAT_MISC;
+    gib.picnum = JIBS2__STATIC;
+    gib.x = 512;
+    rnet::captureWorldMotion(w, false);
+    stagePresentationWorld(w);
+
+    // Two ticks of travel followed by an update just one tick later.
+    gib.x = 1024;
+    rnet::captureWorldMotion(w, true, 65536, true);
+    stagePresentationWorld(w);
+    {
+        rnet::WorldInterpolation drawing(65536, true, 32768);
+        require(sprite[1].x == 768, "free sprite continues blending after the world clock has settled");
+    }
+    gib.x = 1280;
+    rnet::captureWorldMotion(w, true, 32768, true);
+    stagePresentationWorld(w);
+    {
+        rnet::WorldInterpolation drawing(32768, true, 0);
+        require(sprite[1].x == 768, "one-tick snapshot resumes from the visible pose");
+    }
+    {
+        rnet::WorldInterpolation drawing(32768, true, 32768);
+        require(sprite[1].x == 1024, "sprite keeps its travel speed after a one-tick update");
+    }
+
+    gib.x = 1792;
+    rnet::captureWorldMotion(w, true, 65536, true);
+    stagePresentationWorld(w);
+    {
+        rnet::WorldInterpolation drawing(0, true, 32768);
+        require(sprite[1].x == 1536, "sprite keeps its travel speed after a two-tick update");
+    }
+    w.actors[1].bpos.x = gib.x;
+    rnet::captureWorldMotion(w, true, 32768, true);
+    stagePresentationWorld(w);
+    {
+        rnet::WorldInterpolation drawing(0, true, 0);
+        require(sprite[1].x == 1536, "stopped sprite finishes its interrupted travel without jumping");
+    }
+    require(sprite[1].x == gib.x, "rebased transition restores the authoritative pose");
+}
+
 void testWeaponInterpolation()
 {
     initdivtables();
@@ -502,6 +655,7 @@ int main()
     require(!rnet::checkViewpoint(*decoded,-1,error),"reject negative local viewpoint");
     require(!rnet::checkViewpoint(*decoded,MAXPLAYERS,error),"reject oversized local viewpoint");
     require(bytes[0] == 'R' && bytes[1] == 'N' && bytes[2] == 'S' && bytes[3] == '1',"LE magic");
+    testCompactSnapshots();
 
     auto original = bytes;
     bytes.push_back(0); require(!rnet::validate(bytes,error),"reject trailing data");
@@ -567,6 +721,8 @@ int main()
     w = world();
     testGeometryInterpolation(*w);
     testSectorRiderInterpolation();
+    testMovingSpriteInterpolation();
+    testMovingSpriteRebase();
     testWeaponInterpolation();
     testProjectileFlight();
     testTripbombActionValidation();

@@ -1114,7 +1114,8 @@ void G_DisplayRest(int32_t smoothratio)
             bool const packetPlayback = rnet::playback();
             bool const snapshotView = rnet::client() || packetPlayback;
             int const snapshotRatio = rnet::snapshotInterpolationFraction();
-            rnet::WorldInterpolation world(snapshotRatio, g_interpolationLock == 1 && snapshotView && rnet::inGame());
+            rnet::WorldInterpolation world(snapshotRatio, g_interpolationLock == 1 && snapshotView && rnet::inGame(),
+                                           ud.pause_on ? 65536 : rnet::movingSpriteInterpolationFraction());
             auto &zoom = demoPlayer::automapZoom(pp->zoom);
 
             if (ud.scrollmode == 0)

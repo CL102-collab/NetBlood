@@ -117,6 +117,7 @@ unsigned snapshotBudget = 0;
 bool snapshotRequested = true;
 uint32_t presentationTick = 0;
 double presentationTime = 0, presentationInterval = 0;
+double snapshotSpacing = 0;
 std::string remote, pendingConnect, currentMap, pendingMap, lastError, pendingError, loadedMapPath;
 std::string playbackFirstMap;
 std::string serverName;
@@ -355,6 +356,7 @@ void clearHistory() {
     snapshotBudget = 0;
     snapshotRequested = true;
     presentationTime = presentationInterval = 0;
+    snapshotSpacing = 0;
     localCommands.clear();
     missingWeaponInput = false;
     clearWeaponPrediction();
@@ -792,6 +794,12 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
         }
         auto& snapshot = history[seq % HistorySize];
         snapshot = State{seq, std::make_shared<const std::vector<uint8_t>>(std::move(canonical))};
+        uint32_t const span = time - serverTick;
+        if (lastApplied && span && span <= TickRate)
+        {
+            double const spacing = std::max(1.0, double(span) / (seq - lastApplied));
+            snapshotSpacing = snapshotSpacing > 0 ? (7 * snapshotSpacing + spacing) / 8 : spacing;
+        }
         lastApplied = seq; serverTick = time;
         while (!localCommands.empty() && !netwire::newer(localCommands.front().sequence, applied)) localCommands.pop_front();
         if (missingWeaponInput && !netwire::newer(discardedInputSequence, applied)) missingWeaponInput = false;
@@ -1270,6 +1278,16 @@ int snapshotInterpolationFraction() {
     if (presentationInterval <= 0) return 65536;
     auto const elapsed = (timerGetFractionalTicks() - presentationTime) * demoControl.state.speed;
     return int(65536 * clamp(elapsed / presentationInterval, 0.0, 1.0));
+}
+int expectedSnapshotIntervalMs() {
+    // Fractional rates alternate between tick intervals. Allow the longer gap.
+    unsigned const ticks = snapshotSpacing > 0 ? unsigned(std::ceil(snapshotSpacing - 0.01)) : 2;
+    return int((ticks * 1000 + TickRate - 1) / TickRate);
+}
+int movingSpriteInterpolationFraction() {
+    if (!client() || presentationInterval <= 0) return snapshotInterpolationFraction();
+    auto const elapsed = timerGetFractionalTicks() - presentationTime;
+    return int(65536 * clamp(elapsed / expectedSnapshotIntervalMs(), 0.0, 1.0));
 }
 uint32_t tick() { return serverTick; }
 uint32_t mapSerial() { return generation; }

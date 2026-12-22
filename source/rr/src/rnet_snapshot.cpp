@@ -17,7 +17,8 @@ namespace
 {
 static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559, "snapshot alpha requires IEEE binary32");
 constexpr uint32_t Magic = 0x31534e52; // "RNS1", little endian
-constexpr uint16_t Version = 1;
+constexpr uint16_t DenseVersion = 1; // Packet demos recorded before compact snapshots.
+constexpr uint16_t Version = 2;
 constexpr uint32_t NoMultiVar = GAMEVAR_PTR_MASK | GAMEVAR_SPECIAL | GAMEVAR_READONLY | GAMEVAR_NOMULTI;
 
 template<class T> T littleEndian(T value)
@@ -42,8 +43,7 @@ struct Writer
         if (pos + sizeof(T) > bytes.size())
         {
             if (pos + sizeof(T) > MaxMessage) { ok = false; return; }
-            // The full sprite, actor and animation arrays account for most of a snapshot.
-            constexpr size_t initialSize = MAXSPRITES * (sizeof(uspritetype) + sizeof(actor_t) + sizeof(spriteext_t));
+            constexpr size_t initialSize = 64 * 1024;
             bytes.resize(std::min(MaxMessage, std::max(initialSize, 2 * bytes.size())));
         }
         auto const bits = littleEndian(static_cast<typename std::make_unsigned<T>::type>(value));
@@ -400,22 +400,134 @@ struct World
     std::vector<Quote> quotes;
 };
 
+uspritetype emptySprite()
+{
+    uspritetype value{};
+    value.sectnum = MAXSECTORS;
+    value.statnum = MAXSTATUS;
+    return value;
+}
+
+template<class A> void spriteRecord(A& ar, World& w, unsigned i)
+{
+    spriteFields(ar, w.sprites[i]);
+    actorFields(ar, w.actors[i]);
+    extFields(ar, w.extensions[i]);
+}
+
+void compactSprites(Writer& ar, World& w)
+{
+    auto const blank = emptySprite();
+    actor_t const blankActor{};
+    spriteext_t const blankExtension{};
+    constexpr size_t actorBytes = offsetof(actor_t, dispicnum) + sizeof(blankActor.dispicnum);
+    constexpr size_t extensionBytes = offsetof(spriteext_t, filler) - offsetof(spriteext_t, alpha);
+    std::vector<uint16_t> records;
+    for (unsigned i = 0; i < MAXSPRITES; ++i)
+    {
+        // A deleted slot may retain values read by CON. Omit only slots
+        // whose serialized fields match the default free-slot state.
+        if (Bmemcmp(&w.sprites[i], &blank, sizeof(blank)) || Bmemcmp(&w.actors[i], &blankActor, actorBytes)
+            || Bmemcmp(&w.extensions[i].alpha, &blankExtension.alpha, extensionBytes))
+            records.push_back(uint16_t(i));
+    }
+    auto count = uint16_t(records.size());
+    ar(count);
+    for (auto i : records)
+    {
+        ar(i);
+        spriteRecord(ar, w, i);
+    }
+}
+
+void compactSprites(Reader& ar, World& w)
+{
+    uint16_t count = 0;
+    ar(count);
+    if (!ar.ok || count > MAXSPRITES) { ar.ok = false; return; }
+    w.sprites.assign(MAXSPRITES, emptySprite());
+    w.actors.assign(MAXSPRITES, actor_t{});
+    w.extensions.assign(MAXSPRITES, spriteext_t{});
+    int previous = -1;
+    for (unsigned record = 0; record < count; ++record)
+    {
+        uint16_t i = 0;
+        ar(i);
+        if (!ar.ok || i >= MAXSPRITES || i <= previous) { ar.ok = false; return; }
+        previous = i;
+        spriteRecord(ar, w, i);
+    }
+}
+
+void compactActorVars(Writer& ar, std::vector<int32_t>& values)
+{
+    if (values.size() != MAXSPRITES) { ar.ok = false; return; }
+    // Keep every value, including variables on deleted slots. Use the dense
+    // form when most elements differ from the value in the final slot.
+    auto common = values.back();
+    auto const changes = std::count_if(values.begin(), values.end(), [common](int32_t value) { return value != common; });
+    if (sizeof(common) + size_t(changes) * (sizeof(uint16_t) + sizeof(common)) >= values.size() * sizeof(common))
+    {
+        uint16_t count = MAXSPRITES;
+        ar(count);
+        for (auto& value : values) ar(value);
+        return;
+    }
+    auto count = uint16_t(changes);
+    ar(count); ar(common);
+    for (uint16_t i = 0; i < MAXSPRITES; ++i)
+    {
+        if (values[i] == common) continue;
+        ar(i); ar(values[i]);
+    }
+}
+
+void compactActorVars(Reader& ar, std::vector<int32_t>& values)
+{
+    uint16_t count = 0;
+    ar(count);
+    if (!ar.ok || count > MAXSPRITES) { ar.ok = false; return; }
+    if (count == MAXSPRITES)
+    {
+        values.resize(MAXSPRITES);
+        for (auto& value : values) ar(value);
+        return;
+    }
+    int32_t common = 0;
+    ar(common);
+    values.assign(MAXSPRITES, common);
+    int previous = -1;
+    for (unsigned record = 0; record < count; ++record)
+    {
+        uint16_t i = 0;
+        ar(i);
+        if (!ar.ok || i >= MAXSPRITES || i <= previous) { ar.ok = false; return; }
+        previous = i;
+        ar(values[i]);
+    }
+}
+
 template<class A> bool archive(A& ar, World& w)
 {
     ar(w.magic); ar(w.version); ar(w.spriteLimit); ar(w.sectorLimit); ar(w.statusLimit); ar(w.playerLimit);
     ar(w.scriptCRC); ar(w.scriptSize); ar(w.sectorCount); ar(w.wallCount); ar(w.gameClock); ar(w.seed); ar(w.bunches);
-    if (!ar.ok || w.magic != Magic || w.version != Version || w.spriteLimit != MAXSPRITES ||
+    if (!ar.ok || w.magic != Magic || (w.version != DenseVersion && w.version != Version) || w.spriteLimit != MAXSPRITES ||
         w.sectorLimit != MAXSECTORS || w.statusLimit != MAXSTATUS || w.playerLimit != MAXPLAYERS ||
         w.sectorCount == 0 || w.sectorCount > MAXSECTORS || w.wallCount == 0 || w.wallCount > MAXWALLS ||
         w.bunches < 0 || w.bunches > YAX_MAXBUNCHES || w.scriptSize < 0 || w.scriptSize > (1<<24)) return false;
-    w.sectors.resize(w.sectorCount); w.walls.resize(w.wallCount); w.sprites.resize(MAXSPRITES);
-    w.actors.resize(MAXSPRITES); w.extensions.resize(MAXSPRITES); w.wallBlend.resize(w.wallCount);
+    w.sectors.resize(w.sectorCount); w.walls.resize(w.wallCount); w.wallBlend.resize(w.wallCount);
     w.sectorBunch.resize(size_t(w.sectorCount)*2); w.wallLink.resize(size_t(w.wallCount)*2);
     for (auto& s : w.sectors) sectorFields(ar, s);
     for (auto& s : w.walls) wallFields(ar, s);
-    for (auto& s : w.sprites) spriteFields(ar, s);
-    for (auto& s : w.actors) actorFields(ar, s);
-    for (auto& s : w.extensions) extFields(ar, s);
+    if (w.version == DenseVersion)
+    {
+        w.sprites.resize(MAXSPRITES); w.actors.resize(MAXSPRITES); w.extensions.resize(MAXSPRITES);
+        for (auto& s : w.sprites) spriteFields(ar, s);
+        for (auto& s : w.actors) actorFields(ar, s);
+        for (auto& s : w.extensions) extFields(ar, s);
+    }
+    else compactSprites(ar, w);
+    if (!ar.ok) return false;
     for (auto& s : w.wallBlend) ar(s);
     for (auto& s : w.sectorBunch) ar(s);
     for (auto& s : w.wallLink) ar(s);
@@ -436,9 +548,13 @@ template<class A> bool archive(A& ar, World& w)
     {
         ar(v.id); ar(v.kind);
         if (!ar.ok || v.id >= MAXGAMEVARS || v.kind > 2) return false;
-        size_t count = v.kind == 2 ? MAXSPRITES : v.kind == 1 ? MAXPLAYERS : 1;
-        v.values.resize(count);
-        for (auto& value : v.values) ar(value);
+        if (w.version == Version && v.kind == 2) compactActorVars(ar, v.values);
+        else
+        {
+            size_t const count = v.kind == 2 ? MAXSPRITES : v.kind == 1 ? MAXPLAYERS : 1;
+            v.values.resize(count);
+            for (auto& value : v.values) ar(value);
+        }
         if (!ar.ok) return false;
     }
     ar(w.quoteCount);
@@ -621,14 +737,14 @@ struct SpriteMotion
 {
     int index;
     uint8_t axes;
+    bool useMovingSpriteClock;
     SpritePose previous, current;
     vec3_t tickPosition;
 };
 
 std::vector<SectorMotion> sectorMotion;
 std::vector<WallMotion> wallMotion;
-std::vector<SpriteMotion> spriteMotion;
-uint8_t spriteMotionAxes[MAXSPRITES];
+std::vector<SpriteMotion> spriteMotion, previousSpriteMotion;
 
 bool sameSpriteSlot(const spritetype& previous, const uspritetype& next)
 {
@@ -645,6 +761,43 @@ bool sameRiderArt(int previous, int next)
     return previous == next || (!RR && (frames(GREENSLIME, 8) || frames(SIDEBOLT1, 4))) || frames(BOLT1, 4);
 }
 
+bool continuousMovingSprite(const spritetype& previous, const uspritetype& next)
+{
+    // Projectiles and thrown explosives have their own presentation path.
+    bool const movingActor = next.statnum == STAT_ACTOR && next.picnum != HEAVYHBOMB
+        && next.picnum != MORTER && next.picnum != BOUNCEMINE;
+    if ((!movingActor && next.statnum != STAT_MISC) || previous.statnum != next.statnum)
+        return false;
+
+    // A replacement in the same slot can have the same owner and tile.
+    // Large position changes should appear at the new pose immediately.
+    return std::abs(int64_t(next.x) - previous.x) <= 8192 && std::abs(int64_t(next.y) - previous.y) <= 8192
+        && std::abs(int64_t(next.z) - previous.z) <= 32768;
+}
+
+int32_t interpolateCoordinate(int32_t previous, int32_t current, int ratio)
+{
+    return int32_t(previous + (int64_t(current) - previous) * ratio / 65536);
+}
+
+SpritePose interpolateSprite(const SpriteMotion& motion, int ratio)
+{
+    SpritePose pose = motion.current;
+    if (motion.axes & HorizontalMotion)
+    {
+        pose.pos.x = interpolateCoordinate(motion.previous.pos.x, pose.pos.x, ratio);
+        pose.pos.y = interpolateCoordinate(motion.previous.pos.y, pose.pos.y, ratio);
+        int const delta = ((pose.angle - motion.previous.angle + 1024) & 2047) - 1024;
+        pose.angle = interpolateCoordinate(motion.previous.angle, motion.previous.angle + delta, ratio) & 2047;
+    }
+    if (motion.axes & VerticalMotion)
+    {
+        pose.pos.z = interpolateCoordinate(motion.previous.pos.z, pose.pos.z, ratio);
+        pose.floorZ = interpolateCoordinate(motion.previous.floorZ, pose.floorZ, ratio);
+    }
+    return pose;
+}
+
 bool sameGeometryTopology(const World& w)
 {
     if (w.sectorCount != numsectors || w.wallCount != numwalls)
@@ -659,46 +812,65 @@ bool sameGeometryTopology(const World& w)
     return true;
 }
 
-void captureSpriteMotion(const World& w, const uint8_t* sectorAxes)
+void captureSpriteMotion(const World& w, const uint8_t* sectorAxes, int outgoingRatio, bool useMovingSpriteClock)
 {
+    auto outgoing = previousSpriteMotion.begin();
     for (int i = 0; i < MAXSPRITES; ++i)
     {
         auto const& previous = sprite[i];
         auto const& next = w.sprites[i];
         auto const& nextActor = w.actors[i];
-        uint8_t const previousAxes = spriteMotionAxes[i];
-        spriteMotionAxes[i] = 0;
         if (!sameSpriteSlot(previous, next) || previous.sectnum != next.sectnum ||
             previous.statnum == STAT_EFFECTOR || next.statnum == STAT_EFFECTOR ||
             (next.picnum == APLAYER && next.owner >= 0 && next.statnum != STAT_ACTOR) ||
             actor[i].lasttransport != nextActor.lasttransport || !sameRiderArt(previous.picnum, next.picnum))
             continue;
 
-        uint8_t axes = sectorAxes[next.sectnum];
+        while (outgoing != previousSpriteMotion.end() && outgoing->index < i)
+            ++outgoing;
+        bool const hasOutgoing = outgoing != previousSpriteMotion.end() && outgoing->index == i;
+        uint8_t const previousAxes = hasOutgoing ? outgoing->axes : 0;
         auto const& tickPosition = nextActor.bpos;
         // A stopped mover can leave a static rider's tick position stale.
         // Keep drawing its settled pose until that tick position catches up.
+        uint8_t settledAxes = 0;
         if (previous.x == next.x && previous.y == next.y && previous.ang == next.ang &&
             (tickPosition.x != next.x || tickPosition.y != next.y))
-            axes |= previousAxes & HorizontalMotion;
+            settledAxes |= previousAxes & HorizontalMotion;
         if (previous.z == next.z && tickPosition.z != next.z)
-            axes |= previousAxes & VerticalMotion;
+            settledAxes |= previousAxes & VerticalMotion;
 
-        spriteMotionAxes[i] = axes;
+        uint8_t const riderAxes = sectorAxes[next.sectnum];
+        uint8_t axes = riderAxes | settledAxes;
+        SpritePose start{ previous.xyz, actor[i].floorz, previous.ang };
+        SpritePose const target{ next.xyz, nextActor.floorz, next.ang };
+        bool const movingSprite = DUKE && !RR && continuousMovingSprite(previous, next);
+        bool const wasFree = hasOutgoing && outgoing->useMovingSpriteClock;
+        bool const useFreeClock = useMovingSpriteClock && movingSprite && !riderAxes && (!settledAxes || wasFree);
+        if (movingSprite)
+        {
+            // An early snapshot should continue from the displayed pose.
+            if (useFreeClock && wasFree && outgoingRatio < 65536)
+                start = interpolateSprite(*outgoing, outgoingRatio);
+            if (start.pos.x != target.pos.x || start.pos.y != target.pos.y || start.angle != target.angle)
+                axes |= HorizontalMotion;
+            if (start.pos.z != target.pos.z)
+                axes |= VerticalMotion;
+        }
         if (axes != 0)
-            spriteMotion.push_back({ i, axes, { previous.xyz, actor[i].floorz, previous.ang },
-                                     { next.xyz, nextActor.floorz, next.ang }, tickPosition });
+            spriteMotion.push_back({ i, axes, useFreeClock, start, target, tickPosition });
     }
 }
 
-void captureWorldMotion(const World& w, bool continuous)
+void captureWorldMotion(const World& w, bool continuous, int outgoingRatio = 65536, bool useMovingSpriteClock = false)
 {
     sectorMotion.clear();
     wallMotion.clear();
+    spriteMotion.swap(previousSpriteMotion);
     spriteMotion.clear();
     if (!continuous || !sameGeometryTopology(w))
     {
-        std::fill_n(spriteMotionAxes, MAXSPRITES, uint8_t(0));
+        previousSpriteMotion.clear();
         return;
     }
 
@@ -723,12 +895,7 @@ void captureWorldMotion(const World& w, bool continuous)
             }
         }
     }
-    captureSpriteMotion(w, sectorAxes);
-}
-
-int32_t interpolateCoordinate(int32_t previous, int32_t current, int ratio)
-{
-    return int32_t(previous + (int64_t(current) - previous) * ratio / 65536);
+    captureSpriteMotion(w, sectorAxes, outgoingRatio, useMovingSpriteClock);
 }
 
 struct WeaponMotion
@@ -820,7 +987,7 @@ WeaponView weaponView(int player)
     return target;
 }
 
-WorldInterpolation::WorldInterpolation(int ratio, bool enabled)
+WorldInterpolation::WorldInterpolation(int ratio, bool enabled, int movingSpriteRatio)
     : active(enabled && (!spriteMotion.empty() || (ratio < 65536 && (!sectorMotion.empty() || !wallMotion.empty()))))
 {
     if (!active)
@@ -843,19 +1010,18 @@ WorldInterpolation::WorldInterpolation(int ratio, bool enabled)
     {
         auto& current = sprite[motion.index];
         auto& currentActor = actor[motion.index];
-        // Drawing normally blends from the last simulation tick. The rider's
-        // pose already uses the same snapshot fraction as the sector.
+        // Use the chosen snapshot pose in place of the last simulation tick's interpolation.
+        auto const pose = interpolateSprite(motion, motion.useMovingSpriteClock ? movingSpriteRatio : ratio);
         if (motion.axes & HorizontalMotion)
         {
-            current.x = currentActor.bpos.x = interpolateCoordinate(motion.previous.pos.x, motion.current.pos.x, ratio);
-            current.y = currentActor.bpos.y = interpolateCoordinate(motion.previous.pos.y, motion.current.pos.y, ratio);
-            int const delta = ((motion.current.angle - motion.previous.angle + 1024) & 2047) - 1024;
-            current.ang = interpolateCoordinate(motion.previous.angle, motion.previous.angle + delta, ratio) & 2047;
+            current.x = currentActor.bpos.x = pose.pos.x;
+            current.y = currentActor.bpos.y = pose.pos.y;
+            current.ang = pose.angle;
         }
         if (motion.axes & VerticalMotion)
         {
-            current.z = currentActor.bpos.z = interpolateCoordinate(motion.previous.pos.z, motion.current.pos.z, ratio);
-            currentActor.floorz = interpolateCoordinate(motion.previous.floorZ, motion.current.floorZ, ratio);
+            current.z = currentActor.bpos.z = pose.pos.z;
+            currentActor.floorz = pose.floorZ;
         }
     }
 }
@@ -1014,7 +1180,9 @@ bool apply(const std::vector<uint8_t>& bytes, int localSlot, bool interpolatePre
     G_MaybeAllocPlayer(localSlot);
     DukePlayer_t local = *g_player[localSlot].ps;
     uint8_t const previousFog = g_fogType;
-    captureWorldMotion(w, interpolatePresentation);
+    bool const useMovingSpriteClock = client() && !ud.pause_on && !w.pause_on;
+    captureWorldMotion(w, interpolatePresentation, useMovingSpriteClock ? movingSpriteInterpolationFraction() : 65536,
+                       useMovingSpriteClock);
     numsectors = int16_t(w.sectorCount); numwalls = int16_t(w.wallCount);
     for (int i = 0; i < numsectors; ++i)
     {

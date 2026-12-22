@@ -1508,7 +1508,8 @@ void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
     CAMERA(sect) = viewSector;
 
     G_DoInterpolations(smoothRatio);
-    rnet::WorldInterpolation world(rnet::snapshotInterpolationFraction(), g_interpolationLock == 1 && snapshotView && rnet::inGame());
+    rnet::WorldInterpolation world(rnet::snapshotInterpolationFraction(), g_interpolationLock == 1 && snapshotView && rnet::inGame(),
+                                   ud.pause_on ? 65536 : rnet::movingSpriteInterpolationFraction());
     bool const previousDemoFirstPerson = g_renderDemoFirstPerson;
     bool const previousDemoThirdPerson = g_renderDemoThirdPerson;
     g_renderDemoFirstPerson = g_renderDemoThirdPerson = false;

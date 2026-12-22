@@ -15,7 +15,6 @@
 #include "../../blood/src/netlag.h"
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstring>
 #include <unordered_map>
 
@@ -49,8 +48,7 @@ std::array<uint64_t, MAXPLAYERS> joinOrder{};
 std::array<netvote::Cooldown, MAXPLAYERS> cooldown{};
 netvote::BasicVote<MAXPLAYERS> vote;
 uint32_t generation = 0, rosterSent = 0, snapshotSequence = 0, snapshotTime = 0;
-uint32_t snapshotMap = 0, snapshotTick = 0;
-double snapshotSpacing = 0;
+uint32_t snapshotMap = 0;
 uint64_t order = 0;
 bool chatTeam = false, haveSnapshot = false, frozen = false, forceScores = false;
 bool drawScores = false, drawScoreboardHint = false;
@@ -855,16 +853,9 @@ void snapshot(uint32_t sequence, unsigned pending, bool rateDelayed)
     }
     uint32_t gap = haveSnapshot ? sequence - snapshotSequence : 1;
     if (haveSnapshot && (gap == 0 || gap > 0x7fffffffu)) return;
-    auto const tick = rnet::tick();
-    auto const span = tick - snapshotTick;
-    if (!haveSnapshot) snapshotSpacing = 0;
-    else if (span && span <= TickRate) {
-        double const spacing = std::max(1.0, double(span) / gap);
-        snapshotSpacing = snapshotSpacing > 0 ? (7 * snapshotSpacing + spacing) / 8 : spacing;
-    }
-    netLagometerSnapshot(ping(localPlayer()), int(gap - 1), rateDelayed, tick, TickRate);
+    netLagometerSnapshot(ping(localPlayer()), int(gap - 1), rateDelayed, rnet::tick(), TickRate);
     netLagometerCommandAck(pending);
-    snapshotSequence = sequence; snapshotTime = timerGetTicks(); snapshotTick = tick; haveSnapshot = true;
+    snapshotSequence = sequence; snapshotTime = timerGetTicks(); haveSnapshot = true;
 }
 
 void frame(int timingOffsetMs) { netLagFrame(timingOffsetMs); }
@@ -903,11 +894,7 @@ void draw()
     if (client() && !playback() && haveSnapshot)
     {
         uint32_t age = timerGetTicks() - snapshotTime;
-        // A fractional server cadence can alternate between tick intervals.
-        // Round up to allow the longer normal gap before showing a late frame.
-        unsigned const ticks = snapshotSpacing > 0 ? unsigned(std::ceil(snapshotSpacing - 0.01)) : 2;
-        int const expectedMs = (ticks * 1000 + TickRate - 1) / TickRate;
-        netLagFrame(int(std::min(age, 60000u)) - expectedMs);
+        netLagFrame(int(std::min(age, 60000u)) - expectedSnapshotIntervalMs());
         bool const expectingSnapshots = inGame() && !rules::intermission() && !rules::cinematicPlaying();
         netLagometerSnapshotAge(expectingSnapshots ? age : 0);
         netLagDraw(scale(ydim, fragbarheight(), 200));
