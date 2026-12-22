@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Graph semantics follow Quake III Arena's CG_DrawLagometer (id Software,
 // GPL-2.0): https://github.com/id-Software/Quake-III-Arena/blob/master/code/cgame/cg_draw.c
-// This implementation uses Build's common HUD primitives for every renderer.
+// Shared by NBlood and Rednukem.
 #include "netlag.h"
 
 #include <algorithm>
@@ -10,6 +10,7 @@
 
 #ifndef NETLAG_NO_DRAW
 #include "build.h"
+#include "polymost.h"
 #include "timer.h"
 #include <vector>
 #endif
@@ -52,6 +53,62 @@ void Line(int x, int y1, int y2, palette_t color)
     // Build coordinates are 20.12 fixed point. A nonzero segment also survives
     // the GL/Vulkan line rasterizer when a sample is less than one pixel high.
     if (y2 > y1) drawlinergb(x << 12, y1 << 12, x << 12, y2 << 12, color);
+}
+
+void DrawBackground(int x, int y, int width, int height)
+{
+    constexpr int dark = 16;
+    constexpr int opacity = 30;
+#ifdef USE_OPENGL
+    if (videoGetRenderMode() >= REND_POLYMOST)
+    {
+        polymostSet2dView();
+        buildgl_setDisabled(GL_ALPHA_TEST);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        buildgl_setEnabled(GL_BLEND);
+        polymost_useColorOnly(true);
+        glColor4f(dark / 255.f, dark / 255.f, dark / 255.f, opacity / 100.f);
+        glRecti(x, y, x + width, y + height);
+        polymost_useColorOnly(false);
+        return;
+    }
+#endif
+
+    // The classic framebuffer stores palette indices. Blend in RGB, then
+    // pick the nearest entry in the active palette (including underwater).
+    static palette_t previousPalette[256];
+    static uint8_t shaded[256];
+    static bool valid = false;
+    if (!valid || Bmemcmp(previousPalette, curpalette, sizeof(previousPalette)) != 0)
+    {
+        Bmemcpy(previousPalette, curpalette, sizeof(previousPalette));
+        for (int i = 0; i < 256; ++i)
+        {
+            auto const blend = [=](uint8_t channel) { return ((100 - opacity) * channel + opacity * dark + 50) / 100; };
+            const int r = blend(curpalette[i].r), g = blend(curpalette[i].g), b = blend(curpalette[i].b);
+            int best = 0, distance = INT32_MAX;
+            for (int j = 0; j < 256; ++j)
+            {
+                const int dr = r - uint8_t(curpalette[j].r);
+                const int dg = g - uint8_t(curpalette[j].g);
+                const int db = b - uint8_t(curpalette[j].b);
+                const int candidate = dr * dr + dg * dg + db * db;
+                if (candidate < distance) distance = candidate, best = j;
+            }
+            shaded[i] = uint8_t(best);
+        }
+        valid = true;
+    }
+
+    const int right = std::min(x + width, int(xdim)), bottom = std::min(y + height, int(ydim));
+    videoBeginDrawing();
+    for (int row = y; row < bottom; ++row)
+    {
+        auto *const pixels = reinterpret_cast<uint8_t *>(frameplace + ylookup[row]);
+        for (int column = x; column < right; ++column)
+            pixels[column] = shaded[pixels[column]];
+    }
+    videoEndDrawing();
 }
 #endif
 } // namespace
@@ -124,7 +181,6 @@ void netLagDraw(int playerHudHeight)
         int const mid = y + height / 4;
         int const frameRange = height / 4;
         int const pingRange = height / 2;
-        palette_t const background = Color(16, 16, 16);
         palette_t const blue = Color(64, 128, 255);
         palette_t const yellow = Color(255, 224, 32);
         palette_t const green = Color(32, 224, 64);
@@ -133,6 +189,7 @@ void netLagDraw(int playerHudHeight)
         unsigned const missingSnapshots = gHistory.missingSnapshots;
         uint64_t const recordedCount = std::min<uint64_t>(gHistory.snapshotCount, kNetLagSamples - missingSnapshots);
         uint64_t const snapshotCount = recordedCount + missingSnapshots;
+        DrawBackground(x, y, width, height);
         // This is a full-screen HUD element, like the flags. Give the line
         // primitives full-screen clipping, including software column bounds.
         int32_t const oldWx1 = wx1, oldWy1 = wy1, oldWx2 = wx2, oldWy2 = wy2;
@@ -149,7 +206,6 @@ void netLagDraw(int playerHudHeight)
         {
             int const at = x + width - column - 1;
             unsigned const age = unsigned(column / scale);
-            Line(at, y, y + height, background);
             if (age < frameCount)
             {
                 int const sample = gHistory.frameMs[(gHistory.frameCount - 1 - age) & kMask];
@@ -183,7 +239,10 @@ void netLagDraw(int playerHudHeight)
         char label[64];
         std::snprintf(label, sizeof(label), "%d ms %d%%", ping,
             snapshotCount ? lost * 100 / int(snapshotCount) : 0);
-        printext256(x, y - 9, whitecol, blackcol, label, 1);
+        // The small font covers four pixels per character and starts one
+        // pixel to the left of its origin in the classic renderer.
+        DrawBackground(x - 1, y - 9, 4 * int(Bstrlen(label)) + 1, 8);
+        printext256(x, y - 9, whitecol, -1, label, 1);
     }
     // Match Quake III's disconnect notice even when the graph is disabled.
     if (gHistory.interrupted && !(timerGetTicks() & 512))

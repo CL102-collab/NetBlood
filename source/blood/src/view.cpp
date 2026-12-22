@@ -4550,6 +4550,8 @@ void viewDrawScreen(bool worldOnly)
     static ClockTicks lastUpdate;
     int defaultHoriz = gCenterHoriz ? 100 : 90;
     g_mirrorParallaxSky = gCenterHoriz || gFov > 90;
+    bool drawCrystalBall = false;
+    char nPalCrystalBall = 0;
     bool isCamera = false;
     int nCamScrAng = 0;
     PLAYER *originalView = nullptr;
@@ -4779,7 +4781,6 @@ void viewDrawScreen(bool worldOnly)
         else
             nTilt = gScreenTilt;
 
-        char nPalCrystalBall = 0;
         bool bDelirium = powerupCheck(gView, kPwUpDeliriumShroom) > 0;
         static bool bDeliriumOld = false;
         int tiltcs = 0, tiltdim = 320;
@@ -5158,16 +5159,7 @@ RORHACK:
             rotatesprite(0, 200<<16, 65536, 0, 2358, 0, 0, 256+22, gViewX0, gViewY0, gViewX1, gViewY1);
             rotatesprite(320<<16, 200<<16, 65536, 1024, 2358, 0, 0, 512+18, gViewX0, gViewY0, gViewX1, gViewY1);
         }
-        if (bCrystalBall && waloff[CRYSTALBALLBUFFER])
-        {
-            DoLensEffect();
-            viewingRange = viewingrange;
-            yxAspect = yxaspect;
-            renderSetAspect(65536, 54613);
-            rotatesprite(280<<16, 35<<16, 53248, kAng90, LENSBUFFER, 0, nPalCrystalBall, 512+6, gViewX0, gViewY0, gViewX1, gViewY1);
-            rotatesprite(280<<16, 35<<16, 53248, 0, 1683, 0, 0, 512+35, gViewX0, gViewY0, gViewX1, gViewY1);
-            renderSetAspect(viewingRange, yxAspect);
-        }
+        drawCrystalBall = bCrystalBall && waloff[CRYSTALBALLBUFFER];
         
         if (powerupCheck(gView, kPwUpDeathMask) > 0) nPalette = 4;
         else if(powerupCheck(gView, kPwUpReflectShots) > 0) nPalette = 1;
@@ -5229,6 +5221,15 @@ RORHACK:
     {
         viewDrawInterface(delta);
         netLagDraw(playerHudHeight);
+        if (drawCrystalBall)
+        {
+            DoLensEffect();
+            const int viewingRange = viewingrange, yxAspect = yxaspect;
+            renderSetAspect(65536, 54613);
+            rotatesprite(280<<16, 35<<16, 53248, kAng90, LENSBUFFER, 0, nPalCrystalBall, 512+6, gViewX0, gViewY0, gViewX1, gViewY1);
+            rotatesprite(280<<16, 35<<16, 53248, 0, 1683, 0, 0, 512+35, gViewX0, gViewY0, gViewX1, gViewY1);
+            renderSetAspect(viewingRange, yxAspect);
+        }
         // Start below the map title, then stack the left-side notices.
         int leftHudY = netDrawMapVote(70);
         if (!intermission && !gShowScoreboard && gGameOptions.nGameType != kGameTypeSinglePlayer)
