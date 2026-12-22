@@ -67,6 +67,9 @@ constexpr char mapCommand[] = "gamefunc_Map";
 constexpr char coopViewCommand[] = "gamefunc_See_Coop_View";
 constexpr char enlargeCommand[] = "gamefunc_Enlarge_Screen";
 constexpr char shrinkCommand[] = "gamefunc_Shrink_Screen";
+#ifdef __EMSCRIPTEN__
+constexpr char scoreboardCommand[] = "gamefunc_Show_DukeMatch_Scores";
+#endif
 
 struct Playback
 {
@@ -82,7 +85,10 @@ std::string filename;
 std::string openError;
 int focus = Open;
 bool uiHidden = false;
-bool scoreboardVisible = false, scoreboardKeyHeld = false;
+bool scoreboardVisible = false;
+#ifndef __EMSCRIPTEN__
+bool scoreboardKeyHeld = false;
+#endif
 uint64_t lastKeyPress = 0;
 uint16_t viewerMapZoom = 0;
 Camera camera = Camera::FirstPerson;
@@ -469,7 +475,9 @@ uint16_t &automapZoom(uint16_t &playerZoom)
 void toggleUi()
 {
     uiHidden = !uiHidden;
+#ifndef __EMSCRIPTEN__
     scoreboardKeyHeld = KB_KeyPressed(sc_F11);
+#endif
     lastKeyPress = keyGetPressSequence();
     if (!uiHidden)
     {
@@ -527,9 +535,11 @@ bool open(const char *path)
 
 void input()
 {
+#ifndef __EMSCRIPTEN__
     bool const scoreboardKeyDown = KB_KeyPressed(sc_F11);
     bool const scoreboardKeyPressed = scoreboardKeyDown && !scoreboardKeyHeld;
     scoreboardKeyHeld = scoreboardKeyDown;
+#endif
     uint64_t const previousKeyPress = lastKeyPress;
     lastKeyPress = keyGetPressSequence();
     if (OSD_GetRowsCur() > 0)
@@ -554,6 +564,9 @@ void input()
         bool const mapKeyPressed = demoReady && CONTROL_BoundKeyPressed(mapCommand, previousKeyPress);
         bool const enlarge = demoReady && CONTROL_BoundKeyPressed(enlargeCommand, previousKeyPress);
         bool const shrink = demoReady && CONTROL_BoundKeyPressed(shrinkCommand, previousKeyPress);
+#ifdef __EMSCRIPTEN__
+        bool const scoreboardKeyPressed = packetReady && CONTROL_BoundKeyPressed(scoreboardCommand, previousKeyPress);
+#endif
         if (mapKeyPressed)
             G_CycleAutomap();
         else if (enlarge || shrink)

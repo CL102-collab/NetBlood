@@ -295,12 +295,13 @@ Team balancing is controlled by `sv_autoteambalance` in the
 [network console settings](#network-console-settings). A passed shuffle vote
 assigns balanced random teams on the current map.
 
-Press **F11** to open the scoreboard and press it again to close it. The
-**Show DukeMatch Scores** control can be remapped. The `scores` console command
-toggles the same scoreboard. It shows server-supplied names, teams, scores,
-lives, ping, connection time, and country flags. Country lookup uses the bundled
-offline database. Private and unknown addresses have no country flag. Players
-who leave their name blank receive an available **Duke00–Duke99** name.
+Press **Home** in the browser or **F11** in the desktop game to toggle the
+scoreboard. The **Show DukeMatch Scores** control can be remapped. The `scores`
+console command toggles the same scoreboard. It shows server-supplied names,
+teams, scores, lives, ping, connection time, and country flags. Country lookup
+uses the bundled offline database. Private and unknown addresses have no country
+flag. Players who leave their name blank receive an available **Duke00–Duke99**
+name.
 
 The frag grid at the top of the screen is hidden by default. Enter
 `r_playerfrags 1` in the console to show it in deathmatch or team deathmatch.
@@ -397,10 +398,10 @@ rewind, a Play/Pause toggle, one-tick stepping, and speed presets from
 through **Demo Cam**, **3rd Person** (the F7 chase view), and **1st Person**.
 The button shows the next view in the cycle. **Hide UI** hides the controls,
 and Escape toggles them. In multiplayer packet demos, press your **See Co-op
-View** key to cycle through the recorded players. Press F11 while the controls
-are hidden to toggle the scoreboard. Select **Close** to return to the title
-menu and its automatic demo rotation. Title music is muted while the player is
-open.
+View** key to cycle through the recorded players. While the controls are hidden,
+press your scoreboard key in the browser or **F11** on desktop to toggle the
+scoreboard. Select **Close** to return to the title menu and its automatic demo
+rotation. Title music is muted while the player is open.
 
 Use Tab or the arrow keys to navigate, and Enter to activate a control.
 With the timeline focused, Left and Right seek one second at a time.

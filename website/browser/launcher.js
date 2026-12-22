@@ -823,6 +823,12 @@ joinURL.addEventListener("input", () => {
 byId("launch-form").addEventListener("submit", launch);
 returnButton.addEventListener("click", () => location.reload());
 canvas.addEventListener("contextmenu", event => event.preventDefault());
+canvas.addEventListener("keydown", event => {
+  // Keep the game focused in place while Home still bubbles to SDL.
+  if (event.code === "Home") {
+    event.preventDefault();
+  }
+});
 canvas.addEventListener("click", () => canvas.focus());
 byId("copy-invite").addEventListener("click", async () => {
   const field = byId("invite-url");

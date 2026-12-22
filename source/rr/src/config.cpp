@@ -50,6 +50,10 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 
 hashtable_t h_gamefuncs    = { NUMGAMEFUNCTIONS<<1, NULL };
 
+#ifdef __EMSCRIPTEN__
+static int32_t browserScoreboardBindingMigrated;
+#endif
+
 #ifndef NETCODE_DISABLE
 static std::string masterServers = netmaster::kDefaultMasters;
 static netmaster::Registration configuredMasterRegistration;
@@ -779,6 +783,9 @@ int32_t CONFIG_ReadSetup(void)
 
     CONTROL_ClearAssignments();
     CONFIG_SetDefaults();
+#ifdef __EMSCRIPTEN__
+    browserScoreboardBindingMigrated = 0;
+#endif
 
     ud.config.setupread = 1;
     pathsearchmode = 1;
@@ -829,6 +836,9 @@ int32_t CONFIG_ReadSetup(void)
     SCRIPT_GetString(ud.config.scripthandle, "Comm Setup","RTSName",&ud.rtsname[0]);
 
     SCRIPT_GetNumber(ud.config.scripthandle, "Setup", "ConfigVersion", &ud.configversion);
+#ifdef __EMSCRIPTEN__
+    SCRIPT_GetNumber(ud.config.scripthandle, "Setup", "BrowserScoreboardBindingMigrated", &browserScoreboardBindingMigrated);
+#endif
     SCRIPT_GetNumber(ud.config.scripthandle, "Setup", "ForceSetup", &ud.setup.forcesetup);
     SCRIPT_GetNumber(ud.config.scripthandle, "Setup", "NoAutoLoad", &ud.setup.noautoload);
     SCRIPT_GetNumber(ud.config.scripthandle, "Setup", "CacheSize", &dummy);
@@ -951,6 +961,48 @@ int32_t CONFIG_ReadSetup(void)
     return 0;
 }
 
+#ifdef __EMSCRIPTEN__
+void CONFIG_MigrateBrowserScoreboardBinding()
+{
+    if (browserScoreboardBindingMigrated)
+        return;
+    browserScoreboardBindingMigrated = 1;
+
+    constexpr char scoreboardCommand[] = "gamefunc_Show_DukeMatch_Scores";
+    constexpr char aimUpCommand[] = "gamefunc_Aim_Up";
+    auto const isDefaultBind = [](int key, const char *command)
+    {
+        auto const &bind = CONTROL_KeyBinds[key];
+        return bind.cmdstr && bind.repeat && !Bstrcmp(bind.cmdstr, command);
+    };
+
+    // Replace the old default and leave any custom Home or scoreboard binds alone.
+    if (!isDefaultBind(sc_F11, scoreboardCommand) || sc_Home == OSD_OSDKey())
+        return;
+    if (CONTROL_KeyIsBound(sc_Home)
+        && !(isDefaultBind(sc_Home, aimUpCommand) && isDefaultBind(sc_kpad_7, aimUpCommand)))
+        return;
+    for (int key = 0; key < ARRAY_SSIZE(CONTROL_KeyBinds); ++key)
+        if (key != sc_F11 && CONTROL_KeyIsBound(key)
+            && OSD_CommandListContains(CONTROL_KeyBinds[key].cmdstr, scoreboardCommand))
+            return;
+
+    // Remove stale menu entries for the keys being changed and keep any second key.
+    for (auto &keys : ud.config.KeyboardKeys)
+    {
+        if (keys[1] == sc_F11 || keys[1] == sc_Home)
+            keys[1] = 0xff;
+        if (keys[0] == sc_F11 || keys[0] == sc_Home)
+        {
+            keys[0] = keys[1];
+            keys[1] = 0xff;
+        }
+    }
+    ud.config.KeyboardKeys[gamefunc_Show_DukeMatch_Scores][0] = sc_Home;
+    CONFIG_MapKey(gamefunc_Show_DukeMatch_Scores, sc_Home, sc_F11, 0, 0);
+}
+#endif
+
 
 std::string CONFIG_GetSettingsFilename()
 {
@@ -1032,6 +1084,9 @@ void CONFIG_WriteSetup(uint32_t flags)
     SCRIPT_PutNumber(ud.config.scripthandle, "Controls", "AutoAim", clamp(ud.config.AutoAim, 0, 3), FALSE, FALSE);
 
     SCRIPT_PutNumber(ud.config.scripthandle, "Setup","ConfigVersion",BYTEVERSION_EDUKE32,FALSE,FALSE);
+#ifdef __EMSCRIPTEN__
+    SCRIPT_PutNumber(ud.config.scripthandle, "Setup", "BrowserScoreboardBindingMigrated", browserScoreboardBindingMigrated, FALSE, FALSE);
+#endif
     SCRIPT_PutNumber(ud.config.scripthandle, "Setup", "ForceSetup", ud.setup.forcesetup, FALSE, FALSE);
     SCRIPT_PutNumber(ud.config.scripthandle, "Setup", "NoAutoLoad", ud.setup.noautoload, FALSE, FALSE);
     SCRIPT_PutNumber(ud.config.scripthandle, "Setup", "CacheSize", MAXCACHE1DSIZE, FALSE, FALSE);

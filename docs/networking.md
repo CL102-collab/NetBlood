@@ -627,17 +627,17 @@ Reference: id Software's
 
 ## Scoreboard
 
-Press **F11** to open the multiplayer scoreboard and press it again to close it.
-F1 already opens Help, and the other function keys have existing actions.
-`Show Scoreboard` is available in the keyboard controls menu for remapping.
-An existing custom F11 binding is preserved. When upgrading an older
-configuration, an unbound F7 can be used instead. F7 normally selects chase
-view. If both keys are occupied, choose a binding in the controls menu.
+Press **Home** in the browser or **F11** in the desktop game to toggle the
+multiplayer scoreboard. `Show Scoreboard` is available in the keyboard controls
+menu for remapping. On desktop, an existing custom F11 binding is preserved.
+When upgrading an older desktop configuration, an unbound F7 can be used
+instead. F7 normally selects chase view. If both keys are occupied, choose a
+binding in the controls menu.
 
 The player grid at the top of the screen is hidden by default. Enter
 `r_playerfrags 1` in the console to show it or `r_playerfrags 0` to hide it.
 
-The F11 scoreboard shows each player's country flag, name, score, round-trip
+The scoreboard shows each player's country flag, name, score, round-trip
 ping to the server in milliseconds, and whole minutes connected to the server.
 The server refreshes this information once per second. Connection time continues
 across map changes and resets when a player reconnects. The local player on a
@@ -675,9 +675,10 @@ The camera starts in first person. Use **Demo Cam**, **3rd Person**, and
 **1st Person** to cycle through the demo's usual camera, chase view, and
 first person. Use **Hide UI** or Escape to hide the controls, and Escape
 to show them again. In multiplayer packet demos, press your **See Co-op View**
-key to cycle through the recorded players. Press F11 while the controls are
-hidden to toggle the scoreboard. **Close** returns to the title menu. Title
-music is muted while the player is open.
+key to cycle through the recorded players. While the controls are hidden,
+press your scoreboard key in the browser or **F11** on desktop to toggle the
+scoreboard. **Close** returns to the title menu. Title music is muted while the
+player is open.
 
 Use Tab or the arrow keys to navigate, and Enter to activate a control.
 Left and Right seek one second when the timeline is focused. Space toggles

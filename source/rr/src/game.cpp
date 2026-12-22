@@ -7574,6 +7574,7 @@ FAKE_F3:
             }
         }
 
+#ifndef __EMSCRIPTEN__
         if (KB_UnBoundKeyPressed(sc_F11))
         {
             KB_ClearKeyDown(sc_F11);
@@ -7588,6 +7589,7 @@ FAKE_F3:
                 totalclock = ototalclock;
             }
         }
+#endif
 
         if (ud.overhead_on != 0)
         {
@@ -9204,6 +9206,10 @@ int app_main(int argc, char const * const * argv)
     bool const loadedSettings = OSD_Exec(CONFIG_GetSettingsFilename().c_str()) == 0;
     pathsearchmode = previousPathSearchMode;
     OSD_Exec("autoexec.cfg");
+
+#ifdef __EMSCRIPTEN__
+    CONFIG_MigrateBrowserScoreboardBinding();
+#endif
 
     // The restart's saved settings include the full set of bindings.
     if (!addonRestart || !loadedSettings)

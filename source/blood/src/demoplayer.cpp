@@ -353,13 +353,17 @@ void formatTime(char (&out)[24], uint64_t ticks, uint32_t rate)
 
 class DemoToolbar : public CGameMenuItem
 {
+#ifndef __EMSCRIPTEN__
     bool scoreboardKeyHeld = false;
+#endif
     uint64_t lastKeyPress = 0;
 
     bool Event(CGameMenuEvent &event) override
     {
+#ifndef __EMSCRIPTEN__
         bool const scoreboardKeyPressed = event.at2 == sc_F11 && !scoreboardKeyHeld;
         scoreboardKeyHeld = KB_KeyPressed(sc_F11);
+#endif
         uint64_t const previousKeyPress = lastKeyPress;
         lastKeyPress = keyGetPressSequence();
         if (event.at0 == kMenuEventInit)
@@ -401,6 +405,9 @@ class DemoToolbar : public CGameMenuItem
         }
         if (hidden)
         {
+#ifdef __EMSCRIPTEN__
+            bool const scoreboardKeyPressed = CONTROL_BoundKeyPressed("gamefunc_Show_Scoreboard", previousKeyPress);
+#endif
             if (scoreboardKeyPressed && isHiddenPacketPlayback() && gGameOptions.nGameType != kGameTypeSinglePlayer)
                 gShowScoreboard = !gShowScoreboard;
             if (previousKeyPress != lastKeyPress && gGameStarted && playback().active

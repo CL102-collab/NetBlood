@@ -892,19 +892,65 @@ int CONFIG_ReadSetup(void)
 }
 
 
+#ifdef __EMSCRIPTEN__
+static void CONFIG_MigrateBrowserScoreboardKey()
+{
+    constexpr char scoreboardCommand[] = "gamefunc_Show_Scoreboard";
+    constexpr char aimUpCommand[] = "gamefunc_Aim_Up";
+    auto const isStockBind = [](int key, const char *command)
+    {
+        auto const &binding = CONTROL_KeyBinds[key];
+        return binding.cmdstr && binding.repeat && !Bstrcmp(binding.cmdstr, command);
+    };
+
+    if (!isStockBind(sc_F11, scoreboardCommand) || OSD_OSDKey() == sc_Home)
+        return;
+
+    if (CONTROL_KeyIsBound(sc_Home)
+        && !(isStockBind(sc_Home, aimUpCommand) && isStockBind(sc_kpad_7, aimUpCommand)))
+        return;
+
+    for (int key = 0; key < ARRAY_SSIZE(CONTROL_KeyBinds); ++key)
+        if (key != sc_F11 && CONTROL_KeyIsBound(key)
+            && OSD_CommandListContains(CONTROL_KeyBinds[key].cmdstr, scoreboardCommand))
+            return;
+
+    // Drop stale menu assignments for these keys and keep the remaining keys.
+    for (auto &keys : KeyboardKeys)
+    {
+        if (keys[1] == sc_Home || keys[1] == sc_F11)
+            keys[1] = 0xff;
+        if (keys[0] == sc_Home || keys[0] == sc_F11)
+        {
+            keys[0] = keys[1];
+            keys[1] = 0xff;
+        }
+    }
+    KeyboardKeys[gamefunc_Show_Scoreboard][0] = sc_Home;
+    CONFIG_MapKey(gamefunc_Show_Scoreboard, sc_Home, sc_F11, 0, 0);
+}
+#endif
+
 void CONFIG_SetScoreboardDefaultKey(void)
 {
+    // Run after user scripts so existing custom bindings are preserved.
 #ifdef __EMSCRIPTEN__
     constexpr int preferredKeys[] = {sc_Home};
+    // The original initialization used 1. Run this migration once for those profiles too.
+    constexpr int homeMigrationVersion = 2;
+    if (scoreboardBindingInitialized >= homeMigrationVersion) return;
+    bool const needsDefault = scoreboardBindingInitialized == 0;
+    scoreboardBindingInitialized = homeMigrationVersion;
+    CONFIG_MigrateBrowserScoreboardKey();
+    if (!needsDefault) return;
 #else
     // F1-F6, F8-F10 and F12 have hardcoded help, menus or screenshots. F7 is
     // Chase View by default; F11 is free. User configurations can free F7 too.
     constexpr int preferredKeys[] = {sc_F7, sc_F11};
-#endif
-    // Run after user scripts so existing custom bindings are never replaced.
     // Remember the migration so deliberately unbinding the action persists.
     if (scoreboardBindingInitialized) return;
     scoreboardBindingInitialized = 1;
+#endif
     auto &keys = KeyboardKeys[gamefunc_Show_Scoreboard];
     for (int key : keys)
         if (key && key != 0xff && CONTROL_KeyIsBound(key))
