@@ -4264,23 +4264,32 @@ void viewClearKillMessages()
     deathMessage.text.clear();
 }
 
-static void viewDrawKillMessages()
+static void viewDrawCombatMessages()
 {
-    if (!gShowKillMessages || gGameMenuMgr.m_bActive)
+    if (gGameMenuMgr.m_bActive)
         return;
 
     uint32_t const now = timerGetTicks();
     constexpr uint32_t duration = 3000;
     constexpr int font = 3;
-    int const halfHeight = gFont[font].ySize / 2;
-    if (!killMessage.text.empty() && now - killMessage.started < duration)
+    int const lineHeight = gFont[font].ySize;
+    int const deathMessageY = 150 - lineHeight / 2;
+    if (gShowKillMessages && !killMessage.text.empty() && now - killMessage.started < duration)
     {
-        viewDrawText(font, killMessage.text.c_str(), 160, 50 - halfHeight, -128, 0, 1, true);
+        viewDrawText(font, killMessage.text.c_str(), 160, 50 - lineHeight / 2, -128, 0, 1, true);
         viewUpdatePages();
     }
-    if (!deathMessage.text.empty() && now - deathMessage.started < duration)
+    if (gShowKillMessages && !deathMessage.text.empty() && now - deathMessage.started < duration)
     {
-        viewDrawText(font, deathMessage.text.c_str(), 160, 150 - halfHeight, -128, 7, 1, true);
+        viewDrawText(font, deathMessage.text.c_str(), 160, deathMessageY, -128, 7, 1, true);
+        viewUpdatePages();
+    }
+    unsigned const seconds = netPlayerSpawnProtectionSeconds(myconnectindex);
+    if (seconds)
+    {
+        char text[64];
+        Bsnprintf(text, sizeof(text), "Spawn protection ends in %u", seconds);
+        viewDrawText(font, text, 160, deathMessageY + lineHeight + 2, -128, 0, 1, true);
         viewUpdatePages();
     }
 }
@@ -5301,7 +5310,7 @@ RORHACK:
         viewDrawMapTitle();
         viewDrawAimedPlayerName();
         if (!intermission)
-            viewDrawKillMessages();
+            viewDrawCombatMessages();
         viewPrintFPS();
         if (gPaused)
         {

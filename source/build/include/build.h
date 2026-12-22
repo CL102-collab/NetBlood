@@ -573,6 +573,23 @@ typedef struct {
 #define SPREXT_TEMPINVISIBLE 32
 #define SPREXT_SPAWN_PROTECTED 64
 
+// The high five bits carry HUD countdown seconds in existing sprite snapshots.
+constexpr unsigned SpriteExtSpawnProtectionSecondsShift = 11;
+constexpr unsigned SpriteExtSpawnProtectionSecondsMask = 31u << SpriteExtSpawnProtectionSecondsShift;
+
+static inline void spriteextSetSpawnProtection(spriteext_t &extension, unsigned seconds)
+{
+    extension.flags &= ~(SPREXT_SPAWN_PROTECTED | SpriteExtSpawnProtectionSecondsMask);
+    if (seconds)
+        extension.flags |= SPREXT_SPAWN_PROTECTED | (min(seconds, 31u) << SpriteExtSpawnProtectionSecondsShift);
+}
+
+static inline unsigned spriteextSpawnProtectionSeconds(spriteext_t const &extension)
+{
+    return (extension.flags & SPREXT_SPAWN_PROTECTED)
+        ? (extension.flags & SpriteExtSpawnProtectionSecondsMask) >> SpriteExtSpawnProtectionSecondsShift : 0;
+}
+
 #define NEG_ALPHA_TO_BLEND(alpha, blend, orientation) do { \
     if ((alpha) < 0) { (blend) = -(alpha); (alpha) = 0; (orientation) |= RS_TRANS1; } \
 } while (0)

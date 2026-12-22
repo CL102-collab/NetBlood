@@ -555,7 +555,7 @@ void A_DeleteSprite(int spriteNum)
 
     rnet::audio::deleted(spriteNum);
     if (deletesprite(spriteNum) == 0)
-        spriteext[spriteNum].flags &= ~SPREXT_SPAWN_PROTECTED;
+        spriteextSetSpawnProtection(spriteext[spriteNum], 0);
 }
 
 void A_AddToDeleteQueue(int spriteNum)

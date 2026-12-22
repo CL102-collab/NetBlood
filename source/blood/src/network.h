@@ -175,6 +175,7 @@ void netOnPlayerRevived(int player, int rescuer);
 void netOnPlayerDeath(int player);
 void netOnPlayerSpawned(int player, bool respawn);
 bool netPlayerHasSpawnProtection(int player);
+unsigned netPlayerSpawnProtectionSeconds(int player);
 bool netClientHasSnapshot();
 bool netServerBeginTick();
 fix16_t netServerInterpolationFraction();

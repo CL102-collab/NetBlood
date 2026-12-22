@@ -140,12 +140,9 @@ void sendKillNotice(int player, KillNoticeKind kind, const char* name = "")
     send(player, KillMessage, out.data);
 }
 
-void drawKillNotice(const KillNotice& notice, int y, int pal, uint32_t now)
+void drawCenteredNotice(const char* text, int y, int pal)
 {
-    if (notice.map != mapSerial() || int32_t(notice.expires - now) <= 0) return;
-
     auto const& font = MF_Bluefont;
-    auto const* text = notice.text.c_str();
     constexpr int x = 160<<16;
     constexpr int maxWidth = 304<<16;
     constexpr int rotatespriteFlags = 2 | 8 | 16 | ROTATESPRITE_FULL16;
@@ -156,6 +153,12 @@ void drawKillNotice(const KillNotice& notice, int y, int pal, uint32_t now)
     G_ScreenText(font.tilenum, x, y, zoom, 0, 0, text, 0, pal, rotatespriteFlags, 0,
         font.emptychar.x, font.emptychar.y, font.between.x, font.between.y, textFlags, 0, 0, xdim-1, ydim-1);
     pub = pus = NUMPAGES;
+}
+
+void drawKillNotice(const KillNotice& notice, int y, int pal, uint32_t now)
+{
+    if (notice.map == mapSerial() && int32_t(notice.expires - now) > 0)
+        drawCenteredNotice(notice.text.c_str(), y, pal);
 }
 
 std::array<netteams::Member, MAXPLAYERS> teamRoster(int excluded = -1)
@@ -906,11 +909,24 @@ void draw()
     if (showScores) pub = pus = NUMPAGES;
     // Recorded kill notices are addressed to the recording's viewpoint.
     bool const viewReceivesNotices = !playback() || screenpeek == localPlayer();
-    if (viewReceivesNotices && hud_killmessages && inGame() && !showScores && !rules::cinematicPlaying() && scoreboardAvailable())
+    if (viewReceivesNotices && inGame() && !showScores && !rules::cinematicPlaying() && scoreboardAvailable())
     {
-        auto const now = timerGetTicks();
-        drawKillNotice(killNotice, 50<<16, MF_Bluefont.pal, now);
-        drawKillNotice(deathNotice, 150<<16, G_GetTeamPalette(1), now);
+        constexpr int deathNoticeY = 150;
+        if (hud_killmessages)
+        {
+            auto const now = timerGetTicks();
+            drawKillNotice(killNotice, 50<<16, MF_Bluefont.pal, now);
+            drawKillNotice(deathNotice, deathNoticeY<<16, G_GetTeamPalette(1), now);
+        }
+
+        int const body = g_player[localPlayer()].ps->i;
+        unsigned const seconds = unsigned(body) < MAXSPRITES ? spriteextSpawnProtectionSeconds(spriteext[body]) : 0;
+        if (seconds)
+        {
+            char text[40];
+            Bsnprintf(text, sizeof(text), "Spawn protection ends in %u", seconds);
+            drawCenteredNotice(text, (deathNoticeY + 12)<<16, MF_Bluefont.pal);
+        }
     }
     int const labelY = std::max(25, fragbarheight() + 1);
     if (drawScoreboardHint)
@@ -929,7 +945,7 @@ void draw()
             break;
         }
 #else
-        gametext(8, labelY + 16, "Press F11 for scoreboard");
+        mpgametext(8<<16, (labelY + 16)<<16, "Press F11 for scoreboard", 0, 0, 0, TEXT_LITERALESCAPE);
 #endif
         pub = pus = NUMPAGES;
     }

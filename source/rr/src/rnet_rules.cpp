@@ -109,7 +109,7 @@ void clearSpawnProtection(int n)
 {
     spawnProtectionTicks[n] = 0;
     if (validPlayer(n) && unsigned(g_player[n].ps->i) < MAXSPRITES)
-        spriteext[g_player[n].ps->i].flags &= ~SPREXT_SPAWN_PROTECTED;
+        spriteextSetSpawnProtection(spriteext[g_player[n].ps->i], 0);
 }
 
 void applySpawnWeapon(int n)
@@ -659,8 +659,7 @@ void respawned(int n, bool afterDeath)
     {
         spawnProtectionTicks[n] = unsigned(settings.spawnProtection) * TickRate;
         g_player[n].ps->extra_extra8 = 0;
-        // Snapshot sprite extensions already carry presentation flags to peers.
-        spriteext[g_player[n].ps->i].flags |= SPREXT_SPAWN_PROTECTED;
+        spriteextSetSpawnProtection(spriteext[g_player[n].ps->i], settings.spawnProtection);
     }
     if (finiteLives())
     {
@@ -756,11 +755,19 @@ void tick()
     for (int n=0; n<MAXPLAYERS; ++n)
     {
         auto& remaining = spawnProtectionTicks[n];
-        if (remaining && --remaining == 0)
+        if (!remaining) continue;
+
+        if (--remaining == 0)
         {
             // Discard hits queued late in the final protected tick.
             if (usable(n)) actor[g_player[n].ps->i].extra = -1;
             clearSpawnProtection(n);
+        }
+        else if (remaining % TickRate == 0 && validPlayer(n))
+        {
+            int const body = g_player[n].ps->i;
+            if (unsigned(body) < MAXSPRITES && (spriteext[body].flags & SPREXT_SPAWN_PROTECTED))
+                spriteextSetSpawnProtection(spriteext[body], remaining / TickRate);
         }
     }
     for (int n=0;n<MAXPLAYERS;++n) if (connected(n) && validPlayer(n))

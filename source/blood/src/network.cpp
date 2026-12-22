@@ -1238,7 +1238,7 @@ void clearSpawnProtection(int player)
     if (!slot.spawnProtectionEnd) return;
     slot.spawnProtectionEnd = 0;
     if (gPlayer[player].pSprite)
-        spriteext[gPlayer[player].nSprite].flags &= ~SPREXT_SPAWN_PROTECTED;
+        spriteextSetSpawnProtection(spriteext[gPlayer[player].nSprite], 0);
     lastSnapshotTick = 0;
 }
 int serverPlayerAutoAim(int player)
@@ -3862,13 +3862,19 @@ void netOnPlayerSpawned(int p, bool respawn)
     if (respawn && seconds)
     {
         client.spawnProtectionEnd = uint32_t(gLevelTime) + seconds * kTicsPerSec;
-        spriteext[gPlayer[p].nSprite].flags |= SPREXT_SPAWN_PROTECTED;
+        spriteextSetSpawnProtection(spriteext[gPlayer[p].nSprite], seconds);
         lastSnapshotTick = 0;
     }
 }
 bool netPlayerHasSpawnProtection(int p)
 {
     return netIsServer() && p >= 0 && p < kMaxPlayers && uint32_t(gLevelTime) < slots[p].spawnProtectionEnd;
+}
+unsigned netPlayerSpawnProtectionSeconds(int p)
+{
+    if (!netIsLive() || unsigned(p) >= kMaxPlayers || !gPlayer[p].pSprite)
+        return 0;
+    return spriteextSpawnProtectionSeconds(spriteext[gPlayer[p].nSprite]);
 }
 bool netClientHasSnapshot()
 { return clientSnapshotReady; }
@@ -5092,12 +5098,25 @@ void netServerEndTick()
 #ifdef NETBOT_BENCHMARK
     if (netbotbenchmark::active()) return;
 #endif
-    // Publish the render flag with the authoritative world, including the
-    // first snapshot after the player's protection expires.
+    // Publish each countdown step and expiration with the authoritative world.
     for (int p = connecthead; p >= 0; p = connectpoint2[p])
-        if (slots[p].spawnProtectionEnd && (!netPlayerHasSpawnProtection(p)
-            || !gPlayer[p].pXSprite || gPlayer[p].pXSprite->health <= 0))
+    {
+        uint32_t const end = slots[p].spawnProtectionEnd;
+        if (!end) continue;
+        if (!netPlayerHasSpawnProtection(p) || !gPlayer[p].pXSprite || gPlayer[p].pXSprite->health <= 0)
+        {
             clearSpawnProtection(p);
+            continue;
+        }
+        unsigned const ticks = end - uint32_t(gLevelTime);
+        unsigned const seconds = (ticks + kTicsPerSec - 1) / kTicsPerSec;
+        auto& extension = spriteext[gPlayer[p].nSprite];
+        if (spriteextSpawnProtectionSeconds(extension) != seconds)
+        {
+            spriteextSetSpawnProtection(extension, seconds);
+            lastSnapshotTick = 0;
+        }
+    }
     netLagCompensationCapture(serverTick);
     if (netCoopLifeLimit() && !netIntermissionActive() && !gStartNewGame && !(gGameOptions.uGameFlags & kGameFlagContinuing))
     {
