@@ -169,6 +169,14 @@ bool projectileFlight(Entity const &pose)
         return false;
     }
 }
+bool interpolatesAcrossPortals(Entity const &pose)
+{
+    // Blood's flying debris includes both cosmetic effects and physics things.
+    if (pose.status == kStatFX || projectileFlight(pose)) return true;
+    if (pose.status != kStatThing) return false;
+    return pose.type == kThingBloodBits || pose.type == kThingBloodChunks ||
+        pose.type == kThingZombieHead || pose.type == kThingFallingRock;
+}
 bool continuousSpriteMotion(PresentationSnapshot const &from, PresentationSnapshot const &to, int index)
 {
     auto const &a = from.entities[index];
@@ -178,7 +186,7 @@ bool continuousSpriteMotion(PresentationSnapshot const &from, PresentationSnapsh
 
     int64_t const dz = int64_t(b.z) - a.z;
     if (a.sector != b.sector)
-        return projectileFlight(b) && klabs(dz) < 32768 && ordinaryPortal(a.sector, b.sector);
+        return interpolatesAcrossPortals(b) && klabs(dz) < 32768 && ordinaryPortal(a.sector, b.sector);
     if (klabs(dz) < 32768) return true;
     if (unsigned(b.sector) >= to.sectors.size()) return false;
 
@@ -299,7 +307,7 @@ bool localProjectile(Entity const &pose)
     return pose.owner == (gMe->nPlayer | kMaxSprites) && projectileFlight(pose);
 }
 
-int projectileSector(vec3_t const &position, int previous, int current)
+int interpolatedSpriteSector(vec3_t const &position, int previous, int current)
 {
     if (previous == current || inside(position.x, position.y, current) == 1) return current;
     return inside(position.x, position.y, previous) == 1 ? previous : -1;
@@ -314,7 +322,7 @@ vec3_t predictedProjectilePosition(PredictedProjectile const &projectile, int fr
     auto const &previous = projectile.previousPosition;
     const vec3_t interpolated = {lerp(previous.x, position.x, fraction), lerp(previous.y, position.y, fraction),
         lerp(previous.z, position.z, fraction)};
-    const int interpolatedSector = projectileSector(interpolated, projectile.previousSector, sectorIndex);
+    const int interpolatedSector = interpolatedSpriteSector(interpolated, projectile.previousSector, sectorIndex);
     // A straight line between two reachable poses can cut a sector corner.
     if (interpolatedSector < 0) return position;
     sectorIndex = interpolatedSector;
@@ -811,9 +819,9 @@ void netPredictInterpolateSprite(int index, tspritetype *s)
                 position = {x, y, position.z + int((handoff.offset.z + handoff.previewStep.z * advance) * remaining)};
             break;
         }
-    if (projectileFlight(latest) && s->sectnum == current.sectnum)
+    if (s->sectnum == current.sectnum && interpolatesAcrossPortals(latest))
     {
-        const int interpolatedSector = projectileSector(position, from.sector, to.sector);
+        const int interpolatedSector = interpolatedSpriteSector(position, from.sector, to.sector);
         if (interpolatedSector < 0)
         {
             position = {to.x, to.y, to.z};

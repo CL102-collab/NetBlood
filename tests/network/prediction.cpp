@@ -5,6 +5,7 @@
 #include "build.h"
 #include "common_game.h"
 #include "cosmeticrandom.h"
+#include "fx.h"
 #include "mmulti.h"
 #include "netpredict.h"
 #include "player.h"
@@ -425,15 +426,15 @@ static void setAuthoritativeProjectile(int index, int owner, int x, ProjectileKi
     sprite[index].x = x;
 }
 
-static tspritetype renderShot(int index, bool latest = false)
+static tspritetype renderSprite(int index, bool latest = false)
 {
-    tspritetype shot{};
-    shot.xyz = sprite[index].xyz;
-    shot.sectnum = sprite[index].sectnum;
+    tspritetype rendered{};
+    rendered.xyz = sprite[index].xyz;
+    rendered.sectnum = sprite[index].sectnum;
     netPredictBeginRender(latest);
-    netPredictInterpolateSprite(index, &shot);
+    netPredictInterpolateSprite(index, &rendered);
     netPredictEndRender();
-    return shot;
+    return rendered;
 }
 
 static void checkProjectileSnapshotCadence(ProjectileKind kind)
@@ -446,20 +447,20 @@ static void checkProjectileSnapshotCadence(ProjectileKind kind)
         clockMs = time;
         if (time == (nextTick - 1) * 1000 / 30)
         {
-            const int before = renderShot(3).x;
+            const int before = renderSprite(3).x;
             netPredictBeforeSnapshot();
             setAuthoritativeProjectile(3, 0, (nextTick - 1) * 100, kind);
             setAuthoritativeProjectile(4, 1, (nextTick - 1) * 100, kind);
             netPredictSnapshot(0, nextTick, false);
             if (nextTick == 2)
-                check(renderShot(3).x == 100, "a new authoritative projectile starts at its first available pose");
+                check(renderSprite(3).x == 100, "a new authoritative projectile starts at its first available pose");
             if (time >= 200)
-                check(std::abs(renderShot(3).x - before) <= 1, "a packet arrival does not jump the confirmed local projectile");
+                check(std::abs(renderSprite(3).x - before) <= 1, "a packet arrival does not jump the confirmed local projectile");
             nextTick += nextTick % 3 == 2 ? 2 : 1;
         }
         if (time % 10 == 0)
         {
-            const int localX = renderShot(3).x, remoteX = renderShot(4).x;
+            const int localX = renderSprite(3).x, remoteX = renderSprite(4).x;
             if (time >= 200)
             {
                 check(localX - lastLocalX >= 27 && localX - lastLocalX <= 33,
@@ -472,7 +473,7 @@ static void checkProjectileSnapshotCadence(ProjectileKind kind)
             lastRemoteX = remoteX;
         }
     }
-    check(renderShot(3, true).x == sprite[3].x, "stepping to a snapshot uses its authoritative shot position");
+    check(renderSprite(3, true).x == sprite[3].x, "stepping to a snapshot uses its authoritative shot position");
 }
 
 static void checkProjectileHandoff(ProjectileKind kind)
@@ -492,7 +493,7 @@ static void checkProjectileHandoff(ProjectileKind kind)
     setAuthoritativeProjectile(3, 0, 40, kind);
     generations[3] = 1;
     netPredictSnapshot(1, 3, false);
-    check(netPredictProjectileSprites(&preview, 1) == 0 && renderShot(3).x == preview.x,
+    check(netPredictProjectileSprites(&preview, 1) == 0 && renderSprite(3).x == preview.x,
           "the first authoritative pose starts at the displayed preview without a second sprite");
 
     clockMs = 101;
@@ -500,14 +501,14 @@ static void checkProjectileHandoff(ProjectileKind kind)
     setAuthoritativeProjectile(3, 0, 80, kind);
     netPredictSnapshot(2, 4, false);
     clockMs = 118;
-    check(renderShot(3).x > preview.x, "the projectile continues moving while the first flight segment buffers");
+    check(renderSprite(3).x > preview.x, "the projectile continues moving while the first flight segment buffers");
 
     clockMs = 135;
     netPredictBeforeSnapshot();
     setAuthoritativeProjectile(3, 0, 8, kind);
     ++generations[3];
     netPredictSnapshot(2, 5, false);
-    check(renderShot(3).x == 8, "a reused projectile slot never inherits the previous launch's render correction");
+    check(renderSprite(3).x == 8, "a reused projectile slot never inherits the previous launch's render correction");
 }
 
 static void checkPairedProjectileHandoff(bool ambiguous)
@@ -534,7 +535,7 @@ static void checkPairedProjectileHandoff(bool ambiguous)
     generations[3] = generations[4] = 1;
     netPredictSnapshot(1, 3, false);
     check(netPredictProjectileSprites(previews, 2) == 0, "confirmed paired shots replace their previews");
-    auto const first = renderShot(3), second = renderShot(4);
+    auto const first = renderSprite(3), second = renderSprite(4);
     if (ambiguous)
         check(first.x == 40 && second.x == 40, "ambiguous generations use their authoritative poses");
     else
@@ -558,16 +559,57 @@ static void checkProjectilePortal(ProjectileKind kind)
     place(4, 300, 1);
     place(5, 400, 1);
     clockMs += 8;
-    const auto before = renderShot(3);
+    const auto before = renderSprite(3);
     check(before.x > 200 && before.x < 250 && before.sectnum == 0,
           "missiles cross visible wall portals without skipping the earlier sector");
     clockMs += 17;
-    const auto after = renderShot(3);
+    const auto after = renderSprite(3);
     check(after.x > 250 && after.x < 300 && after.sectnum == 1,
           "the interpolated projectile sector changes as the missile crosses the wall");
     place(6, 750, 3);
-    const auto warped = renderShot(3);
+    const auto warped = renderSprite(3);
     check(warped.x == 750 && warped.sectnum == 3, "projectile warps start a new authoritative motion");
+}
+
+static void checkDebrisPortal(int status, int type)
+{
+    reset(0, 4);
+    sprite[3].index = 3;
+    sprite[3].statnum = status;
+    sprite[3].type = type;
+    sprite[3].owner = -1;
+
+    auto place = [](uint32_t tick, int x, int sect) {
+        netPredictBeforeSnapshot();
+        sprite[3].x = x;
+        sprite[3].sectnum = sect;
+        clockMs = (tick - 1) * 1000 / 30;
+        netPredictSnapshot(0, tick, false);
+    };
+    place(2, 100, 0);
+    place(3, 200, 0);
+    place(4, 300, 1);
+    place(5, 400, 1);
+    place(6, 425, 1);
+
+    clockMs = 178;
+    const auto before = renderSprite(3);
+    check(before.x > 200 && before.x < 250 && before.sectnum == 0,
+          "debris remains in the earlier sector as it approaches a portal on the buffered clock");
+    clockMs = 190;
+    const auto after = renderSprite(3);
+    check(after.x > 250 && after.x < 300 && after.sectnum == 1,
+          "debris changes render sector when its interpolated position crosses the portal");
+    check(sprite[3].x == 425 && sprite[3].sectnum == 1,
+          "drawing interpolated debris leaves the newest authoritative sprite intact");
+
+    place(7, 750, 3);
+    const auto warped = renderSprite(3);
+    check(warped.x == 750 && warped.sectnum == 3, "debris crossing disconnected sectors snaps to the new pose");
+    ++generations[3];
+    place(8, 780, 3);
+    const auto replaced = renderSprite(3);
+    check(replaced.x == 780 && replaced.sectnum == 3, "reused debris does not inherit the previous sprite's motion");
 }
 
 // Positions follow one constant velocity in server time. Snapshot arrivals
@@ -899,6 +941,8 @@ int main()
     }
     checkPairedProjectileHandoff(false);
     checkPairedProjectileHandoff(true);
+    checkDebrisPortal(kStatFX, FX_18); // Glass shard
+    checkDebrisPortal(kStatThing, kThingBloodBits);
     checkBufferedRemotePresentation();
     checkFastGeometryPresentation();
     checkPausedPacketDemoPresentation();

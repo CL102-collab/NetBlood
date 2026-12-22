@@ -3497,7 +3497,8 @@ static unsigned viewCollectRealtimeLights(RealtimeLight *lights, int32_t cX, int
             lightSprite.ang = fix16_to_int(gViewSpritePredictLoc.ang);
         }
         else if (netPredictActive() &&
-                 (source.statnum == kStatProjectile || source.statnum == kStatFlare || source.statnum == kStatThing))
+                 (source.statnum == kStatProjectile || source.statnum == kStatFlare || source.statnum == kStatThing ||
+                  source.statnum == kStatFX))
         {
             netPredictInterpolateSprite(nSprite, &lightSprite);
         }
