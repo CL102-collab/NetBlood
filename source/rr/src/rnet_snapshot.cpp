@@ -20,21 +20,39 @@ constexpr uint32_t Magic = 0x31534e52; // "RNS1", little endian
 constexpr uint16_t Version = 1;
 constexpr uint32_t NoMultiVar = GAMEVAR_PTR_MASK | GAMEVAR_SPECIAL | GAMEVAR_READONLY | GAMEVAR_NOMULTI;
 
+template<class T> T littleEndian(T value)
+{
+    static_assert(std::is_unsigned<T>::value && sizeof(T) <= 4, "wire integer must be fixed-width");
+    if (sizeof(T) == 4) return static_cast<T>(B_LITTLE32(value));
+    if (sizeof(T) == 2) return static_cast<T>(B_LITTLE16(value));
+    return value;
+}
+
 // All values have explicit field order and fixed-width little-endian encoding.
 // Native padding, pointers, renderer caches and server credentials never travel.
 struct Writer
 {
     std::vector<uint8_t>& bytes;
+    size_t pos = 0;
     bool ok = true;
     template<class T> void operator()(T& value)
     {
         static_assert(std::is_integral<T>::value && sizeof(T) <= 4, "wire integer must be fixed-width");
-        if (!ok || bytes.size() + sizeof(T) > MaxMessage) { ok = false; return; }
-        uint32_t bits = static_cast<uint32_t>(value);
-        for (size_t i = 0; i < sizeof(T); ++i) bytes.push_back(uint8_t(bits >> (8*i)));
+        if (!ok) return;
+        if (pos + sizeof(T) > bytes.size())
+        {
+            if (pos + sizeof(T) > MaxMessage) { ok = false; return; }
+            // The full sprite, actor and animation arrays account for most of a snapshot.
+            constexpr size_t initialSize = MAXSPRITES * (sizeof(uspritetype) + sizeof(actor_t) + sizeof(spriteext_t));
+            bytes.resize(std::min(MaxMessage, std::max(initialSize, 2 * bytes.size())));
+        }
+        auto const bits = littleEndian(static_cast<typename std::make_unsigned<T>::type>(value));
+        Bmemcpy(bytes.data() + pos, &bits, sizeof(bits));
+        pos += sizeof(bits);
     }
     template<class T, size_t N> void operator()(T (&values)[N]) { for (auto& v : values) (*this)(v); }
     void floating(float& value) { uint32_t bits; Bmemcpy(&bits, &value, 4); (*this)(bits); }
+    bool finish() { bytes.resize(pos); return ok; }
 };
 struct Reader
 {
@@ -45,14 +63,16 @@ struct Reader
     {
         static_assert(std::is_integral<T>::value && sizeof(T) <= 4, "wire integer must be fixed-width");
         if (!ok || sizeof(T) > bytes.size()-pos) { ok = false; return; }
-        uint32_t bits = 0;
-        for (size_t i = 0; i < sizeof(T); ++i) bits |= uint32_t(bytes[pos++]) << (8*i);
+        typename std::make_unsigned<T>::type bits;
+        Bmemcpy(&bits, bytes.data() + pos, sizeof(bits));
+        pos += sizeof(bits);
         // Conversion via unsigned representation preserves all signed bit patterns.
-        typename std::make_unsigned<T>::type u = static_cast<typename std::make_unsigned<T>::type>(bits);
-        Bmemcpy(&value, &u, sizeof(T));
+        bits = littleEndian(bits);
+        Bmemcpy(&value, &bits, sizeof(T));
     }
     template<class T, size_t N> void operator()(T (&values)[N]) { for (auto& v : values) (*this)(v); }
     void floating(float& value) { uint32_t bits = 0; (*this)(bits); Bmemcpy(&value, &bits, 4); }
+    bool finish() const { return ok && pos == bytes.size(); }
 };
 
 // Packed game structures contain unaligned numeric members. Work through a
@@ -425,7 +445,7 @@ template<class A> bool archive(A& ar, World& w)
     if (!ar.ok || w.quoteCount > MAXQUOTES) return false;
     w.quotes.resize(w.quoteCount);
     for (auto& q : w.quotes) { ar(q.id); ar(q.text); }
-    return ar.ok;
+    return ar.finish();
 }
 
 bool index(int value, int limit) { return value >= 0 && value < limit; }
@@ -571,7 +591,7 @@ bool decode(const std::vector<uint8_t>& bytes, World& world, std::string& error)
     error.clear();
     if (bytes.size() > MaxMessage || bytes.size() < 39) { error = "Invalid snapshot size"; return false; }
     Reader reader{bytes};
-    if (!archive(reader,world) || reader.pos != bytes.size())
+    if (!archive(reader,world))
     { error = "Malformed, truncated, or incompatible snapshot"; return false; }
     return check(world,error);
 }

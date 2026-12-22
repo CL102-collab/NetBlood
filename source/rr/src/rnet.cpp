@@ -38,6 +38,7 @@
 #include <cstring>
 #include <iomanip>
 #include <limits>
+#include <memory>
 #include <sstream>
 #ifndef NETCODE_DISABLE
 #include "net_join_auth.h"
@@ -84,9 +85,12 @@ struct Slot {
     std::deque<Command> commands;
     input_t held{};
     uint32_t pendingBaseline = 0;
-    std::vector<uint8_t> baselineBytes;
+    std::shared_ptr<const std::vector<uint8_t>> baselineBytes;
 };
-struct State { uint32_t sequence = 0; std::vector<uint8_t> bytes; };
+struct State {
+    uint32_t sequence = 0;
+    std::shared_ptr<const std::vector<uint8_t>> bytes;
+};
 std::array<Slot, MAXPLAYERS> slots;
 std::array<PendingJoin, MAXPLAYERS> pendingJoins;
 DukePlayer_t initialPlayer;
@@ -108,7 +112,9 @@ bool missingWeaponInput = false;
 uint32_t connectPhaseStart = 0, playbackStart = 0, lastApplied = 0;
 uint32_t recordedSnapshot = 0;
 uint32_t loadedMapCrc = 0, playbackMapCrc = 0;
-double nextTick = 0, nextSnapshot = 0;
+double nextTick = 0;
+unsigned snapshotBudget = 0;
+bool snapshotRequested = true;
 uint32_t presentationTick = 0;
 double presentationTime = 0, presentationInterval = 0;
 std::string remote, pendingConnect, currentMap, pendingMap, lastError, pendingError, loadedMapPath;
@@ -229,11 +235,11 @@ void rememberSnapshot(const State& state, uint32_t applied) {
     if (!state.sequence || !netDemoIsRecording() || recordMapPending || (client() && recordWelcomePending)) return;
     bool const checkpoint = netDemoCheckpointDue(serverTick);
     auto const& base = history[recordedSnapshot % HistorySize];
-    auto const* previous = !checkpoint && recordedSnapshot && base.sequence == recordedSnapshot ? &base.bytes : nullptr;
+    auto const* previous = !checkpoint && recordedSnapshot && base.sequence == recordedSnapshot ? base.bytes.get() : nullptr;
     bool delta = false;
     std::vector<uint8_t> packed;
     std::string error;
-    if (!netSnapshotPack(state.bytes, previous, packed, delta, error)) return;
+    if (!netSnapshotPack(*state.bytes, previous, packed, delta, error)) return;
     netwire::Writer out;
     out.u32(state.sequence); out.u32(delta ? recordedSnapshot : 0); out.u32(applied);
     out.bytes(packed.data(), packed.size());
@@ -346,6 +352,8 @@ void clearPlayerWeapons(int body) {
 void clearHistory() {
     for (auto& state : history) state = State{};
     snapshotSequence = lastApplied = inputSequence = recordedSnapshot = 0;
+    snapshotBudget = 0;
+    snapshotRequested = true;
     presentationTime = presentationInterval = 0;
     localCommands.clear();
     missingWeaponInput = false;
@@ -354,7 +362,7 @@ void clearHistory() {
     for (auto& slot : slots) {
         slot.acknowledged = slot.applied = 0;
         slot.commands.clear(); slot.held = input_t{};
-        slot.pendingBaseline = 0; slot.baselineBytes.clear();
+        slot.pendingBaseline = 0; slot.baselineBytes.reset();
     }
 }
 std::vector<uint8_t> welcome(int player) {
@@ -441,7 +449,7 @@ bool load(const std::string& requested, bool reset, int volume = -1, int level =
     }
     loaded = true; loading = false;
     ready2send = 1;
-    nextTick = timerGetFractionalTicks(); nextSnapshot = nextTick;
+    nextTick = timerGetFractionalTicks();
     return true;
 }
 bool changeMap() {
@@ -497,26 +505,39 @@ void snapshots() {
             return;
         }
     }
-    std::vector<uint8_t> state; std::string error;
-    if (!capture(state, error)) { fail("Snapshot capture: " + error); return; }
+    auto state = std::make_shared<std::vector<uint8_t>>();
+    std::string error;
+    if (!capture(*state, error)) { fail("Snapshot capture: " + error); return; }
     uint32_t const seq = ++snapshotSequence;
-    history[seq % HistorySize] = State{seq, std::move(state)};
-    auto const& now = history[seq % HistorySize].bytes;
+    history[seq % HistorySize] = State{seq, state};
+    struct PackedSnapshot {
+        const std::vector<uint8_t>* baseline = nullptr;
+        bool delta = false;
+        std::vector<uint8_t> bytes;
+    };
+    std::array<PackedSnapshot, MAXPLAYERS> packedSnapshots;
+    auto packedEnd = packedSnapshots.begin();
     for (int p = 0; p < MAXPLAYERS; ++p) if (playing(p) && slots[p].peer) {
         auto& slot = slots[p];
         // One outstanding reliable baseline is sufficient: ENet retransmits
         // it. Never accumulate full worlds for a slow/unresponsive peer.
         if (!slot.acknowledged && slot.pendingBaseline) continue;
-        auto const& base = history[slot.acknowledged % HistorySize];
-        bool delta = false; std::vector<uint8_t> packed;
-        auto const* previous = slot.acknowledged ? (base.sequence == slot.acknowledged ? &base.bytes : &slot.baselineBytes) : nullptr;
-        if (previous && previous->empty()) previous = nullptr;
-        if (!netSnapshotPack(now, previous, packed, delta, error)) { fail("Snapshot compression: " + error); return; }
+        auto const* previous = slot.acknowledged ? slot.baselineBytes.get() : nullptr;
+        auto packed = std::find_if(packedSnapshots.begin(), packedEnd,
+                                   [previous](const PackedSnapshot& entry) { return entry.baseline == previous; });
+        if (packed == packedEnd) {
+            ++packedEnd;
+            packed->baseline = previous;
+            if (!netSnapshotPack(*state, previous, packed->bytes, packed->delta, error)) {
+                fail("Snapshot compression: " + error);
+                return;
+            }
+        }
         netwire::Writer out;
-        out.u32(seq); out.u32(delta ? slot.acknowledged : 0); out.u32(slot.applied);
-        out.bytes(packed.data(), packed.size());
+        out.u32(seq); out.u32(packed->delta ? slot.acknowledged : 0); out.u32(slot.applied);
+        out.bytes(packed->bytes.data(), packed->bytes.size());
         if (transmit(slot.peer, Snapshot, out.data, !slot.acknowledged) && !slot.acknowledged) {
-            slot.pendingBaseline = seq; slot.baselineBytes = now;
+            slot.pendingBaseline = seq; slot.baselineBytes = state;
         }
     }
     if (netDemoIsRecording()) {
@@ -609,7 +630,7 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
                 slot.ready = true; spawn(sender); roster();
                 OSD_Printf("NET joined slot=%d name=%s\n", sender, g_player[sender].user_name);
                 social::ready(sender, firstJoin); rules::playerJoined(sender); audio::ready(sender);
-                nextSnapshot = 0;
+                snapshotRequested = true;
             }
             return;
         }
@@ -635,7 +656,7 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
             uint32_t seq = in.u32();
             if (!in.end()) return;
             if (!seq) {
-                if (slot.acknowledged) { slot.acknowledged = 0; slot.pendingBaseline = 0; slot.baselineBytes.clear(); }
+                if (slot.acknowledged) { slot.acknowledged = 0; slot.pendingBaseline = 0; slot.baselineBytes.reset(); }
             } else if (netwire::newer(seq, slot.acknowledged) &&
                        (history[seq % HistorySize].sequence == seq || slot.pendingBaseline == seq)) {
                 slot.acknowledged = seq;
@@ -734,7 +755,7 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
         auto const& base = history[baseline % HistorySize];
         std::vector<uint8_t> packed(body.begin() + in.pos, body.end()), canonical;
         std::string error;
-        auto const* previous = baseline && base.sequence == baseline ? &base.bytes : nullptr;
+        auto const* previous = baseline && base.sequence == baseline ? base.bytes.get() : nullptr;
         if (!netSnapshotUnpack(packed, previous, canonical, error)) {
             netwire::Writer ack; ack.u32(0); send(-1, SnapshotAck, ack.data); return;
         }
@@ -769,7 +790,8 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
                 }
             }
         }
-        history[seq % HistorySize] = State{seq, canonical};
+        auto& snapshot = history[seq % HistorySize];
+        snapshot = State{seq, std::make_shared<const std::vector<uint8_t>>(std::move(canonical))};
         lastApplied = seq; serverTick = time;
         while (!localCommands.empty() && !netwire::newer(localCommands.front().sequence, applied)) localCommands.pop_front();
         if (missingWeaponInput && !netwire::newer(discardedInputSequence, applied)) missingWeaponInput = false;
@@ -792,9 +814,9 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
         netwire::Writer ack; ack.u32(seq); send(-1, SnapshotAck, ack.data);
         social::snapshot(seq, unsigned(localCommands.size()));
         if (!cinematic) audio::snapshot();
-        if (netDemoIsRecording()) rememberSnapshot(history[seq % HistorySize], applied);
+        if (netDemoIsRecording()) rememberSnapshot(snapshot, applied);
         if (seq == 1 || !(seq % 300))
-            VLOG_F(LOG_DEBUG, "NET snapshot tick=%u sequence=%u hash=%08x local=%d", time, seq, netSnapshotHash(canonical), local);
+            VLOG_F(LOG_DEBUG, "NET snapshot tick=%u sequence=%u hash=%08x local=%d", time, seq, netSnapshotHash(*snapshot.bytes), local);
         return;
     }
     bool accepted = false;
@@ -878,7 +900,7 @@ void reconcileBots(bool allowWithoutHumans) {
         if (count > target && slots[p].bot) { remove(p); --count; }
         else if (count < target && !slots[p].authenticated) { addBot(p); ++count; }
     }
-    nextSnapshot = 0;
+    snapshotRequested = true;
 }
 
 #ifdef NETBOT_BENCHMARK
@@ -1547,8 +1569,13 @@ void pump() {
     netrcon::pumpClient();
     if (host()) {
         host()->packetCopies = std::max(1, std::min(8, packetCopies));
+        constexpr uint32_t ReceiveBudgetMs = 8;
+        uint32_t const receiveStarted = timerGetTicks();
         ENetEvent event{}; unsigned budget = 256;
-        while (budget-- && host() && enet_host_service(host(), &event, 0) > 0) {
+        // Applying and recording snapshots can take longer than receiving them.
+        // Give input and rendering a turn even when the receive queue stays busy.
+        while (budget-- && host() && timerGetTicks() - receiveStarted < ReceiveBudgetMs
+               && enet_host_service(host(), &event, 0) > 0) {
             if (event.type == ENET_EVENT_TYPE_CONNECT) {
                 if (server()) {
                     event.peer->data = nullptr;
@@ -1786,10 +1813,21 @@ void gameTick() {
             }
             if (advance) { ud.pause_on = 0; audio::beginTick(); G_DoMoveThings(); audio::endTick(); }
             rules::tick(); social::tick();
-            if (now >= nextSnapshot) { snapshots(); nextSnapshot = now + 1000.0 / std::max(1, std::min(30, snapshotRate)); }
+            snapshotBudget += unsigned(clamp(snapshotRate, 1, int(TickRate)));
         }
         if (server()) ototalclock = totalclock;
+        // Service the transport between catch-up ticks without dispatching game events.
+        if (budget && now >= nextTick && host()) enet_host_service(host(), nullptr, 0);
     }
+    // Keep fractional credit across ticks. If catching up, only publish the
+    // latest state so queued snapshots cannot prolong the stall.
+    if (server() && loaded && (snapshotRequested || snapshotBudget >= TickRate)) {
+        snapshotBudget = snapshotRequested ? 0 : snapshotBudget % TickRate;
+        snapshotRequested = false;
+        snapshots();
+    }
+    // Send newly generated inputs and snapshots before a render or idle can delay them.
+    if (host()) enet_host_flush(host());
 }
 void draw() {
     if (dedicated()) return;
@@ -1817,7 +1855,7 @@ void status() {
             server() ? (bot(p) ? " bot=1" : " bot=0") : "");
     }
     if (lastApplied && history[lastApplied % HistorySize].sequence == lastApplied)
-        OSD_Printf("NET snapshot tick=%u sequence=%u hash=%08x local=%d\n", serverTick, lastApplied, netSnapshotHash(history[lastApplied % HistorySize].bytes), local);
+        OSD_Printf("NET snapshot tick=%u sequence=%u hash=%08x local=%d\n", serverTick, lastApplied, netSnapshotHash(*history[lastApplied % HistorySize].bytes), local);
     auto const& demo = demoControl.state;
     if (demo.active)
         OSD_Printf("NET demo position=%" PRIu64 " duration=%" PRIu64 " paused=%d seeking=%d speed=%g\n",
