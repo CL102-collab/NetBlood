@@ -1323,6 +1323,80 @@ static fix16_t G_InterpolatedPlayerAngle(DukePlayer_t const& player, int ratio)
 }
 
 static bool g_renderDemoFirstPerson, g_renderDemoThirdPerson;
+static int g_renderPredictedChaseBody = -1;
+
+namespace
+{
+class ChaseBodyRenderScope
+{
+public:
+    ChaseBodyRenderScope() = default;
+    ~ChaseBodyRenderScope() { restore(); }
+    ChaseBodyRenderScope(ChaseBodyRenderScope const &) = delete;
+    ChaseBodyRenderScope &operator=(ChaseBodyRenderScope const &) = delete;
+
+    void project(int16_t index, vec3_t eye, int16_t &eyeSector, fix16_t angle)
+    {
+        auto &body = sprite[index];
+        if (unsigned(body.sectnum) >= unsigned(numsectors)) return;
+
+        int16_t sectorIndex = eyeSector;
+        updatesectorz(eye.x, eye.y, eye.z, &sectorIndex);
+        if (unsigned(sectorIndex) >= unsigned(numsectors)) return;
+
+        saved = {body.xyz, body.ang, body.sectnum, prevspritesect[index], nextspritesect[index], body.yoffset};
+        if (changespritesect(index, sectorIndex) != 0) return;
+        spriteIndex = index;
+        previousProjection = g_renderPredictedChaseBody;
+        g_renderPredictedChaseBody = index;
+        eyeSector = sectorIndex;
+        body.x = eye.x;
+        body.y = eye.y;
+        body.z = eye.z + PHEIGHT;
+        body.ang = fix16_to_int(angle) & 2047;
+    }
+
+    void restore()
+    {
+        if (spriteIndex < 0) return;
+
+        auto &body = sprite[spriteIndex];
+        if (body.sectnum != saved.sector)
+        {
+            changespritesect(spriteIndex, saved.sector);
+            // Moving it back inserts it at the head. Restore the original
+            // traversal order as well as the original sector membership.
+            if (saved.previous >= 0)
+            {
+                const int16_t head = nextspritesect[spriteIndex];
+                headspritesect[saved.sector] = head;
+                if (head >= 0) prevspritesect[head] = -1;
+                nextspritesect[saved.previous] = spriteIndex;
+                if (saved.next >= 0) prevspritesect[saved.next] = spriteIndex;
+                prevspritesect[spriteIndex] = saved.previous;
+                nextspritesect[spriteIndex] = saved.next;
+            }
+        }
+        body.x = saved.position.x;
+        body.y = saved.position.y;
+        body.z = saved.position.z;
+        body.ang = saved.angle;
+        body.yoffset = saved.yOffset;
+        g_renderPredictedChaseBody = previousProjection;
+        spriteIndex = -1;
+    }
+
+private:
+    struct
+    {
+        vec3_t position;
+        int16_t angle, sector, previous, next;
+        int8_t yOffset;
+    } saved{};
+    int16_t spriteIndex = -1;
+    int previousProjection = -1;
+};
+}
 
 void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
 {
@@ -1442,6 +1516,7 @@ void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
     g_renderDemoFirstPerson = firstPerson;
     g_renderDemoThirdPerson = demoChase;
     rnet::ProjectileRenderScope projectiles(playerNum);
+    ChaseBodyRenderScope chaseBody;
 
     if (cameraSprite >= 0)
     {
@@ -1693,13 +1768,17 @@ void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
                                          omypos.y + mulscale16(mypos.y - omypos.y, ratio),
                                          omypos.z + mulscale16(mypos.z - omypos.z, ratio) };
 
+                const fix16_t bodyAngle = omyang + mulscale16(((myang + F16(1024) - omyang) & 0x7FFFFFF) - F16(1024), ratio);
                 CAMERA(pos)      = camVect;
-                CAMERA(q16ang)   = omyang
-                                 + mulscale16(((myang + F16(1024) - omyang) & 0x7FFFFFF) - F16(1024), ratio)
-                                 + fix16_from_int(pPlayer->look_ang);
+                CAMERA(q16ang)   = bodyAngle + fix16_from_int(pPlayer->look_ang);
                 CAMERA(q16horiz) = omyhoriz + omyhorizoff
                                  + mulscale16((myhoriz + myhorizoff - omyhoriz - omyhorizoff), ratio);
                 CAMERA(sect)     = mycursectnum;
+
+                // Room traversal can reject the older server pose before
+                // sprite animations run, especially while moving quickly.
+                if (DUKE && thirdPerson && !overrideCamera && !pPlayer->dead_flag && rnet::canPredictMovement(playerNum))
+                    chaseBody.project(pPlayer->i, camVect, CAMERA(sect), bodyAngle);
             }
             else
             {
@@ -2033,6 +2112,7 @@ void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
 #ifdef USE_OPENGL
     polymost_cancelAmbientOcclusion();
 #endif
+    chaseBody.restore();
     projectiles.restore();
     world.restore();
     G_RestoreInterpolations();
@@ -5636,13 +5716,15 @@ default_case1:
         bool const thirdPersonBody = g_renderDemoThirdPerson && viewedBody;
         bool const downedBody = ps && ps->i == i && rnet::rules::downed(bodyPlayer);
         bool const protectedBody = ps && ps->i == i && (spriteext[i].flags & SPREXT_SPAWN_PROTECTED);
+        bool const predictedChaseBody = i == g_renderPredictedChaseBody;
         bool const snapshotBody = ps && ps->i == i && !downedBody && ps->newowner == -1
             && (snapshotPlayback || (snapshotClient && bodyPlayer != myconnectindex));
         bool sampledProjectile = false;
 
         // Downed players skip normal movement updates. Interpolating from the
         // last standing position would replay that movement every frame cycle.
-        if (!downedBody && ps && ps->newowner == -1)
+        // The collected chase body already uses the camera's prediction pose.
+        if (!predictedChaseBody && !downedBody && ps && ps->newowner == -1)
         {
             int const ratio = snapshotBody ? snapshotRatio : smoothratio;
             t->x -= mulscale16(65536-ratio,ps->pos.x-ps->opos.x);
@@ -5657,7 +5739,7 @@ default_case1:
                 pSprite->yrepeat = 17;
             }
         }
-        else if (!downedBody && ((pSprite->statnum == STAT_DEFAULT && pSprite->picnum != CRANEPOLE) || pSprite->statnum == STAT_PLAYER ||
+        else if (!predictedChaseBody && !downedBody && ((pSprite->statnum == STAT_DEFAULT && pSprite->picnum != CRANEPOLE) || pSprite->statnum == STAT_PLAYER ||
                  pSprite->statnum == STAT_STANDABLE || pSprite->statnum == STAT_PROJECTILE || pSprite->statnum == STAT_MISC || pSprite->statnum == STAT_ACTOR))
         {
             vec3_t flight;
@@ -5968,7 +6050,7 @@ default_case1:
             if (!downedBody && !firstPersonBody && (thirdPersonBody || g_player[playerNum].ps->over_shoulder_on > 0)
                 && g_player[playerNum].ps->newowner < 0)
             {
-                if (!snapshotBody)
+                if (!snapshotBody && !predictedChaseBody)
                     t->ang = fix16_to_int(g_player[playerNum].ps->q16ang
                         + mulscale16((((g_player[playerNum].ps->q16ang + 1024 - g_player[playerNum].ps->oq16ang) & 2047) - 1024), smoothratio));
 #ifdef USE_OPENGL
@@ -6000,7 +6082,7 @@ default_case1:
                     if (!protectedBody)
                         t->cstat |= CSTAT_SPRITE_TRANSLUCENT;
                 }
-                if (screenpeek == myconnectindex && ((snapshotClient && playerNum == myconnectindex)
+                if (!predictedChaseBody && screenpeek == myconnectindex && ((snapshotClient && playerNum == myconnectindex)
                     || (!rnet::active() && numplayers >= 2)))
                 {
                     int const ratio = snapshotClient && !ud.pause_on && g_player[playerNum].ps->on_crane < 0
@@ -6415,9 +6497,10 @@ default_case2:
             else
 #endif
             {
-                int const viewX = snapshotBody ? t->x : pSprite->x;
-                int const viewY = snapshotBody ? t->y : pSprite->y;
-                int const spriteAng = snapshotBody ? t->ang : pSprite->ang;
+                bool const useRenderPose = snapshotBody || predictedChaseBody;
+                int const viewX = useRenderPose ? t->x : pSprite->x;
+                int const viewY = useRenderPose ? t->y : pSprite->y;
+                int const spriteAng = useRenderPose ? t->ang : pSprite->ang;
                 int const viewAng = ((l > 4 && l != 8) || action_flags & AF_VIEWPOINT) ? getangle(viewX-ourx, viewY-oury) : oura;
                 int const angDiff = invertp ? viewAng - spriteAng : spriteAng - viewAng;
 
