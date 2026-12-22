@@ -35,6 +35,9 @@ constexpr double Unreachable = std::numeric_limits<double>::infinity();
 // Rockets move at half their nominal xvel of 644 in A_MoveSprite.
 constexpr int RocketSpeed = 322;
 constexpr int ShrinkerSpeed = 384;
+constexpr int StompRepeatThreshold = 32;
+constexpr double StompApproachRange = 1400.;
+constexpr double StompCrouchRange = 768.;
 
 enum class PickupKind { Weapon, Ammo, Health, Armor, Inventory };
 enum class Passage { Walk, Door, Transport, Dive, Surface, Fall };
@@ -94,6 +97,7 @@ struct Threat
     int id, sector, health;
     bool visible, protectedTarget;
     uint32_t attackUntil = 0;
+    bool stompable = false;
 };
 struct Tripwire
 {
@@ -147,6 +151,7 @@ struct Plan
     uint32_t recoveryFireUntil = 0;
     int move = -1, speed = 80, weapon = -1, look = -1, climb = 0;
     int targetId = -1, weaponKind = -1, pickup = -1, pickupSprite = -1;
+    int stompTarget = -1;
     int portal = -1, doorSector = -1, controlSprite = -1, controlTag = 0, blockingFan = -1;
     int walkFrom = -1, walkTo = -1;
     int panel = -1, panelWall = -1;
@@ -543,13 +548,25 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
     vec3_t goal = room.center;
     bool hasGoal = false;
     Threat const* opponent = nullptr;
+    Threat const* stompTarget = nullptr;
     Threat const* defenderTarget = nullptr;
+    double stompTrip = Unreachable;
     double defenderRange = bot.stuck > 8 || !recoveryNearby ? TrappedDefensiveRange : DefensiveRange;
     int weaponType = -1, defenderWeapon = -1;
     for (auto const& threat : bot.threats)
     {
+        if (threat.protectedTarget) continue;
         double const range = distance(bot.pos, threat.pos);
-        if (!canFight || threat.protectedTarget) continue;
+        if (threat.stompable && !escaping)
+        {
+            double const trip = travel(paths, threat.sector, threat.pos);
+            if (trip < stompTrip)
+            {
+                stompTrip = trip;
+                stompTarget = &threat;
+            }
+        }
+        if (!canFight) continue;
         int const weapon = combatWeapon(world, bot, range);
         if (!ready)
         {
@@ -609,7 +626,15 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             helpAlly = range < 780;
         }
     }
-    hasGoal = best > 0;
+    if (stompTarget)
+    {
+        goal = stompTarget->pos;
+        goalSector = stompTarget->sector;
+        opponent = stompTarget;
+        plan.pickup = plan.pickupSprite = -1;
+        helpAlly = false;
+    }
+    hasGoal = stompTarget || best > 0;
     if (leavingDanger)
     {
         double nearestSafe = Unreachable;
@@ -775,6 +800,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             plan.speed = range < 450. ? 15 : 48;
             if (bot.surfaceWater && control->pos.z < bot.pos.z - (8 << 8)) plan.jump = true;
         }
+        else if (!control && stompTarget) plan.stompTarget = stompTarget->id;
         else if (!control && !opponent && range < 1400. && waypoint.z < bot.pos.z - (20 << 8)) plan.climb = 1;
     }
     plan.open |= helpAlly;
@@ -808,7 +834,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
         }
     }
     Threat const* const combatTarget = defenderTarget ? defenderTarget : opponent;
-    if (combatTarget && combatTarget->visible && !plan.open && plan.doorSector < 0 && plan.panel < 0
+    if (!stompTarget && combatTarget && combatTarget->visible && !plan.open && plan.doorSector < 0 && plan.panel < 0
         && !plan.precise && !leavingDanger)
     {
         int const chosenWeapon = defenderTarget ? defenderWeapon : weaponType;
@@ -888,6 +914,13 @@ bool visible(vec3_t const& source, int sourceSector, vec3_t const& target, int t
 {
     return validSector(sourceSector) && validSector(targetSector)
         && cansee(source.x, source.y, source.z, sourceSector, target.x, target.y, target.z, targetSector);
+}
+
+bool visibleForStomp(vec3_t const& source, int sourceSector, vec3_t target, int targetSector)
+{
+    // The shrunken player sprite can extend below the floor.
+    target.z = std::min(target.z, getflorzofslope(targetSector, target.x, target.y) - ZOFFSET6);
+    return visible(source, sourceSector, target, targetSector);
 }
 
 void addPickups(Snapshot& world)
@@ -1685,6 +1718,7 @@ void observe(Snapshot& world, int slot)
         if (state.plan.targetId == id) return state.plan.recoveryFireUntil;
         return 0;
     };
+    bool const canStomp = DUKE && sprite[p.i].yrepeat > StompRepeatThreshold && !bot.shielded;
     for (int enemy = 0; enemy < MAXPLAYERS; ++enemy)
     {
         if (enemy == slot || !playing(enemy) || !g_player[enemy].ps) continue;
@@ -1700,11 +1734,13 @@ void observe(Snapshot& world, int slot)
         }
         if (sprite[other.i].extra <= 0 || rules::downed(enemy)) continue;
         vec3_t const aim = spriteCenter(other.i);
+        bool const seen = visible(bot.pos, bot.sector, aim, other.cursectnum);
+        bool const stompable = canStomp && sprite[other.i].yrepeat < StompRepeatThreshold
+            && (seen || visibleForStomp(bot.pos, bot.sector, aim, other.cursectnum));
         bool const firingAtBot = other.kickback_pic && std::abs(angleDifference(fix16_to_int(other.q16ang),
             getangle(bot.pos.x - other.pos.x, bot.pos.y - other.pos.y))) <= 128;
         bot.threats.push_back({ aim, velocity(other), other.i, other.cursectnum, sprite[other.i].extra,
-                                visible(bot.pos, bot.sector, aim, other.cursectnum), rules::spawnProtected(enemy),
-                                attackUntil(other.i, firingAtBot) });
+                                seen, rules::spawnProtected(enemy), attackUntil(other.i, firingAtBot), stompable });
     }
     if (rules::coop())
     {
@@ -1861,10 +1897,21 @@ bool rocketFloorAim(DukePlayer_t const& player, vec3_t const& projectedTarget, i
 
 int16_t preciseMovement(int32_t position, int32_t target, int32_t velocity)
 {
-    // Duke's world-space velocity has 14 fractional bits. Brake as the bot
-    // approaches a pad that can be narrower than ordinary running stride.
+    // Duke's world-space velocity has 14 fractional bits. Brake proportionally
+    // to the remaining distance so the bot can settle on the destination.
     double const wantedSpeed = clamp((double(target) - position) / 3., -36., 36.);
     return int16_t(clamp(wantedSpeed * 92. - (velocity / 16384.) * 64., -1600., 1600.));
+}
+
+DukePlayer_t const* stompOpponent(int slot, int id)
+{
+    if (!E_SpriteIsValid(id) || sprite[id].picnum != APLAYER || sprite[id].extra <= 0
+        || sprite[id].yrepeat >= StompRepeatThreshold) return nullptr;
+    int const target = P_Get(id);
+    if (target == slot || !playing(target) || !rules::damageAllowed(target, slot) || rules::coop()) return nullptr;
+    auto const* opponent = g_player[target].ps;
+    if (!opponent || opponent->i != id || (rules::teams() && opponent->team == g_player[slot].ps->team)) return nullptr;
+    return opponent;
 }
 
 void brakeAtHazard(DukePlayer_t const& p, input_t& command)
@@ -1993,14 +2040,36 @@ input_t input(int slot)
     auto& state = slotStates[slot];
     auto const& plan = state.plan;
     auto const* p = g_player[slot].ps;
-    if (!p || !E_SpriteIsValid(p->i) || plan.token != state.token || currentTick - plan.tick > PlanLifetime) return command;
+    if (!p || !E_SpriteIsValid(p->i)) return command;
+    bool const freshPlan = plan.token == state.token && currentTick - plan.tick <= PlanLifetime;
     if (sprite[p->i].extra <= 0 || rules::downed(slot) || rules::spectating(slot))
     {
-        if (plan.respawn && !rules::spectating(slot) && (rules::downed(slot) || (currentTick & 1)))
+        if (freshPlan && plan.respawn && !rules::spectating(slot) && (rules::downed(slot) || (currentTick & 1)))
             command.bits = BIT(SK_OPEN);
         return command;
     }
-    if (plan.move < 0 || !validSector(p->cursectnum)) return command;
+    if (!validSector(p->cursectnum)) return command;
+    bool const canStomp = DUKE && sprite[p->i].yrepeat > StompRepeatThreshold && !rules::spawnProtected(slot);
+    if (canStomp && p->knee_incs)
+    {
+        // The engine stops horizontal movement during the kick. Crouching
+        // lowers the bot toward the victim for the distance check at impact.
+        auto const* opponent = stompOpponent(slot, p->actorsqu);
+        if (opponent && opponent->pos.z > p->pos.z)
+        {
+            command.bits = BIT(SK_CROUCH) | BIT(SK_AIMMODE);
+            command.extbits = 1;
+            return command;
+        }
+    }
+    if (!freshPlan || plan.move < 0) return command;
+
+    auto const* stomp = canStomp ? stompOpponent(slot, plan.stompTarget) : nullptr;
+    bool const closeStomp = stomp && !plan.jump && stomp->cursectnum == p->cursectnum
+        && distance(p->pos, stomp->pos) < StompApproachRange
+        && visibleForStomp(p->pos, p->cursectnum, spriteCenter(stomp->i), stomp->cursectnum);
+    bool const crouchForStomp = closeStomp && stomp->pos.z > p->pos.z
+        && distance(p->pos, stomp->pos) < StompCrouchRange;
 
     int look = plan.look;
     int horizon = 100;
@@ -2020,6 +2089,8 @@ input_t input(int slot)
     vec3_t target{}, aim{};
     int16_t targetSector = -1, projectedSector = -1;
     bool floorAim = false;
+    if (closeStomp && (stomp->pos.x != p->pos.x || stomp->pos.y != p->pos.y))
+        look = getangle(stomp->pos.x - p->pos.x, stomp->pos.y - p->pos.y);
     if (clearFan)
     {
         aim = spriteCenter(plan.blockingFan);
@@ -2068,10 +2139,11 @@ input_t input(int slot)
     command.q16horz = fix16_from_int(clamp(pitch, -24, 24));
     command.fvel = mulscale9(plan.speed, sintable[(plan.move + 512) & 2047]) + p->fric.x;
     command.svel = mulscale9(plan.speed, sintable[plan.move]) + p->fric.y;
-    if (plan.precise)
+    if (plan.precise || closeStomp)
     {
-        command.fvel = preciseMovement(p->pos.x, plan.approach.x, p->vel.x) + p->fric.x;
-        command.svel = preciseMovement(p->pos.y, plan.approach.y, p->vel.y) + p->fric.y;
+        auto const& approach = closeStomp ? stomp->pos : plan.approach;
+        command.fvel = preciseMovement(p->pos.x, approach.x, p->vel.x) + p->fric.x;
+        command.svel = preciseMovement(p->pos.y, approach.y, p->vel.y) + p->fric.y;
     }
     brakeAtHazard(*p, command);
     command.extbits = 1;
@@ -2092,7 +2164,7 @@ input_t input(int slot)
         state.usedDoorAt = currentTick;
     }
     if (plan.jump && (p->jetpack_on || (currentTick & 7) > 2)) command.bits |= BIT(SK_JUMP);
-    if (plan.crouch) command.bits |= BIT(SK_CROUCH);
+    if (plan.crouch || crouchForStomp) command.bits |= BIT(SK_CROUCH);
     if (plan.useMedkit && p->inv_amount[GET_FIRSTAID] > 0 && health < p->max_player_health)
     {
         if (!p->interface_toggle_flag) command.bits |= BIT(SK_MEDKIT);
