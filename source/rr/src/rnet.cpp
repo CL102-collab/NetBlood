@@ -106,6 +106,7 @@ bool initialized = false, running = false, isDedicated = false, loaded = false;
 bool pumping = false, loading = false, isPlayback = false;
 int capacity = MAXPLAYERS, local = 0, recordView = -1;
 int minimumPlayers = 0;
+int remoteReadyHumans = -1;
 int32_t packetCopies = 1, snapshotRate = 20;
 uint32_t generation = 0, serverTick = 0, snapshotSequence = 0, inputSequence = 0;
 uint32_t discardedInputSequence = 0;
@@ -160,6 +161,12 @@ int humanPlayers(bool readyOnly = false) {
     return int(std::count_if(slots.begin(), slots.end(), [readyOnly](const Slot& slot) {
         return slot.authenticated && !slot.bot && (!readyOnly || slot.ready);
     }));
+}
+
+int findRecordingView(bool humanOnly) {
+    for (int p = 0; p < MAXPLAYERS; ++p)
+        if (playing(p) && (!humanOnly || !slots[p].bot)) return p;
+    return -1;
 }
 
 int admissionSlot() {
@@ -254,13 +261,14 @@ void rememberSnapshot(const State& state, uint32_t applied) {
 }
 void roster() {
     connecthead = -1;
-    int previous = -1, count = 0;
+    int previous = -1, count = 0, readyHumans = 0;
     for (int i = 0; i < MAXPLAYERS; ++i) {
         connectpoint2[i] = -1;
         g_player[i].playerquitflag = playing(i);
         if (!playing(i)) continue;
         if (previous < 0) connecthead = i; else connectpoint2[previous] = i;
         previous = i; ++count;
+        readyHumans += !slots[i].bot;
     }
     // The simulation's closest-player helpers require a valid sentinel even
     // when the server is empty. It is hidden and excluded from player updates.
@@ -268,7 +276,12 @@ void roster() {
     numplayers = count;
     g_mostConcurrentPlayers = MAXPLAYERS;
     ud.multimode = MAXPLAYERS;
-    if (server() && dedicated()) myconnectindex = screenpeek = connecthead;
+    if (server()) {
+        if (dedicated()) myconnectindex = screenpeek = connecthead;
+        std::vector<uint8_t> const body{uint8_t(readyHumans)};
+        for (auto const& slot : slots)
+            if (slot.peer && slot.authenticated && slot.ready) transmit(slot.peer, ReadyHumans, body, true);
+    }
 }
 void hidePlayer(int p) {
     int const s = g_player[p].ps->i;
@@ -356,6 +369,7 @@ void clearHistory() {
     snapshotSequence = lastApplied = inputSequence = recordedSnapshot = 0;
     snapshotBudget = 0;
     snapshotRequested = true;
+    remoteReadyHumans = -1;
     presentationTime = presentationInterval = 0;
     snapshotSpacing = 0;
     localCommands.clear();
@@ -500,9 +514,9 @@ Command readInput(netwire::Reader& in) {
 }
 void snapshots() {
     if (dedicated()) {
-        bool const recording = netDemoIsRecording();
-        if (std::none_of(slots.begin(), slots.end(), [recording](const Slot& slot) {
-                return slot.authenticated && slot.ready && (slot.peer || recording);
+        bool const manualRecording = netDemoIsRecording() && !automaticRecording;
+        if (std::none_of(slots.begin(), slots.end(), [manualRecording](const Slot& slot) {
+                return slot.authenticated && slot.ready && (slot.peer || manualRecording);
             })) {
             recordView = -1;
             return;
@@ -545,8 +559,7 @@ void snapshots() {
     }
     if (netDemoIsRecording()) {
         if (recordMapPending || !playing(recordView)) {
-            recordView = -1;
-            for (int p = 0; p < MAXPLAYERS; ++p) if (playing(p)) { recordView = p; break; }
+            recordView = findRecordingView(dedicated() && automaticRecording);
             if (recordView >= 0) {
                 bool const rebase = recordMapPending;
                 recordMapPending = false;
@@ -751,6 +764,11 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
         return;
     }
     if (!haveWelcome || map != generation) return;
+    if (type == ReadyHumans) {
+        int const count = in.u8();
+        if (client() && count <= capacity && in.end()) remoteReadyHumans = count;
+        return;
+    }
     if (type == Snapshot) {
         if (!loaded) return;
         uint32_t const seq = in.u32(), baseline = in.u32(), applied = in.u32();
@@ -836,11 +854,6 @@ void process(int sender, const uint8_t* bytes, size_t size, ENetPeer* source = n
     else if (type >= PresenceFirst) presence::handle(-1, type, body.data(), body.size());
     if (accepted) remember(type, body);
 }
-int joinedDemoPeers()
-{
-    // A verified join stays counted while the player loads the next map.
-    return int(std::count_if(slots.begin(), slots.end(), [](const Slot& slot) { return slot.hasJoined; }));
-}
 void finishRecording()
 {
     bool const wasRecording = netDemoIsRecording() || (dedicated() && automaticRecording);
@@ -855,17 +868,12 @@ void finishRecording()
 void remove(int p) {
     if (!validSlot(p)) return;
     bool const wasAuthenticated = slots[p].authenticated;
-    bool const wasJoined = slots[p].hasJoined;
     bool const wasBot = slots[p].bot;
     if (wasAuthenticated) rules::playerLeft(p);
     if (wasBot) bots::clearSlot(p);
     slots[p] = Slot{};
     // A replacement in the same slot needs a fresh recording viewpoint.
     if (dedicated() && recordView == p) recordView = -1;
-    if (serverDemoEnabled && dedicated() && wasJoined && joinedDemoPeers() < 2) {
-        if (automaticRecording) finishRecording();
-        serverDemoAttempted = false;
-    }
     if (loaded) {
         if (minimumPlayers && wasAuthenticated) clearPlayerWeapons(g_player[p].ps->i);
         hidePlayer(p);
@@ -1714,8 +1722,22 @@ static bool startRecord(const char* path, bool automatic);
 static void updateServerDemos()
 {
     if (!serverDemoEnabled || !dedicated() || !server()) return;
+
+    // Keep established humans counted while they load the next map. Run this
+    // after bot fill so a human's departure need not split the recording.
+    int joinedHumans = 0, playingBots = 0;
+    for (auto const& slot : slots) {
+        joinedHumans += slot.hasJoined;
+        playingBots += slot.bot && slot.ready;
+    }
+    if (!joinedHumans || joinedHumans + playingBots < 2) {
+        if (automaticRecording) finishRecording();
+        serverDemoAttempted = false;
+        return;
+    }
+
     if (automaticRecording && !netDemoIsRecording()) finishRecording();
-    if (inGame() && humanPlayers(true) >= 2 && !serverDemoAttempted && !netDemoIsRecording()) {
+    if (!serverDemoAttempted && !netDemoIsRecording() && inGame() && numplayers >= 2 && humanPlayers(true) > 0) {
         serverDemoAttempted = true;
         startRecord(nullptr, true);
     }
@@ -1727,12 +1749,11 @@ static void maybeStartAutorecord()
         || !inGame() || !playing(local))
         return;
 
-    for (int p = 0; p < MAXPLAYERS; ++p) {
-        if (p == local || !playing(p)) continue;
-        autoRecordAttempted = true;
-        startRecord(nullptr, true);
-        break;
-    }
+    int const readyHumans = server() ? humanPlayers(true) : remoteReadyHumans;
+    // Older servers only announce the connected human count in Presence.
+    if ((readyHumans >= 0 ? readyHumans : presence::remoteHumanPlayerCount()) < 2 || numplayers < 2) return;
+    autoRecordAttempted = true;
+    startRecord(nullptr, true);
 }
 
 bool waitForIdleServer() {
@@ -1889,8 +1910,7 @@ void status() {
 static bool startRecord(const char* path, bool automatic) {
     if (!inGame() || playback()) { OSD_Printf("Join a live game before recording.\n"); return false; }
     if (netDemoIsRecording()) { OSD_Printf("NET record error: A packet demo is already recording or playing\n"); return false; }
-    recordView = dedicated() ? -1 : local;
-    if (dedicated()) for (int p = 0; p < MAXPLAYERS; ++p) if (playing(p)) { recordView = p; break; }
+    recordView = dedicated() ? findRecordingView(automatic) : local;
     if (recordView < 0) { OSD_Printf("Recording needs an active player's viewpoint.\n"); return false; }
     NetDemoInfo info; info.protocolVersion = PacketDemoProtocol; info.tickRate = TickRate; info.localSlot = recordView;
     info.mapName = client() ? content::resolveMap(currentMap.c_str()) : currentMap;
@@ -1935,7 +1955,7 @@ bool record(const char* path) {
 void stopRecord() {
     if (automaticRecording && netDemoIsRecording()) {
         if (dedicated()) {
-            OSD_Printf("NET automatic recording continues while at least two players are connected.\n");
+            OSD_Printf("NET automatic recording continues with at least two participants, including at least one human.\n");
             return;
         }
         OSD_Printf("NET automatic recording continues until disconnect.\n");

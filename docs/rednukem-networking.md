@@ -133,7 +133,7 @@ public endpoint; it does not relay traffic or bypass restrictive NAT/CGNAT.
 | Argument | Values and defaults |
 | --- | --- |
 | `-dedicated` | Start a headless server with up to 16 players by default. |
-| `-recordserverdemos` | Automatically record packet demos while two or more players are on the dedicated server. Off by default. |
+| `-recordserverdemos` | Automatically record packet demos on the dedicated server with at least two players, including at least one human. Bots count toward the total. Off by default. |
 | `-server [PLAYERS]` | Set a capacity of 1–16 alongside `-dedicated`. Used alone, starts a graphical host that occupies one slot. The default capacity is 16. |
 | `-minplayers N` | Minimum total players, including bots, while at least one human is on the dedicated Duke Nukem 3D server. Defaults to 0 and is capped at the player capacity. Joining players take priority over bots. |
 | `-port PORT` | UDP port 1–65535. Default `23513`. |
@@ -409,14 +409,15 @@ Space toggles playback, Home and End seek to the beginning and end, and
 comma and period step backward and forward one tick.
 
 **Demo Autorecording** in **Player Setup** defaults to **On**. Clients and listen
-hosts begin recording when at least two players are in the game and finish when
+hosts begin recording when at least two humans are in the game and finish when
 the local player disconnects or stops hosting. The files are named
 `auto-YYYYMMDD-HHMMSS-NNN.rnpd`. Use `demo_autorecord off` to disable future
 automatic recordings. The game saves this setting in its cvars config file.
 
 Add `-recordserverdemos` to a `-dedicated` launch to save one `.rnpd` file for
-all players. Recording begins when the second player joins. It ends when the
-server drops to one or zero players. Each recording opens a new
+all players. Recording begins when at least two players are in the match,
+including at least one human. It ends when the last human leaves or the total
+drops below two players. Each recording opens a new
 `auto-YYYYMMDD-HHMMSS-NNN.rnpd` file in the server's working directory.
 Only public chat is saved in these shared demos.
 

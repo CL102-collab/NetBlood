@@ -431,7 +431,7 @@ integers for numeric server rules. A repeated rule takes its last value.
 | Option | Values and defaults |
 | --- | --- |
 | `-dedicated` | Starts a headless server. The match-rule flags below require it except for `-autoaim`, which also works with `-server`. |
-| `-recordserverdemos` | Automatically record packet demos while two or more players are on the dedicated server. Off by default. |
+| `-recordserverdemos` | Automatically record packet demos on the dedicated server with at least two players, including at least one human. Bots count toward the total. Off by default. |
 | `-maxplayers N`, `-server N` | Player capacity 1–16, default 8 in dedicated mode. Supply the same capacity if using both forms. `-server N` by itself starts a graphical host. |
 | `-minplayers N` | Minimum total players, including bots, while at least one human is on the dedicated server. Defaults to 0 and is capped at the player capacity. Joining players take priority over bots. |
 | `-port PORT` | UDP listen port 1–65535, default 23513. The server listens on all interfaces. |
@@ -686,14 +686,15 @@ playback, Home and End go to the beginning and end, and comma and period
 step backward and forward one tick.
 
 **Demo Autorecording** in **Player Setup** defaults to **On**. Clients and listen
-hosts begin recording when at least two players are in the game and finish when
+hosts begin recording when at least two humans are in the game and finish when
 the local player disconnects or stops hosting. The files are named
 `auto-YYYYMMDD-HHMMSS-NNN.nbpk`. Use `demo_autorecord off` to disable future
 automatic recordings. The game saves this setting in its cvars config file.
 
 Add `-recordserverdemos` to a `-dedicated` launch to save one `.nbpk` file for
-all players. Recording begins when the second player joins. It ends when the
-server drops to one or zero players. Each recording opens a new
+all players. Recording begins when at least two players are in the match,
+including at least one human. It ends when the last human leaves or the total
+drops below two players. Each recording opens a new
 `auto-YYYYMMDD-HHMMSS-NNN.nbpk` file in the server's working directory.
 Only public chat is saved in these shared demos.
 

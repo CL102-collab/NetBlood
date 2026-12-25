@@ -163,7 +163,7 @@ static int osdcmd_net_record(osdcmdptr_t parm)
 {
     if (parm->numparms != 1) return OSDCMD_SHOWHELP;
     if (netIsAutoPacketRecording())
-        OSD_Printf("net_record: an automatic demo is already recording until you disconnect.\n");
+        OSD_Printf("net_record: an automatic demo is already recording.\n");
     else if (!netStartPacketRecording(parm->parms[0]))
         OSD_Printf("net_record: could not start packet recording.\n");
     return OSDCMD_OK;
@@ -173,7 +173,9 @@ static int osdcmd_net_stoprecord(osdcmdptr_t parm)
 {
     if (parm->numparms) return OSDCMD_SHOWHELP;
     if (netIsAutoPacketRecording())
-        OSD_Printf("net_stoprecord: automatic recording continues until you disconnect.\n");
+        OSD_Printf("net_stoprecord: %s\n", gDedicated
+            ? "automatic recording continues with at least two players, including at least one human."
+            : "automatic recording continues until you disconnect.");
     else
         netStopPacketRecording();
     return OSDCMD_OK;

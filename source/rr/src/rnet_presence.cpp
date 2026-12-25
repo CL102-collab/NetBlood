@@ -821,6 +821,7 @@ bool handle(int player, uint8_t type, const uint8_t* data, size_t size)
     remoteCapacity = data[10];
     return true;
 }
+int remoteHumanPlayerCount() { return int(remotePlayers); }
 const char* stunEndpoint(unsigned& portChanges)
 {
     if (!rnet::server() || rnet::dedicated() || rnet::playback() || ud.recstat == 2 || discoveredUri.empty()) return nullptr;

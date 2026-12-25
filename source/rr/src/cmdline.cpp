@@ -55,7 +55,7 @@ void G_ShowParameterHelp(void)
         "-botbenchmark SEED BASELINE_SLOT TICKS\tRun a headless Duke Nukem 3D bot match on Faces of Death\n"
 #endif
         "-minplayers [count]\tFill a dedicated Duke Nukem 3D server with bots up to this player count (default 0, capped at capacity)\n"
-        "-recordserverdemos\tRecord on a dedicated server while at least two players are connected\n"
+        "-recordserverdemos\tRecord on a dedicated server with at least two participants, including at least one human\n"
         "-servername [text]\tSet a dedicated server's public name (up to 20 ASCII characters)\n"
         "-port [1-65535]\tMultiplayer UDP port (default 23513)\n"
         "-password [text]\tRequire or supply the server password\n"

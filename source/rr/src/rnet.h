@@ -23,7 +23,7 @@ constexpr unsigned TickRate = 30;
 constexpr size_t MaxMessage = 16u * 1024u * 1024u;
 enum Message : uint8_t
 {
-    Hello = 1, Authenticate, Reject, Welcome, Ready, Input, Snapshot, SnapshotAck, AuthenticateProof,
+    Hello = 1, Authenticate, Reject, Welcome, Ready, Input, Snapshot, SnapshotAck, AuthenticateProof, ReadyHumans,
     ContentFirst = 32, SocialFirst = 64, RulesFirst = 96, PresenceFirst = 128,
 };
 bool active();

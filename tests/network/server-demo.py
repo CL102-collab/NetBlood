@@ -69,9 +69,8 @@ def press_coop_view(game, timeout):
     game.input_barrier(timeout)
 
 
-def check_recording(args, root, library, harness, games):
+def start_server(name, args, root, library, harness, games, extra_args=()):
     is_duke = args.game == 'duke'
-    timeout = args.timeout
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         probe.bind(('127.0.0.1', 0))
         port = probe.getsockname()[1]
@@ -79,25 +78,37 @@ def check_recording(args, root, library, harness, games):
     server_args = ['-dedicated', '-server', '8', '-port', str(port), '-recordserverdemos']
     server_args += (['-gametype', 'deathmatch', '-v1', '-l1', '-s1'] if is_duke else
                     ['-gametype', 'bloodbath'])
-    server = harness.Game('server', args, root, library, dedicated=True, launch_arguments=server_args)
+    server = harness.Game(name, args, root, library, dedicated=True, launch_arguments=server_args + list(extra_args))
     games.append(server)
     server.wait(lambda text: ('NET server role=dedicated' if is_duke else 'Dedicated server running:') in text,
-                'dedicated startup', timeout)
-    extension = '.rnpd' if is_duke else '.nbpk'
+                'dedicated startup', args.timeout)
+    return server, port
+
+
+def join_client(name, port, args, root, library, harness, games):
+    client = harness.Game(name, args, root, library, port)
+    games.append(client)
+    marker = 'NET content ready ' if args.game == 'duke' else 'NET client slot='
+    client.wait(lambda text: marker in text, 'client loaded the server map', args.timeout)
+    return client
+
+
+def disconnect(client):
+    client.stop()
+    require(client.process.returncode == 0 and not client.forced, f'{client.name}: failed to exit cleanly')
+
+
+def check_recording(args, root, library, harness, games):
+    timeout = args.timeout
+    server, port = start_server('server', args, root, library, harness, games)
+    extension = '.rnpd' if args.game == 'duke' else '.nbpk'
 
     def demos():
         return set(server.path.glob(f'auto-*{extension}'))
 
     def join(name, count):
-        client = harness.Game(name, args, root, library, port)
-        games.append(client)
-        marker = 'NET content ready ' if is_duke else 'NET client slot='
-        client.wait(lambda text: marker in text, 'client loaded the server map', timeout)
+        client = join_client(name, port, args, root, library, harness, games)
         return client, wait_players(server, count, timeout)
-
-    def disconnect(client):
-        client.stop()
-        require(client.process.returncode == 0 and not client.forced, f'{client.name}: failed to exit cleanly')
 
     wait_players(server, 0, timeout, after_tick=30)
     require(not demos(), 'an empty server started recording')
@@ -142,6 +153,52 @@ def check_recording(args, root, library, harness, games):
     require(finalized(next_demo), 'dedicated shutdown did not finalize the second demo')
     second.stop()
     return demo, roster, continued_after
+
+
+def check_recording_with_bots(args, root, library, harness, games):
+    timeout = args.timeout
+    server, port = start_server('bot-server', args, root, library, harness, games,
+                                extra_args=['-minplayers', '2'])
+    extension = '.rnpd' if args.game == 'duke' else '.nbpk'
+
+    def demos():
+        return set(server.path.glob(f'auto-*{extension}'))
+
+    wait_players(server, 0, timeout, after_tick=30)
+    require(not demos(), 'an empty server with bot fill started recording')
+
+    first = join_client('bot-match-first', port, args, root, library, harness, games)
+    tick, _, _ = wait_players(server, 2, timeout)
+    server.wait(lambda _: len(demos()) == 1, 'a demo with one human and one bot', timeout)
+    demo, = demos()
+    wait_players(server, 2, timeout, after_tick=tick + 30)
+
+    second = join_client('bot-match-second', port, args, root, library, harness, games)
+    wait_players(server, 2, timeout)
+    disconnect(first)
+    tick, _, _ = wait_players(server, 2, timeout)
+    wait_players(server, 2, timeout, after_tick=tick + 30)
+    require(demos() == {demo} and not finalized(demo), 'a bot replacing a human split or stopped the recording')
+
+    server.command_text('changelevel 1 2', timeout)
+    server.wait(lambda text: 'NET map generation=2 ' in text, 'the second server map with bot fill', timeout)
+    tick, _, _ = wait_players(server, 2, timeout)
+    wait_players(server, 2, timeout, after_tick=tick + 60)
+    require(demos() == {demo} and not finalized(demo), 'a map change split or stopped the recording with bot fill')
+
+    disconnect(second)
+    wait_players(server, 0, timeout)
+    server.wait(lambda _: finalized(demo), 'demo footer after the last human left', timeout)
+    recording = harness.inspect_demo(demo)
+    snapshot_type = 7 if args.game == 'duke' else 5
+    generations = {packet['generation'] for packet in recording['packets'] if packet['type'] == snapshot_type}
+    require(generations == {1, 2}, f'expected snapshots on both maps with bot fill, got {generations}')
+
+    rejoined = join_client('bot-match-rejoin', port, args, root, library, harness, games)
+    wait_players(server, 2, timeout)
+    server.wait(lambda _: len(demos()) == 2, 'a new demo after returning to a bot match', timeout)
+    disconnect(rejoined)
+    disconnect(server)
 
 
 def check_playback(args, root, library, harness, games, demo, roster, continued_after):
@@ -212,7 +269,8 @@ def main():
         library = harness.build_driver(root)
         demo, roster, continued_after = check_recording(args, root, library, harness, games)
         check_playback(args, root, library, harness, games, demo, roster, continued_after)
-    except (Failure, OSError, subprocess.SubprocessError) as error:
+        check_recording_with_bots(args, root, library, harness, games)
+    except (Failure, harness.Failure, OSError, subprocess.SubprocessError) as error:
         print(f'FAIL: {error}', file=sys.stderr)
         return 1
     finally:

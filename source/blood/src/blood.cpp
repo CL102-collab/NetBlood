@@ -1463,7 +1463,7 @@ void PrintHelp(void)
         "-s\t\tStart game on difficulty level; Range:0..4; Default:2;\n\n"
         "-server [players]\tStart a multiplayer server with 1 to 16 player slots (implies -quick and -nodemo)\n"
         "-dedicated\tRun a server without a window or audio device\n"
-        "-recordserverdemos\tRecord dedicated server demos while at least two players are connected\n"
+        "-recordserverdemos\tRecord dedicated server demos with at least two players (including at least one human)\n"
         "-rconpassword [text]\tEnable authenticated remote administration on the dedicated server\n"
         "-servername [name]\tDedicated server browser name, up to 20 characters (default: IP address and port)\n"
         "-gametype [type]\tServer mode: coop (default), bloodbath, or teams\n"

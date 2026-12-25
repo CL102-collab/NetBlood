@@ -1360,13 +1360,19 @@ bool readyVoter(int p)
     return false;
 #endif
 }
-bool chatPlayerReady(int p)
+bool humanPlayerReady(int p)
 {
     return p >= 0 && p < kMaxPlayers && slots[p].active && slots[p].ready && !slots[p].bot && !slots[p].pendingDrop;
 }
+int firstReadyHumanPlayer()
+{
+    for (int p = connecthead; p >= 0; p = connectpoint2[p])
+        if (humanPlayerReady(p)) return p;
+    return -1;
+}
 bool chatRecipient(int sender, int recipient, bool teamOnly)
 {
-    if (!chatPlayerReady(sender) || !chatPlayerReady(recipient)) return false;
+    if (!humanPlayerReady(sender) || !humanPlayerReady(recipient)) return false;
     if (!teamOnly) return true;
     if (gGameOptions.nGameType == kGameTypeCoop) return true;
     return gGameOptions.nGameType == kGameTypeTeams
@@ -1385,7 +1391,7 @@ void showChat(int sender, const std::string& message, bool teamOnly)
 }
 bool routeChat(int sender, const std::string& message, bool teamOnly)
 {
-    if (!gGameStarted || gStartNewGame || !chatPlayerReady(sender)
+    if (!gGameStarted || gStartNewGame || !humanPlayerReady(sender)
         || (teamOnly && !netTeamChatAvailable())) return false;
     netchat::Message chat;
     chat.sender = unsigned(sender);
@@ -2147,13 +2153,15 @@ bool recordServerSnapshot(const Bytes &state, uint32_t id)
 {
     if (!netDemoIsRecording())
         return false;
-    if (recordSlot < 0 || !slots[recordSlot].active)
+    bool const dedicatedAuto = gDedicated && autoRecording;
+    if (recordSlot < 0 || !slots[recordSlot].active
+        || (dedicatedAuto && !humanPlayerReady(recordSlot)))
     {
-        recordSlot         = connecthead;
+        recordSlot         = dedicatedAuto ? firstReadyHumanPlayer() : connecthead;
         recordNeedsWelcome = true;
     }
     if (recordSlot < 0)
-        return true;  // An empty dedicated server keeps recording open.
+        return true;  // Keep the file open until another viewpoint is available.
     if (recordNeedsWelcome)
     {
         Bytes       packed;
@@ -4259,21 +4267,24 @@ static void tryStartAutoPacketRecording()
     startPacketRecording(nullptr, true);
 }
 
-static void updateDedicatedPacketRecording(bool canStart)
+static void updateDedicatedPacketRecording(bool rosterUpdated)
 {
     if (!gDedicated || !gRecordServerDemos)
         return;
-    int const players = netServerHumanPlayerCount();
-    if (players < 2)
+    int const humans = netServerHumanPlayerCount();
+    // Bot replacements are applied at the next tick. Check the total after
+    // that update so a replacement bot can keep the current recording going.
+    if (!humans || (rosterUpdated && numplayers < 2))
     {
         if (netIsAutoPacketRecording())
         {
             netStopPacketRecording();
-            LOG_F(INFO, "NET demo autorecording stopped: fewer than two players");
+            LOG_F(INFO, "NET demo autorecording stopped: %s", humans ? "fewer than two players" : "no human players");
         }
         autoRecordAttempted = false;
     }
-    else if (canStart && ready2send && mapGeneration && !gStartNewGame)
+    // Existing players temporarily clear Ready while loading the next map.
+    else if (rosterUpdated && ready2send && mapGeneration && !gStartNewGame && firstReadyHumanPlayer() >= 0)
         tryStartAutoPacketRecording();
 }
 
@@ -4572,9 +4583,22 @@ static void pumpPacketDemo()
     }
 }
 
-static void maybeStartAutoPacketRecording(uint16_t roster)
+static bool clientHasMultipleHumans()
 {
-    if (gDedicated || !gDemoAutorecord || !(roster & (roster - 1)))
+    uint16_t const roster = lastClientSnapshot.mask;
+    if (!(roster & (roster - 1))) return false;
+#ifndef NETCODE_DISABLE
+    // The presence channel was added with bots. Wait for its human count
+    // before recording, even if the first snapshot has already arrived.
+    if (serverPeer && serverPeer->channelCount >= kPresenceChannelCount)
+        return clientPresencePlayers >= 2;
+#endif
+    return true;
+}
+
+static void maybeStartAutoPacketRecording(bool multipleHumans)
+{
+    if (gDedicated || !gDemoAutorecord || !multipleHumans)
     {
         autoRecordAttempted = false;
         return;
@@ -4659,7 +4683,7 @@ void netClientPump()
         if (clientTransportConnected)
         {
             if (clientLoaded && clientSnapshotReady && gGameStarted && !gStartNewGame)
-                maybeStartAutoPacketRecording(lastClientSnapshot.mask);
+                maybeStartAutoPacketRecording(clientHasMultipleHumans());
             bool const expectingSnapshots = clientSnapshotReady && !gStartNewGame && !netIntermissionActive() && !netCinematicActive();
             netLagometerSnapshotAge(expectingSnapshots ? timerGetTicks() - lastSnapshotTime : 0);
         }
@@ -5161,7 +5185,7 @@ void netServerEndTick()
             return client.peer && client.ready;
         }))
     {
-        if (!netDemoIsRecording())
+        if (!netDemoIsRecording() || autoRecording)
             return;
         if (connecthead < 0)
         {
@@ -5232,7 +5256,7 @@ void netServerEndTick()
             LOG_F(ERROR, "NET server packet recording failed: %s", netDemoLastError().c_str());
     }
     else if (ready2send && mapGeneration && !gDedicated)
-        maybeStartAutoPacketRecording(playerMask());
+        maybeStartAutoPacketRecording(netServerHumanPlayerCount() >= 2);
     // The full snapshot sets a joining client's HUD clock. Send the notice
     // after that snapshot so it stays visible even on a long-running map.
     for (int i = 0; i < joinedCount; ++i)
@@ -5678,12 +5702,15 @@ static bool startPacketRecording(const char *path, bool automatic)
         LOG_F(ERROR, "NET packet recording requires an active network game");
         return false;
     }
-    if (netIsServer() && connecthead < 0)
+    int viewpoint = netIsServer() && myconnectindex < 0 ? connecthead : myconnectindex;
+    if (gDedicated && automatic)
+        viewpoint = firstReadyHumanPlayer();
+    if (netIsServer() && (connecthead < 0 || viewpoint < 0))
     {
         LOG_F(ERROR, "NET packet recording needs an active player viewpoint; join the dedicated server first");
         return false;
     }
-    recordSlot = netIsServer() ? (myconnectindex >= 0 ? myconnectindex : connecthead) : myconnectindex;
+    recordSlot = viewpoint;
     NetDemoInfo info;
     info.protocolVersion = netwire::Version;
     info.mapCrc          = gGameOptions.uMapCRC;
