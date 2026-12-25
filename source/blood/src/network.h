@@ -177,6 +177,7 @@ void netOnPlayerSpawned(int player, bool respawn);
 bool netPlayerHasSpawnProtection(int player);
 unsigned netPlayerSpawnProtectionSeconds(int player);
 bool netClientHasSnapshot();
+bool netWaitForIdleServer();
 bool netServerBeginTick();
 fix16_t netServerInterpolationFraction();
 void netServerEndTick();

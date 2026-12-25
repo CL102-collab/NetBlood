@@ -1,4 +1,5 @@
 #include "compat.h" // for UNREFERENCED_PARAMETER
+#include "enet_idle.h"
 
 #if defined(USE_WEBNET) && !defined(__EMSCRIPTEN__)
 #define ENET_NATIVE_WEBNET
@@ -225,6 +226,27 @@ static int enet_host_receive_datagram(ENetHost *host, ENetAddress *address, ENet
 bool enet_webnet_attach(ENetHost *) { return false; }
 void enet_webnet_set_running(ENetHost *, bool) {}
 #endif
+
+bool enetWaitForIdleHost(ENetHost* host, uint32_t timeout)
+{
+    if (!host || host->connectedPeers)
+        return false;
+    if (!timeout || !enet_list_empty(&host->dispatchQueue))
+        return true;
+
+    host->serviceTime = enet_time_get();
+    timeout = enet_emulation_wait(host, timeout);
+#ifdef ENET_NATIVE_WEBNET
+    timeout = enet_webnet_wait(host, timeout);
+#endif
+    if (!timeout)
+        return true;
+
+    // Keep the usual yield if the socket stays readable under traffic.
+    enet_uint32 condition = ENET_SOCKET_WAIT_RECEIVE | ENET_SOCKET_WAIT_INTERRUPT;
+    return enet_socket_wait(host->socket, &condition, timeout) == 0
+        && (condition & ENET_SOCKET_WAIT_RECEIVE) == 0;
+}
 
 #ifdef __EMSCRIPTEN__
 #include "browser_net.h"

@@ -61,6 +61,7 @@ void updateConnections() {}
 void startup() {}
 void shutdown() {}
 void gameTick() {}
+bool waitForIdleServer() { return false; }
 void draw() {}
 void registerCommands()
 {

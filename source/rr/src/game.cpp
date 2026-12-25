@@ -9602,7 +9602,7 @@ MAIN_LOOP_RESTART:
             if (!rnet::content::launchRestart(error)) { initprintf("%s\n", error.c_str()); app_exit(1); }
             app_exit(0);
         }
-        if (rnet::dedicated()) idle();
+        if (rnet::dedicated() && !rnet::waitForIdleServer()) idle();
         if (!rnet::active() && (g_player[myconnectindex].ps->gm&MODE_DEMO))
             goto MAIN_LOOP_RESTART;
     }

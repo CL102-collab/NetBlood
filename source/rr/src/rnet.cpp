@@ -41,6 +41,7 @@
 #include <memory>
 #include <sstream>
 #ifndef NETCODE_DISABLE
+#include "enet_idle.h"
 #include "net_join_auth.h"
 #include "netmaster.h"
 #include "netrcon.h"
@@ -1732,6 +1733,12 @@ static void maybeStartAutorecord()
         startRecord(nullptr, true);
         break;
     }
+}
+
+bool waitForIdleServer() {
+    if (!server() || !loaded || mapQueued) return false;
+    double const remaining = std::ceil(nextTick - timerGetFractionalTicks());
+    return enetWaitForIdleHost(g_netServer, uint32_t(std::max(0.0, remaining)));
 }
 
 void gameTick() {

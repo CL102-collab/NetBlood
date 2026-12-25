@@ -28,6 +28,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #include "browser_net.h"
 #endif
 #include "enet.h"
+#include "enet_idle.h"
 #include "net_join_auth.h"
 #include "netrcon.h"
 #include "netstun_client.h"
@@ -4959,6 +4960,18 @@ void netOnLevelStarted()
         LOG_F(INFO, "NET client map loaded slot=%d generation=%u", myconnectindex, mapGeneration);
     }
 }
+bool netWaitForIdleServer()
+{
+#ifndef NETCODE_DISABLE
+    if (netIsServer() && gGameStarted)
+    {
+        int32_t const remaining = int32_t(nextTickTime - timerGetTicks());
+        return enetWaitForIdleHost(host, std::max<int32_t>(0, remaining));
+    }
+#endif
+    return false;
+}
+
 bool netServerBeginTick()
 {
     if (!netIsServer() || !gGameStarted)

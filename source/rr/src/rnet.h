@@ -83,6 +83,7 @@ void updateConnections();
 void startup();
 void shutdown();
 void gameTick();
+bool waitForIdleServer();
 void draw();
 void registerCommands();
 bool earlyArguments(int& argc, const char* const*& argv, int& exitCode);

@@ -2098,7 +2098,8 @@ static int RunDedicatedServer()
         }
         if (gStartNewGame && !gQuitGame)
             StartLevel(&gGameOptions);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (!gQuitGame && !gDedicatedStop && !netWaitForIdleServer())
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     LOG_F(INFO, "Dedicated server stopping: frame=%d players=%d", gFrame, numplayers);
     if (gDemo.at0)
