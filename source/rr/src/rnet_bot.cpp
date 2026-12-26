@@ -44,7 +44,7 @@ constexpr int StompRepeatThreshold = 32;
 constexpr double StompApproachRange = 1400.;
 constexpr double StompCrouchRange = 768.;
 
-enum class PickupKind { Weapon, Ammo, Health, Armor, Inventory };
+enum class PickupKind { Weapon, Ammo, Health, Armor, Inventory, AccessCard };
 enum class Passage { Walk, Door, Transport, Dive, Surface, Fall, CrossSlime, LedgeJump };
 struct Pickup
 {
@@ -118,6 +118,14 @@ struct PanelApproach
     double radius = 0.;
     bool closed = false, moving = false, hasBypass = false;
 };
+struct DuctRoute
+{
+    // Keep an approach across planning ticks, including a jump from a platform.
+    // A retreat without a through exit is a short stay behind cover.
+    int sector = -1, exit = -1;
+    uint32_t until = 0;
+    bool retreat = false;
+};
 struct BotState
 {
     vec3_t pos;
@@ -125,6 +133,8 @@ struct BotState
     std::array<MovementProbe, Directions> probes{};
     ObstacleDetour detour;
     PanelApproach panel;
+    DuctRoute duct;
+    uint32_t enteredAt = 0;
     std::array<int, 3> avoidPortals{{ -1, -1, -1 }};
     std::array<int, MAX_WEAPONS> ammo{}, maxAmmo{};
     std::array<int, GET_MAX> inventory{};
@@ -147,6 +157,7 @@ struct BotState
 struct Snapshot
 {
     std::vector<Room> rooms;
+    std::vector<int> ducts;
     std::vector<DoorControl> controls;
     std::vector<Pickup> pickups;
     std::vector<Tripwire> mines;
@@ -170,6 +181,7 @@ struct Plan
     int panel = -1, panelWall = -1;
     vec3_t leadOffset{}, approach{};
     ObstacleDetour detour;
+    DuctRoute duct;
     bool respawn = false, open = false, jump = false, crouch = false, useMedkit = false;
     bool useSteroids = false, toggleJetpack = false, placeMine = false, precise = false, defensiveFire = false;
     bool retrySafeWalk = false, retryLongWalk = false, alternateEntry = false;
@@ -271,6 +283,7 @@ struct Route
     vec3_t arrival{};
     DoorControl const* activation = nullptr;
     bool crossesSlime = false;
+    int ductEntry = -1; // First sector of the current run of low ceilings.
 };
 struct AvailableControl
 {
@@ -354,6 +367,7 @@ std::vector<Route> routes(Snapshot const& world, BotState const& bot, bool escap
             {
                 to = { cost, from.first ? from.first : &portal, portal.arrival, activation,
                        from.crossesSlime || portal.passage == Passage::CrossSlime };
+                if (destination.crawlspace) to.ductEntry = from.ductEntry >= 0 ? from.ductEntry : portal.destination;
                 open.emplace(cost, portal.destination);
             }
         }
@@ -382,6 +396,8 @@ float pickupValue(Snapshot const& world, BotState const& bot, Pickup const& pick
             if (bot.inventory[GET_SHIELD] < bot.maxArmor)
                 return 100.f + (bot.maxArmor - bot.inventory[GET_SHIELD]);
             return 0;
+        case PickupKind::AccessCard:
+            return (bot.accessMask & index) ? 0.f : pickup.value;
         case PickupKind::Weapon:
             if (pickup.weaponStays && std::find(bot.collectedWeapons.begin(), bot.collectedWeapons.end(), pickup.tile)
                                       != bot.collectedWeapons.end()) return 0;
@@ -556,6 +572,132 @@ Portal const* acrossGap(Snapshot const& world, BotState const& bot, vec3_t const
     return best;
 }
 
+bool usableDuctExit(Snapshot const& world, BotState const& bot, Portal const& exit)
+{
+    auto const& next = world.rooms[exit.destination];
+    return exit.passage == Passage::Walk && !exit.narrow && !exit.moving && !exit.controlTag
+        && !avoiding(bot, exit.id) && !next.damaging && !next.severeHazard && !next.crawlspace
+        && exit.rise >= -(160 << 8) && exit.rise <= JumpRise && (!bot.shrunk || exit.rise <= 0)
+        && (exit.blocker < 0 || (!bot.shrunk && clearingWeapon(world, bot) >= 0));
+}
+
+// Compare the actual ends of a duct. The shortest route into a large
+// room can arrive a long way from the objective, or right in front of a foe.
+DuctRoute chooseDuct(Snapshot const& world, BotState const& bot, std::vector<Route> const& paths,
+                     int goalSector, vec3_t const& goal, Threat const* opponent, Threat const* pursuer)
+{
+    DuctRoute best, shelter;
+    double bestCost = Unreachable;
+    bool const patrol = goalSector < 0 && !pursuer;
+    double const dangerRange = pursuer ? distance(bot.pos, pursuer->pos) : 0.;
+    double const direct = goalSector >= 0 ? travel(paths, goalSector, goal) : Unreachable;
+    for (int n : world.ducts)
+    {
+        auto const& path = paths[n];
+        if (!path.first || path.activation || path.crossesSlime || path.ductEntry < 0 || path.ductEntry == bot.enteredFrom)
+            continue;
+        auto const& entry = paths[path.ductEntry];
+        if (entry.cost > 6000.) continue;
+        auto const& first = world.rooms[path.first->destination];
+        if (!first.crawlspace && !first.platform && bot.duct.sector != n) continue;
+        auto const& duct = world.rooms[n];
+        bool const continuing = bot.duct.sector == n;
+        bool const retreat = pursuer || (continuing && bot.duct.retreat);
+        if (pursuer)
+        {
+            double const margin = std::min(2. * ProbeDistance, .2 * dangerRange);
+            if (pursuer->sector == n || pursuer->sector == path.ductEntry
+                || distance(entry.arrival, pursuer->pos) + margin < dangerRange) continue;
+            // The first step may only lead onto a box. Check the grate at
+            // the actual entrance before committing to a slow escape.
+            auto const& openings = world.rooms[path.ductEntry].portals;
+            if (dangerRange < 1600. && !(continuing && bot.duct.retreat) && std::any_of(openings.begin(), openings.end(),
+                [&](Portal const& edge) { return edge.blocker >= 0 && distance(entry.arrival, edge.pos) < 2 * ProbeDistance; }))
+                continue;
+        }
+
+        for (auto const& exit : duct.portals)
+        {
+            if (!usableDuctExit(world, bot, exit)) continue;
+            double const length = distance(path.arrival, exit.pos);
+            if (length < 2 * ProbeDistance) continue; // Same opening.
+            double cost = path.cost + length + (exit.rise < -LongDrop ? 2200. : 0.);
+            if (pursuer)
+            {
+                double const separation = distance(exit.pos, pursuer->pos);
+                if (separation < dangerRange || exit.destination == pursuer->sector) continue;
+                cost -= .5 * std::min(separation, double(TrappedDefensiveRange));
+            }
+            if (continuing && bot.duct.exit == exit.id && (!pursuer || bot.duct.retreat)) return bot.duct;
+            if (patrol)
+            {
+                // Explore through-routes, including ones whose far end lies
+                // beyond the normal patrol radius. Don't loop back to the start.
+                if (exit.destination == bot.sector || exit.destination == bot.enteredFrom) continue;
+            }
+            else if (!pursuer)
+            {
+                double const remaining = distance(exit.pos, goal);
+                cost += remaining;
+                // A short detour to approach an enemy from the side or rear
+                // can be worth more than a head-on rush down the main lane.
+                auto const& beyond = world.rooms[exit.destination].portals;
+                bool const flank = opponent && remaining < 4800. && combatWeapon(world, bot, remaining) >= 0
+                    && std::abs(angleDifference(direction(goal, bot.pos), direction(goal, exit.pos))) >= 256
+                    && cost < distance(bot.pos, goal) + 4200.
+                    && (exit.destination == goalSector || std::any_of(beyond.begin(), beyond.end(), [&](Portal const& edge) {
+                        return edge.destination == goalSector && usableDuctExit(world, bot, edge);
+                    }));
+                if (!flank && (exit.destination != goalSector || cost + ProbeDistance >= direct)) continue;
+            }
+            if (cost < bestCost)
+            {
+                bestCost = cost;
+                best = { n, exit.id, world.tick + 3 * TickRate, retreat };
+            }
+        }
+        // A deep, reversible recess can break sight even without a second exit.
+        if (retreat && !duct.concave && duct.portals.size() == 1
+            && usableDuctExit(world, bot, duct.portals.front()) && distance(duct.center, path.arrival) > 2 * ProbeDistance
+            && (shelter.sector < 0 || path.cost < paths[shelter.sector].cost))
+            shelter = continuing ? bot.duct : DuctRoute{ n, -1, world.tick + 3 * TickRate, true };
+    }
+    return best.sector >= 0 ? best : shelter;
+}
+
+Portal const* chooseDuctExit(Snapshot const& world, BotState const& bot, Portal const* onward,
+                             vec3_t const& goal, Threat const* pursuer)
+{
+    auto const& room = world.rooms[bot.sector];
+    if (onward && world.rooms[onward->destination].crawlspace && bot.duct.sector != bot.sector) return onward;
+
+    Portal const* best = nullptr;
+    double bestCost = Unreachable;
+    for (auto const& exit : room.portals)
+    {
+        if (!usableDuctExit(world, bot, exit)) continue;
+        if (exit.destination == bot.enteredFrom && exit.id != bot.duct.exit && room.portals.size() > 1) continue;
+        double cost = distance(bot.pos, exit.pos);
+        if (bot.duct.retreat && pursuer)
+        {
+            // An opponent may have moved to the planned exit during the crossing.
+            if (exit.destination == pursuer->sector) cost += TrappedDefensiveRange;
+            cost -= distance(pursuer->pos, exit.pos);
+        }
+        else
+        {
+            if (exit.id == bot.duct.exit || (bot.duct.exit < 0 && onward == &exit)) return &exit;
+            if (onward) cost += distance(exit.pos, goal);
+        }
+        if (cost < bestCost)
+        {
+            bestCost = cost;
+            best = &exit;
+        }
+    }
+    return best;
+}
+
 Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimedPickups)
 {
     auto const& bot = world.players[slot];
@@ -578,6 +720,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
         // The player crosses the lower room in midair. Don't route back
         // to the takeoff platform while still clearing the ledge.
         plan.jumpTo = bot.jumpTo;
+        plan.duct = bot.duct;
         plan.approach = bot.landing;
         plan.look = plan.move = direction(bot.pos, bot.landing);
         plan.speed = LedgeJumpSpeed;
@@ -660,6 +803,8 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
     Threat const* opponent = nullptr;
     Threat const* stompTarget = nullptr;
     Threat const* defenderTarget = nullptr;
+    Threat const* pursuer = nullptr;
+    double pursuerRange = Unreachable;
     double stompTrip = Unreachable;
     double defenderRange = bot.stuck > 8 || !recoveryNearby ? TrappedDefensiveRange : DefensiveRange;
     int weaponType = -1, defenderWeapon = -1;
@@ -667,6 +812,11 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
     {
         if (threat.protectedTarget) continue;
         double const range = distance(bot.pos, threat.pos);
+        if (threat.visible && !threat.stompable && range < pursuerRange)
+        {
+            pursuer = &threat;
+            pursuerRange = range;
+        }
         if (threat.stompable && !escaping)
         {
             double const trip = travel(paths, threat.sector, threat.pos);
@@ -709,6 +859,11 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
         if (pickup.sprite == bot.avoidPickup) continue;
         float value = pickup.available ? pickupValue(world, bot, pickup, hasGoodWeapon) : 0.f;
         if (value <= 0) continue;
+        // Don't interrupt an escape or double back through a duct for ammo.
+        // Items directly in the bot's path are still collected on the way.
+        auto const* first = paths[pickup.sector].first;
+        if (!recoveryPickup(pickup) && (bot.duct.retreat || (first && first->destination == bot.enteredFrom
+            && world.rooms[first->destination].crawlspace && world.tick - bot.enteredAt < 2 * TickRate))) continue;
         double const trip = travel(paths, pickup.sector, pickup.pos);
         double const score = value / (1. + trip / 2600.) * (claimedPickups[i] && trip > 1200. ? .6 : 1.);
         if (score > best)
@@ -748,22 +903,72 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
         helpAlly = false;
     }
     hasGoal = stompTarget || best > 0;
-    if (room.crawlspace && bot.enteredFrom >= 0 && !leavingDanger && (!hasGoal || goalSector != bot.sector)
-        && (!opponent || !opponent->visible) && !approachAlly)
+    Portal const* ductExit = nullptr;
+    bool const useDucts = !world.ducts.empty() && !escaping && !stompTarget && !approachAlly;
+    if (useDucts && plan.pickup >= 0 && goalSector == bot.duct.sector)
+        plan.duct = bot.duct;
+    if (useDucts && !room.crawlspace)
     {
-        // After picking up supplies, continue through the duct if it has
-        // a safe way out. Otherwise keep the normal route back.
-        for (auto const& exit : room.portals)
+        bool const vulnerable = pursuerRange < TrappedDefensiveRange && !bot.shielded
+            && (!hasGoodWeapon || bot.health * 3 <= bot.maxHealth * 2);
+        bool const nearbySupply = plan.pickup >= 0 && travel(paths, goalSector, goal) < 2000.
+            && (recoveryPickup(world.pickups[plan.pickup]) || (!hasGoodWeapon && world.pickups[plan.pickup].kind == PickupKind::Weapon));
+        // Rotate the preference on patrol so an empty vent can lead to
+        // unexplored rooms without always taking priority over ordinary doors.
+        bool const explore = bot.duct.sector >= 0 || (bot.patrol < 0 && (world.tick / (3 * TickRate) + slot) % 3 == 0);
+        if (!nearbySupply && (vulnerable || (hasGoal ? !world.rooms[goalSector].crawlspace : explore)))
+            plan.duct = chooseDuct(world, bot, paths, hasGoal ? goalSector : -1, goal, opponent, vulnerable ? pursuer : nullptr);
+        if (plan.duct.sector >= 0)
         {
-            auto const& next = world.rooms[exit.destination];
-            if (exit.destination == bot.enteredFrom || exit.passage != Passage::Walk || next.crawlspace
-                || exit.rise < -(160 << 8) || next.damaging || next.severeHazard || paths[exit.destination].first != &exit) continue;
-            goalSector = exit.destination;
-            goal = exit.pos;
-            plan.pickup = plan.pickupSprite = -1;
-            opponent = nullptr;
+            goalSector = plan.duct.sector;
+            goal = paths[goalSector].arrival;
             hasGoal = true;
-            break;
+            if (plan.duct.retreat) plan.pickup = plan.pickupSprite = -1;
+        }
+    }
+    if (useDucts && room.crawlspace && bot.enteredFrom >= 0
+        && (!hasGoal || goalSector != bot.sector))
+    {
+        plan.duct = bot.duct;
+        // A winding duct may occupy several consecutive low sectors.
+        if (plan.duct.sector >= 0 && plan.duct.sector != bot.sector && paths[plan.duct.sector].first
+            && world.rooms[paths[plan.duct.sector].first->destination].crawlspace)
+        {
+            goalSector = plan.duct.sector;
+            goal = paths[goalSector].arrival;
+            hasGoal = true;
+        }
+        // Keep moving on escape routes so a pursuer cannot catch up.
+        // In a blind recess, watch the entrance briefly once out of sight.
+        bool const shelter = plan.duct.retreat && plan.duct.exit < 0;
+        auto const elapsed = world.tick - bot.enteredAt;
+        constexpr unsigned ClearEntranceTicks = 8;
+        if (shelter && !pursuer && elapsed >= ClearEntranceTicks && elapsed < ClearEntranceTicks + TickRate)
+        {
+            for (auto const& entry : room.portals)
+            {
+                if (entry.destination != bot.enteredFrom || entry.passage != Passage::Walk) continue;
+                plan.move = plan.look = direction(bot.pos, entry.pos);
+                plan.precise = true;
+                plan.approach = bot.pos;
+                plan.pickup = plan.pickupSprite = -1;
+                return plan;
+            }
+        }
+        if (shelter && elapsed < ClearEntranceTicks)
+        {
+            goalSector = bot.sector;
+            goal = room.center;
+            plan.pickup = plan.pickupSprite = -1;
+            hasGoal = true;
+        }
+        else ductExit = chooseDuctExit(world, bot, hasGoal ? paths[goalSector].first : nullptr, goal, pursuer);
+        if (ductExit)
+        {
+            goalSector = ductExit->destination;
+            goal = ductExit->pos;
+            plan.pickup = plan.pickupSprite = -1;
+            hasGoal = true;
         }
     }
     if (leavingDanger)
@@ -828,6 +1033,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
                 auto const& first = *paths[index].first;
                 if (world.duke && (int(index) == bot.enteredFrom || distance(bot.pos, destination.center) < 3 * ProbeDistance))
                     continue;
+                if (first.destination == bot.enteredFrom && world.rooms[first.destination].crawlspace) continue;
                 if (paths[index].crossesSlime && (hasGoal || (first.passage == Passage::CrossSlime
                     && first.destination == int(index) && first.rise >= -JumpRise))) continue;
                 goalSector = plan.patrol = int(index);
@@ -840,8 +1046,8 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
 
     if (hasGoal)
     {
-        DoorControl const* const control = paths[goalSector].activation;
-        Portal const* edge = control ? directPaths[control->sector].first : paths[goalSector].first;
+        DoorControl const* const control = ductExit ? nullptr : paths[goalSector].activation;
+        Portal const* edge = ductExit ? ductExit : control ? directPaths[control->sector].first : paths[goalSector].first;
         vec3_t waypoint = edge ? edge->pos : control ? control->pos : goal;
         if (room.concave && world.duke && (!edge || edge->passage == Passage::CrossSlime)
             && distance(bot.pos, waypoint) > 2 * ProbeDistance)
@@ -935,7 +1141,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
                 }
                 else if (edge->narrow && range < 450.) plan.speed = 38;
                 if (edge->blocker >= 0 && !plan.jump && !bot.shielded && !bot.shrunk
-                    && (room.crawlspace || !opponent || !opponent->visible))
+                    && (room.crawlspace || plan.duct.sector >= 0 || !opponent || !opponent->visible))
                 {
                     plan.blocker = edge->blocker;
                     plan.weapon = clearingWeapon(world, bot);
@@ -1057,12 +1263,13 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             plan.leadOffset = leadOffset(bot.pos, combatTarget->pos, combatTarget->velocity, speed);
         }
         // Back away when the only loaded combat weapons need more splash clearance.
-        if (!defenderTarget && plan.pool < 0)
+        if (!defenderTarget && plan.pool < 0 && plan.duct.sector < 0 && !ductExit)
             desired = normalizeAngle(aim + strafe * (chosenWeapon < 0 || range < 1080. ? 768 : range > 5000. ? 200 : 550));
         else if (!approachAlly && plan.pickup < 0 && plan.portal < 0)
             desired = normalizeAngle(aim + strafe * 768);
     }
     else if (!opponent && world.duke && !bot.shrunk && !plan.useMedkit && !plan.open && plan.panel < 0 && !plan.climb
+             && plan.duct.sector < 0
              && !plan.crouch && !plan.jump && !plan.precise && !leavingDanger && plan.pool < 0)
     {
         int const tripmine = world.weaponIds[TRIPBOMB_WEAPON__STATIC];
@@ -1124,9 +1331,17 @@ bool visibleForStomp(vec3_t const& source, int sourceSector, vec3_t target, int 
     return visible(source, sourceSector, target, targetSector);
 }
 
+int accessMaskForPalette(int pal)
+{
+    if (pal == 0) return 1;
+    if (pal == 21) return 2;
+    if (pal == 23) return 4;
+    return -1;
+}
+
 void addPickups(Snapshot& world)
 {
-    struct PickupTile { int tile; PickupKind kind; int index; float value; };
+    struct PickupTile { int tile; PickupKind kind; int index; float value; bool dukeOnly = false; };
     static constexpr PickupTile tiles[] = {
         { SHOTGUNSPRITE__STATIC, PickupKind::Weapon, SHOTGUN_WEAPON__STATIC, 156.f },
         { RPGSPRITE__STATIC, PickupKind::Weapon, RPG_WEAPON__STATIC, 145.f },
@@ -1135,14 +1350,17 @@ void addPickups(Snapshot& world)
         { SHRINKERSPRITE__STATIC, PickupKind::Weapon, SHRINKER_WEAPON__STATIC, 89.f },
         { FREEZESPRITE__STATIC, PickupKind::Weapon, FREEZE_WEAPON__STATIC, 88.f },
         { TRIPBOMBSPRITE__STATIC, PickupKind::Weapon, TRIPBOMB_WEAPON__STATIC, 42.f },
-        { HBOMBAMMO__STATIC, PickupKind::Weapon, HANDBOMB_WEAPON__STATIC, 72.f },
-        { HEAVYHBOMB__STATIC, PickupKind::Weapon, HANDBOMB_WEAPON__STATIC, 36.f },
+        { HBOMBAMMO__STATIC, PickupKind::Weapon, HANDBOMB_WEAPON__STATIC, 72.f, true },
+        { HEAVYHBOMB__STATIC, PickupKind::Weapon, HANDBOMB_WEAPON__STATIC, 36.f, true },
         { FIRSTGUNSPRITE__STATIC, PickupKind::Weapon, PISTOL_WEAPON__STATIC, 33.f },
+        { AMMO__STATIC, PickupKind::Ammo, PISTOL_WEAPON__STATIC, 20.f, true },
+        { AMMOLOTS__STATIC, PickupKind::Ammo, PISTOL_WEAPON__STATIC, 35.f, true },
         { SHOTGUNAMMO__STATIC, PickupKind::Ammo, SHOTGUN_WEAPON__STATIC, 65.f },
         { RPGAMMO__STATIC, PickupKind::Ammo, RPG_WEAPON__STATIC, 60.f },
         { BATTERYAMMO__STATIC, PickupKind::Ammo, CHAINGUN_WEAPON__STATIC, 57.f },
         { DEVISTATORAMMO__STATIC, PickupKind::Ammo, DEVISTATOR_WEAPON__STATIC, 55.f },
         { CRYSTALAMMO__STATIC, PickupKind::Ammo, SHRINKER_WEAPON__STATIC, 36.f },
+        { GROWAMMO__STATIC, PickupKind::Ammo, GROW_WEAPON__STATIC, 36.f, true },
         { FREEZEAMMO__STATIC, PickupKind::Ammo, FREEZE_WEAPON__STATIC, 35.f },
         { COLA__STATIC, PickupKind::Health, 0, 10.f }, { SIXPAK__STATIC, PickupKind::Health, 0, 30.f },
         { ATOMICHEALTH__STATIC, PickupKind::Health, 0, 50.f }, { SHIELD__STATIC, PickupKind::Armor, 0, 0.f },
@@ -1153,6 +1371,7 @@ void addPickups(Snapshot& world)
         { AIRTANK__STATIC, PickupKind::Inventory, GET_SCUBA, 35.f },
         { HOLODUKE__STATIC, PickupKind::Inventory, GET_HOLODUKE, 31.f },
         { HEATSENSOR__STATIC, PickupKind::Inventory, GET_HEATS, 27.f },
+        { ACCESSCARD__STATIC, PickupKind::AccessCard, 0, 100.f, true },
     };
     for (int status : { STAT_DEFAULT, STAT_ACTOR, STAT_ZOMBIEACTOR, STAT_STANDABLE })
     {
@@ -1161,16 +1380,17 @@ void addPickups(Snapshot& world)
             auto const& s = sprite[i];
             if (!validSector(s.sectnum)) continue;
             int tile = std::abs(DYNAMICTILEMAP(s.picnum));
-            if (tile == HBOMBAMMO__STATIC && !world.duke) continue;
             // Ignore live or thrown pipebombs. Only map pickups own themselves.
-            if (tile == HEAVYHBOMB__STATIC && (!world.duke || s.owner != i || s.xvel || actor[i].t_data[3])) continue;
+            if (tile == HEAVYHBOMB__STATIC && (s.owner != i || s.xvel || actor[i].t_data[3])) continue;
             if (s.picnum == ATOMICHEALTH) tile = ATOMICHEALTH__STATIC;
             for (auto const& item : tiles)
             {
-                if (item.tile != tile) continue;
+                if (item.tile != tile || (item.dukeOnly && !world.duke)) continue;
+                int const index = item.kind == PickupKind::AccessCard ? accessMaskForPalette(s.pal) : item.index;
+                if (index < 0) break;
                 bool const available = s.xrepeat > 0 && !(s.cstat & 32768);
                 if (available || item.kind == PickupKind::Armor)
-                    world.pickups.push_back({ { s.x, s.y, s.z - world.height }, s.sectnum, item.index, s.picnum, i,
+                    world.pickups.push_back({ { s.x, s.y, s.z - world.height }, s.sectnum, index, s.picnum, i,
                                               item.kind, available, GTFLAGS(GAMETYPE_WEAPSTAY) && s.owner == i, item.value });
                 break;
             }
@@ -1217,12 +1437,7 @@ bool probeNarrowPortal(int from, int wallNum, int width, int height, vec3_t& way
 int switchAccessMask(spritetype const& s)
 {
     if (s.picnum == ACCESSSWITCH || s.picnum == ACCESSSWITCH2)
-    {
-        if (s.pal == 0) return 1;
-        if (s.pal == 21) return 2;
-        if (s.pal == 23) return 4;
-        return -1;
-    }
+        return accessMaskForPalette(s.pal);
     for (int const pic : { DIPSWITCH2, DIPSWITCH3, SLOTDOOR, SPACEDOORSWITCH,
                            HANDSWITCH, PULLSWITCH, LIGHTSWITCH, LIGHTSWITCH2 })
         if (s.picnum == pic || s.picnum == pic + 1) return 0;
@@ -1323,10 +1538,19 @@ int portalBlocker(int from, int wallNum, int height)
     int const x = int((int64_t(a.x) + b.x - dx) / 2), y = int((int64_t(a.y) + b.y - dy) / 2);
     if (!inside_p(x, y, from)) return -1;
     vec3_t pos{ x, y, getflorzofslope(from, x, y) - height };
+    vec3_t const start = pos;
     int16_t end = from;
     int const collision = clipmove(&pos, &end, dx * 16384, dy * 16384, 164, 4 << 8, 20 << 8, CLIPMASK0);
     if ((collision & 0xc000) != 0xc000) return -1;
     int const blocker = collision & 0x3fff;
+    // A player pressed against the grate can overlap the movement probe.
+    // Check the actual line through the opening before giving up on the shot.
+    if (sprite[blocker].picnum == APLAYER)
+    {
+        hitdata_t hit{};
+        hitscan(&start, from, dx, dy, 0, &hit, CLIPMASK1);
+        if (breakableBlocker(hit.sprite) && distance(start, { hit.x, hit.y, hit.z }) <= 768.) return hit.sprite;
+    }
     return breakableBlocker(blocker) ? blocker : -1;
 }
 
@@ -1810,6 +2034,7 @@ void addCrawlspaceRoutes(Snapshot& world)
     {
         auto& duct = world.rooms[n];
         if (!duct.crawlspace) continue;
+        world.ducts.push_back(n);
         for (auto& exit : duct.portals)
         {
             if (exit.passage != Passage::Walk || exit.narrow || exit.moving || exit.rise > 0) continue;
@@ -2069,6 +2294,11 @@ void observe(Snapshot& world, int slot)
     bot.shielded = rules::spawnProtected(slot);
     auto const& state = slotStates[slot];
     bot.enteredFrom = state.enteredFrom;
+    bot.enteredAt = state.enteredAt;
+    auto const& duct = state.plan.duct;
+    if (validSector(duct.sector) && world.rooms[duct.sector].crawlspace && state.enteredFrom != duct.sector
+        && world.tick - state.plan.tick <= PlanLifetime && (world.rooms[bot.sector].crawlspace || int32_t(duct.until - world.tick) > 0))
+        bot.duct = duct;
     if (world.duke && validSector(state.plan.patrol) && state.plan.tick / (3 * TickRate) == world.tick / (3 * TickRate))
         bot.patrol = state.plan.patrol;
     bot.grounded = p.on_ground && !p.jumping_counter && !p.jumping_toggle;

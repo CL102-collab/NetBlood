@@ -16,7 +16,7 @@ def rectangle(left, right, top=0, bottom=2048):
     return [(left, top), (right, top), (right, bottom), (left, bottom)]
 
 
-def arena_map(rooms, sprites, ceiling_door=None):
+def arena_map(rooms, sprites, ceiling_door=None, blocked_from=None):
     # Each room specifies floor and ceiling heights, floor tile and wall loops.
     _, x, y, _, _ = sprites[0]
     data = bytearray(struct.pack('<iiiihhH', 7, x, y, -(rooms[0][0] + 40) << 8, 0, 0, len(rooms)))
@@ -31,12 +31,12 @@ def arena_map(rooms, sprites, ceiling_door=None):
                 end = (j + 1) % len(points)
                 b = points[end]
                 edges[a, b] = (len(walls), i)
-                walls.append((a, b, start + end))
+                walls.append((a, b, start + end, i == blocked_from))
     data += struct.pack('<H', len(walls))
-    for a, b, end in walls:
+    for a, b, end, blocked in walls:
         # Connect coincident edges in opposite directions.
         link, neighbor = edges.get((b, a), (-1, -1))
-        data += WALL.pack(*a, end, link, neighbor, 0, 1, 0, 8, 0, 16, 16, 0, 0, 0, 0, -1)
+        data += WALL.pack(*a, end, link, neighbor, int(blocked), 1, 0, 8, 0, 16, 16, 0, 0, 0, 0, -1)
     data += struct.pack('<H', len(sprites))
     for sector, x, y, tile, flags in sprites:
         data += SPRITE.pack(x, y, -rooms[sector][0] << 8, flags, tile, 0, 0, 32, 0, 32, 32, 0, 0,
@@ -76,18 +76,56 @@ def door_map():
     return arena_map(rooms, [(0, 1536, 1792, 1405, 0), (6, -9216, 1024, 1405, 0)], ceiling_door=3)
 
 
-def duct_map():
+def duct_map(pickup=None, *, dead_end=False, split=False):
     # The 36-unit box sits 256 units back from a duct another 76 units higher.
     box = rectangle(3328, 3840, 1792, 2304)
     start = [(0, 0), (4096, 0), (4096, 1792), (4096, 2304), (4096, 4096), (0, 4096)]
-    finish = [(8192, 0), (12288, 0), (12288, 4096), (8192, 4096), (8192, 2304), (8192, 1792)]
-    rooms = [(0, 160, 89, start, box[::-1]), (36, 160, 89, box),
-             (112, 144, 89, rectangle(4096, 8192, 1792, 2304)),
-             (0, 160, 89, finish), (0, 160, 89, rectangle(-10240, -8192))]
-    # Two wall-aligned GRATE1 sprites, a pipebomb box inside and armor beyond the exit.
-    return arena_map(rooms, [(0, 1024, 2048, 1405, 0), (4, -9216, 1024, 1405, 0),
-                             (2, 4096, 2048, 595, 17), (2, 8192, 2048, 595, 17),
-                             (2, 5632, 2048, 47, 0), (3, 10240, 2048, 54, 0)])
+    rooms = [(0, 160, 89, start, box[::-1]), (36, 160, 89, box)]
+    spans = [(4096, 9216), (9216, 16384)] if split else [(4096, 16384)]
+    rooms.extend((112, 144, 89, rectangle(left, right, 1792, 2304)) for left, right in spans)
+    last_duct = len(rooms) - 1
+    if not dead_end:
+        finish = [(16384, 0), (20480, 0), (20480, 4096), (16384, 4096), (16384, 2304), (16384, 1792)]
+        rooms.append((0, 160, 89, finish))
+    rooms.append((0, 160, 89, rectangle(-10240, -8192)))
+    sprites = [(0, 1024, 2048, 1405, 0), (len(rooms) - 1, -9216, 1024, 1405, 0), (2, 4096, 2048, 595, 17)]
+    if not dead_end:
+        sprites.append((last_duct, 16384, 2048, 595, 17))
+    if pickup is not None:
+        sprites.append((2, 5632, 2048, pickup, 0))
+    return arena_map(rooms, sprites)
+
+
+def escape_map(threat):
+    # Pistol ammo is behind the bot, past the enemy. Two intact grates
+    # stand between the bot and an empty room in the opposite direction.
+    start = [(-4096, 0), (3072, 0), (3072, 1536), (3072, 2304), (3072, 3584), (-4096, 3584)]
+    end = [(6144, 0), (9216, 0), (9216, 3584), (6144, 3584), (6144, 2304), (6144, 1536)]
+    rooms = [(0, 160, 89, start), (0, 32, 89, rectangle(3072, 6144, 1536, 2304)),
+             (0, 160, 89, end), (0, 160, 89, rectangle(-10240, -8192))]
+    enemy = (0, -2048, 1920, 1405, 0) if threat else (3, -9216, 1024, 1405, 0)
+    return arena_map(rooms, [(0, 1024, 1920, 1405, 0), enemy, (0, -3072, 1920, 40, 0),
+                             (1, 3072, 1920, 595, 17), (1, 6144, 1920, 595, 17)])
+
+
+def lanes_map(*, shelter=False, mirror=False, ammo=False):
+    # A short exposed corridor faces the opponent. A low side passage
+    # either leads to their flank or ends behind cover.
+    start = [(0, 0), (3072, 0), (3072, 768), (3072, 1536), (3072, 3584), (0, 3584)]
+    end = [(6144, 0), (9216, 0), (9216, 3584), (6144, 3584), (6144, 1536), (6144, 768)]
+    rooms = [(0, 160, 89, start), (0, 32, 89, rectangle(3072, 5632 if shelter else 6144, 0, 768)),
+             (0, 160, 89, end), (0, 160, 89, rectangle(3072, 6144, 1536, 3584))]
+    sprites = [(0, 2048, 1920, 1405, 0), (2, 7040, 2048, 1405, 0)]
+    if not shelter:
+        sprites.extend([(0, 2048, 1920, 28, 0), (2, 7040, 2048, 28, 0)])
+    if ammo:
+        sprites.append((1, 5300, 384, 41, 0))
+    if mirror:
+        rooms = [(floor, ceiling, tile, [(x, 3584 - y) for x, y in reversed(loop)])
+                 for floor, ceiling, tile, loop in rooms]
+        sprites = [(s, x, 3584 - y, tile, flags) for s, x, y, tile, flags in sprites]
+    # Keep the opponent in the far room while allowing sight and gunfire.
+    return arena_map(rooms, sprites, blocked_from=2)
 
 
 def main():
@@ -132,10 +170,49 @@ def main():
     print('Duke bot rounded the corner and collected the shotgun.')
     check('DOOR.MAP', door_map(), 5, 60)
     print('Duke bot left the room through the ceiling door.')
-    end = check('DUCT.MAP', duct_map(), 3, 450)
+    check('EMPTY.MAP', duct_map(), 3, 450)
+    check('SPLIT.MAP', duct_map(split=True), 4, 450)
+    # With no enemy to hide from, the empty dead end should be left alone.
+    # Check the intact grate in case the bot returned between samples.
+    end = check('BLIND.MAP', duct_map(dead_end=True), 0, 450)
+    if end['pistol'] != '48':
+        raise AssertionError(f'Bot shot the grate of an empty dead end, got {end}')
+    end = check('SUPPLY.MAP', duct_map(41, dead_end=True), 0, 150)
+    if int(end['bullets']) <= 0:
+        raise AssertionError(f'Bot missed the ammo in a dead end, got {end}')
+    print('Duke bot traversed an empty duct and distinguished a supply cache from an empty dead end.')
+    quiet = check('QUIET.MAP', escape_map(False), 0, 55)
+    escape = check('ESCAPE.MAP', escape_map(True), 2, 95)
+    if int(quiet['pistol']) <= 48 or int(escape['pistol']) >= 48:
+        raise AssertionError(f'Expected the bot to skip ammo and shoot through the grates under threat, got {quiet}, {escape}')
+    cover = lanes_map(shelter=True)
+    holding = check('HIDE.MAP', cover, 1, 42)
+    waiting = check('HIDE.MAP', cover, 1, 55)
+    if (holding['x'], holding['y']) != (waiting['x'], waiting['y']):
+        raise AssertionError(f'Bot did not pause behind cover, got {holding}, {waiting}')
+    check('HIDE.MAP', cover, 0, 85)
+    # The bot should still watch the entrance if a pickup lies deeper inside.
+    waiting = check('CACHE.MAP', lanes_map(shelter=True, ammo=True), 1, 55)
+    if int(waiting['bullets']) or int(waiting['x']) >= 4800:
+        raise AssertionError(f'Bot abandoned cover for ammo, got {waiting}')
+    # Mirror the flank to distinguish a route choice from incidental strafing.
+    for mirror in (False, True):
+        arena = f'FLANK{int(mirror)}.MAP'
+        lanes = lanes_map(mirror=mirror)
+        check(arena, lanes, 1, 45)
+        check(arena, lanes, 2, 70)
+    print('Duke bot used empty vents to escape, take temporary cover and flank an enemy.')
+    # Verify a gain over the starting inventory even after shooting both grates.
+    for tile, field, initial in [(41, 'bullets', 0), (28, 'shotgun', 0), (53, 'medkit', 0),
+                                 (54, 'armor', 0), (100, 'health', 100), (40, 'pistol', 48),
+                                 (48, 'pistol', 48), (45, 'grow', 0)]:
+        end = check(f'DUCT{tile}.MAP', duct_map(tile), 3, 450)
+        if int(end[field]) <= initial:
+            raise AssertionError(f'Bot missed duct pickup {tile}, got {end}')
+    end = check('DUCT47.MAP', duct_map(47), 3, 450)
     if end['bombs'] != '5':
         raise AssertionError(f'Bot missed the pipebomb box, got {end}')
-    print('Duke bot climbed into the duct, cleared both grates, collected five pipebombs and exited.')
+    print('Duke bot cleared both grates and exited for each pickup.')
 
 
 if __name__ == '__main__':
