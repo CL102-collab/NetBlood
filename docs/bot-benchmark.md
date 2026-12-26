@@ -106,3 +106,13 @@ slot to the match’s `baseline_slot` to identify the champion.
 For a quick check, use `--seeds 101 --ticks 120`. To run against a comparison
 binary already built with `BOT_BENCHMARK_BASELINE`, pass `--binary /path/to/binary`.
 Promotion requires the runner-built binary and the full comparison.
+
+To check Duke navigation independently of match scores, run the following
+test with the Rednukem benchmark binary. It generates short slime crossings
+with different ledge heights and checks whether the candidate reaches the
+shotgun on a safe bank and stays out of traps.
+
+```sh
+python3 tests/rednukem-network/bot-navigation.py \
+  --binary /path/to/bot-benchmarks/obj/rednukem-benchmark --assets /path/to/duke3d-atomic
+```
