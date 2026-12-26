@@ -954,10 +954,10 @@ void traceBotBenchmark(int baselineSlot, const std::array<BenchmarkFrags, 2>& fr
         int const ammo = unsigned(weapon) < MAX_WEAPONS ? player.ammo_amount[weapon] : 0;
         std::printf("BOT_BENCHMARK_TRACE game=rednukem tick=%" PRIu32 " slot=%d role=%s "
                     "x=%d y=%d z=%d sector=%d health=%d weapon=%d ammo=%d score=%" PRId32
-                    " kills=%" PRIu64 " self_frags=%" PRIu64 "\n",
+                    " kills=%" PRIu64 " self_frags=%" PRIu64 " bombs=%d\n",
                     serverTick, p, p == baselineSlot ? "baseline" : "candidate", player.pos.x,
                     player.pos.y, player.pos.z, player.cursectnum, sprite[player.i].extra, weapon, ammo,
-                    rules::score(p), frags[p].kills, frags[p].selfFrags);
+                    rules::score(p), frags[p].kills, frags[p].selfFrags, player.ammo_amount[HANDBOMB_WEAPON]);
     }
 }
 
