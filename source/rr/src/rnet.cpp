@@ -469,7 +469,7 @@ bool load(const std::string& requested, bool reset, int volume = -1, int level =
     nextTick = timerGetFractionalTicks();
     return true;
 }
-bool changeMap() {
+bool changeMap(bool allowWithoutHumans = false) {
     std::string map = pendingMap; bool const restart = freshMap;
     mapQueued = false;
     recordMapPending = true;
@@ -483,7 +483,7 @@ bool changeMap() {
         if (slots[p].peer) beginJoin(p);
         else { slots[p].ready = true; spawn(p); }
     }
-    reconcileBots();
+    reconcileBots(allowWithoutHumans);
     roster(); social::tick();
     // Wait until there is a recordable player on the new map before appending
     // its Welcome. Everyone could leave during the map load.
@@ -922,6 +922,8 @@ void reconcileBots(bool allowWithoutHumans) {
 
 #ifdef NETBOT_BENCHMARK
 bool benchmarkUserMap = false;
+int benchmarkCoopPlayers = 0;
+bool benchmarkEpisode = false;
 
 [[noreturn]] void botBenchmarkError(const char* reason)
 {
@@ -965,6 +967,97 @@ void traceBotBenchmark(int baselineSlot, const std::array<BenchmarkFrags, 2>& fr
     }
 }
 
+// All co-op slots use the candidate AI. Keep the normal server clock across
+// maps, but apply the simulation limit independently to each level.
+[[noreturn]] void runCoopBenchmark()
+{
+    auto const& options = netbotbenchmark::options();
+    uint32_t interval = 0;
+    if (auto const* text = std::getenv("NETBOT_COOP_TRACE"))
+        if (!netbotbenchmark::number(text, interval)) botBenchmarkError("invalid co-op trace interval");
+    uint32_t const mask = (1u << capacity) - 1;
+    int const volume = ud.volume_number;
+    std::array<bool, MAXLEVELS> played{};
+    for (;;) {
+        if (!rules::coop() || !inGame() || ud.player_skill != 3 || ud.monsters_off)
+            botBenchmarkError("expected an active skill-3 co-op map with monsters");
+        if (ud.volume_number != volume || unsigned(ud.level_number) >= MAXLEVELS || played[ud.level_number])
+            botBenchmarkError("unexpected level transition before episode completion");
+        played[ud.level_number] = true;
+        for (int p = 0; p < capacity; ++p)
+            if (!bot(p) || !playing(p)) botBenchmarkError("missing co-op bot");
+
+        std::string const arena = currentMap.substr(currentMap.find_last_of("/\\") + 1);
+        std::printf("BOT_COOP_START map=%s map_crc=%08" PRIx32 " seed=%" PRIu32
+                    " players=%d skill=%d ticks=%d lives=%d sectors=%d enemies=%d\n",
+                    arena.c_str(), loadedMapCrc, options.seed, capacity, ud.player_skill,
+                    options.ticks, rules::lives(0), numsectors, g_player[0].ps->max_actors_killed);
+        std::vector<uint8_t> visited(numsectors);
+        int coverage = 0, keys = 0;
+        uint32_t const start = serverTick;
+        auto sample = [&](bool trace) {
+            for (int p = 0; p < capacity; ++p) {
+                auto const& player = *g_player[p].ps;
+                int const sectorNum = player.cursectnum;
+                if (unsigned(sectorNum) < visited.size() && !visited[sectorNum]) {
+                    visited[sectorNum] = 1;
+                    ++coverage;
+                }
+                keys |= player.got_access;
+                if (!trace) continue;
+                int const weapon = player.curr_weapon;
+                std::printf("BOT_COOP_TRACE map=%s tick=%" PRIu32 " slot=%d x=%d y=%d z=%d sector=%d"
+                            " health=%d lives=%d down=%d out=%d keys=%d access=%d fist=%d exit=%d"
+                            " weapon=%d ammo=%d kills=%d secrets=%d\n",
+                            arena.c_str(), serverTick - start, p, player.pos.x, player.pos.y, player.pos.z, sectorNum,
+                            sprite[player.i].extra, rules::lives(p), rules::downed(p), rules::spectating(p),
+                            player.got_access, player.access_incs, player.fist_incs, player.timebeforeexit,
+                            weapon, unsigned(weapon) < MAX_WEAPONS ? player.ammo_amount[weapon] : 0,
+                            player.actors_killed, player.secret_rooms);
+            }
+        };
+        sample(interval != 0);
+        bool won = false, lost = false;
+        for (int step = 0; step < options.ticks && !won && !lost; ++step) {
+            ++serverTick;
+            totalclock += TICSPERFRAME;
+            if (!rules::frozen()) {
+                bots::update(serverTick, mask);
+                auto& commands = inputfifo[movefifoplc & (MOVEFIFOSIZ - 1)];
+                for (int p = 0; p < capacity; ++p) commands[p] = bots::input(p);
+                ud.pause_on = 0;
+                G_DoMoveThings();
+            }
+            rules::tick();
+            ototalclock = totalclock;
+            if (!pendingError.empty()) botBenchmarkError(pendingError.c_str());
+            // Only MODE_EOL signals a completed level. With no time or
+            // frag limit an unsolicited intermission means team elimination.
+            int const mode = g_player[myconnectindex].ps->gm;
+            won = (mode & MODE_EOL) != 0;
+            lost = (mode & MODE_RESTART) || rules::intermission();
+            sample(interval && ((serverTick - start) % interval == 0 || step == options.ticks - 1 || won || lost));
+        }
+        bool const finale = won && ud.eog && !ud.from_bonus;
+        std::printf("BOT_COOP_RESULT map=%s ticks=%" PRIu32 " outcome=%s eog=%d keys=%d visited=%d\n",
+                    arena.c_str(), serverTick - start, won ? "win" : lost ? "loss" : "timeout", finale, keys, coverage);
+        if (!benchmarkEpisode || !won || finale) break;
+
+        // Follow the same intermission, secret exits and inventory transfer
+        // as a dedicated server. No human needs to connect between maps.
+        rules::levelEnded(true);
+        for (int p = 0; p < MAXPLAYERS; ++p) g_player[p].ps->gm &= ~(MODE_EOL | MODE_RESTART);
+        while (rules::intermission()) {
+            ++serverTick;
+            rules::tick();
+        }
+        if (!mapQueued || freshMap) botBenchmarkError("co-op exit did not queue the next level");
+        if (!changeMap(/*allowWithoutHumans=*/true)) botBenchmarkError(pendingError.c_str());
+    }
+    bots::stop();
+    G_GameExit(" ");
+}
+
 [[noreturn]] void runBotBenchmark()
 {
     if (!supportedGame() || !DUKE || RR)
@@ -981,7 +1074,10 @@ void traceBotBenchmark(int baselineSlot, const std::array<BenchmarkFrags, 2>& fr
         botBenchmarkError("requested stock map was not found");
     }
     rules::HostSettings settings;
-    settings.mode = 1; // Deathmatch.
+    if (benchmarkCoopPlayers) {
+        settings.mode = 0;
+        settings.difficulty = 3;
+    } else settings.mode = 1; // Deathmatch.
     rules::setHostSettings(settings);
 
     // The engine consults g_netServer while loading and simulating
@@ -989,7 +1085,7 @@ void traceBotBenchmark(int baselineSlot, const std::array<BenchmarkFrags, 2>& fr
     g_netServer = enet_host_create(nullptr, 1, 3, 0, 0);
     if (!g_netServer) botBenchmarkError("could not initialize the multiplayer host");
     running = true;
-    minimumPlayers = capacity = 2;
+    minimumPlayers = capacity = benchmarkCoopPlayers ? benchmarkCoopPlayers : 2;
     bots::reset();
     baselinebots::reset();
     if (!load(path, true))
@@ -1001,6 +1097,8 @@ void traceBotBenchmark(int baselineSlot, const std::array<BenchmarkFrags, 2>& fr
     ++generation;
     rules::mapStart();
     reconcileBots(/*allowWithoutHumans=*/true);
+    totalclock = ototalclock = lockclock = 0;
+    if (benchmarkCoopPlayers) runCoopBenchmark();
     if (numplayers != 2 || !bot(0) || !bot(1))
         botBenchmarkError("could not spawn both bots");
 
@@ -1015,7 +1113,6 @@ void traceBotBenchmark(int baselineSlot, const std::array<BenchmarkFrags, 2>& fr
                 " baseline_slot=%d ticks=%d\n", arena.c_str(), loadedMapCrc, options.seed, baselineSlot, options.ticks);
     if (tracing) traceBotBenchmark(baselineSlot, frags);
 
-    totalclock = ototalclock = lockclock = 0;
     for (int step = 0; step < options.ticks; ++step) {
         ++serverTick;
         totalclock += TICSPERFRAME;
@@ -2053,6 +2150,19 @@ bool argument(int argc, const char* const* argv, int& i) {
     if (rules::parseArgument(argc, argv, i)) { ++i; return true; }
     const char* arg = argv[i]; if (arg[0] != '-') return false;
 #ifdef NETBOT_BENCHMARK
+    if (!Bstrcasecmp(arg, "-botbenchmarkcoop")) {
+        uint32_t count = 0;
+        if (++i >= argc || benchmarkCoopPlayers || !netbotbenchmark::number(argv[i], count) || count < 2 || count > 4)
+            botBenchmarkError("-botbenchmarkcoop requires 2 to 4 players");
+        benchmarkCoopPlayers = int(count);
+        ++i;
+        return true;
+    }
+    if (!Bstrcasecmp(arg, "-botbenchmarkepisode")) {
+        benchmarkEpisode = true;
+        ++i;
+        return true;
+    }
     bool const userMap = !Bstrcasecmp(arg, "-botbenchmarkusermap");
     if (userMap || !Bstrcasecmp(arg, "-botbenchmarkmap")) {
         if (++i >= argc || !netbotbenchmark::selectArena(argv[i]))
@@ -2166,6 +2276,10 @@ bool argument(int argc, const char* const* argv, int& i) {
 void validateArguments()
 {
 #ifdef NETBOT_BENCHMARK
+    if (benchmarkCoopPlayers && !netbotbenchmark::active())
+        botBenchmarkError("-botbenchmarkcoop requires -botbenchmark");
+    if (benchmarkEpisode && (!benchmarkCoopPlayers || benchmarkUserMap))
+        botBenchmarkError("-botbenchmarkepisode requires -botbenchmarkcoop and stock maps");
     if (!netbotbenchmark::options().arena.empty() && !netbotbenchmark::active())
         botBenchmarkError("the benchmark map selector requires -botbenchmark");
     if (netbotbenchmark::active() && !pendingConnect.empty())

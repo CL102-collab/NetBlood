@@ -45,7 +45,7 @@ constexpr double StompApproachRange = 1400.;
 constexpr double StompCrouchRange = 768.;
 
 enum class PickupKind { Weapon, Ammo, Health, Armor, Inventory, AccessCard };
-enum class Passage { Walk, Door, Transport, Dive, Surface, Fall, CrossSlime, LedgeJump };
+enum class Passage { Walk, Door, Transport, Dive, Surface, Fall, CrossSlime, LedgeJump, Bridge, Leap, Crane, Shrunk };
 struct Pickup
 {
     vec3_t pos;
@@ -68,10 +68,17 @@ struct Room
     vec3_t center;
     std::vector<Portal> portals;
     bool damaging = false, severeHazard = false, mirror = false, externalOperator = false, moving = false;
+    bool water = false, fallArrival = false;
     bool hazardRim = false, concave = false, activeForcefield = false;
     bool flatSlime = false, crawlspace = false, platform = false;
     int activatorTag = 0, lockTag = 0, rotatingPanel = -1;
-    bool triggerOnly = false;
+    bool triggerOnly = false, lift = false, rotating = false;
+    vec2_t divider{}, axis{};
+    bool divided() const { return axis.x || axis.y; }
+    bool side(vec3_t const& p) const
+    {
+        return (double(p.x) - divider.x) * axis.y > (double(p.y) - divider.y) * axis.x;
+    }
     int64_t ceilingTravel = 0, floorTravel = 0;
 };
 struct DoorControl
@@ -79,6 +86,16 @@ struct DoorControl
     vec3_t pos;
     int sprite, sector, tag, accessMask;
     bool unlocks;
+};
+enum class Task { Exit, Button, Card, Switch, Boss, Trigger, Shrinker, Crack };
+enum class GateUse { Ordinary, DisableField, EnterTurntable, CallTurntable, LeaveTurntable };
+struct Objective
+{
+    vec3_t pos, aim;
+    int sector, sprite, tag, access;
+    Task task;
+    int priority = 0;
+    GateUse gate = GateUse::Ordinary;
 };
 struct MovementObstacle
 {
@@ -104,7 +121,7 @@ struct Threat
     int id, sector, health;
     bool visible, protectedTarget;
     uint32_t attackUntil = 0;
-    bool stompable = false;
+    bool stompable = false, boss = false;
 };
 struct Tripwire
 {
@@ -126,8 +143,17 @@ struct DuctRoute
     uint32_t until = 0;
     bool retreat = false;
 };
+struct Boundary
+{
+    vec3_t a, b;
+    int wallNum;
+    bool blocking;
+};
 struct BotState
 {
+    std::vector<Boundary> outline;
+    std::vector<vec3_t> bends;
+    bool cliff = false;
     vec3_t pos;
     vec3_t trapPosition;
     std::array<MovementProbe, Directions> probes{};
@@ -136,6 +162,7 @@ struct BotState
     DuctRoute duct;
     uint32_t enteredAt = 0;
     std::array<int, 3> avoidPortals{{ -1, -1, -1 }};
+    std::vector<int> avoidObjectives;
     std::array<int, MAX_WEAPONS> ammo{}, maxAmmo{};
     std::array<int, GET_MAX> inventory{};
     std::vector<Threat> threats;
@@ -147,25 +174,26 @@ struct BotState
     int health = 0, maxHealth = 100, maxArmor = 100, step = 0, stuck = 0;
     int trapMount = -1, armedMines = 0, avoidPickup = -1, accessMask = 0;
     int shore = -1;
-    int enteredFrom = -1, jumpTo = -1, cornerPortal = -1, patrol = -1;
+    int enteredFrom = -1, jumpTo = -1, jumpSpeed = 0, cornerPortal = -1, patrol = -1;
     vec3_t landing{}, corner{};
     bool grounded = false;
     bool hasTrapPosition = false;
     bool shrunk = false, jetpack = false, underwater = false, surfaceWater = false;
-    bool down = false, out = false, shielded = false;
+    bool down = false, out = false, shielded = false, exiting = false, thrown = false;
 };
 struct Snapshot
 {
     std::vector<Room> rooms;
     std::vector<int> ducts;
     std::vector<DoorControl> controls;
+    std::vector<Objective> objectives;
     std::vector<Pickup> pickups;
     std::vector<Tripwire> mines;
     std::array<BotState, MAXPLAYERS> players{};
     std::array<int, MAX_WEAPONS> weaponIds{};
     uint32_t tick = 0, mask = 0;
     int splashRadius = 0, height = 0;
-    bool duke = false;
+    bool duke = false, coop = false, guardedExit = false, bossEncounter = false;
 };
 struct Plan
 {
@@ -177,6 +205,7 @@ struct Plan
     int portal = -1, doorSector = -1, controlSprite = -1, controlTag = 0, blocker = -1;
     int walkFrom = -1, walkTo = -1;
     int jumpTo = -1, patrol = -1;
+    int objective = -1;
     int pool = -1, shore = -1;
     int panel = -1, panelWall = -1;
     vec3_t leadOffset{}, approach{};
@@ -185,7 +214,7 @@ struct Plan
     bool respawn = false, open = false, jump = false, crouch = false, useMedkit = false;
     bool useSteroids = false, toggleJetpack = false, placeMine = false, precise = false, defensiveFire = false;
     bool retrySafeWalk = false, retryLongWalk = false, alternateEntry = false;
-    bool roundingCorner = false;
+    bool throwBomb = false, roundingCorner = false, followBend = false, waitingForTransport = false;
 };
 using Decisions = std::array<Plan, MAXPLAYERS>;
 
@@ -195,6 +224,8 @@ struct SlotState
     uint32_t token = 0, lastProgress = 0, retryAt = 0, usedDoorAt = 0, enteredAt = 0;
     int lastSector = -1, enteredFrom = -1, enteredBy = -1, entryPickup = -1;
     std::array<std::pair<int, uint32_t>, 3> failedPortals{{ { -1, 0 }, { -1, 0 }, { -1, 0 } }};
+    int lastFailure = -1, consecutiveFailures = 0;
+    std::vector<std::pair<int, uint32_t>> failedObjectives;
     vec3_t lastPos{}, progressPos{};
     int stuck = 0, health = 0, avoidPickup = -1;
 };
@@ -308,6 +339,7 @@ bool avoiding(BotState const& bot, int portal)
 std::vector<Route> routes(Snapshot const& world, BotState const& bot, bool escaping, std::vector<AvailableControl> const& controls = {})
 {
     std::vector<Route> result(world.rooms.size());
+    std::vector<Route> otherSide;
     using Node = std::pair<double, int>;
     std::priority_queue<Node, std::vector<Node>, std::greater<Node>> open;
     result[bot.sector] = { 0, nullptr, bot.pos };
@@ -317,13 +349,20 @@ std::vector<Route> routes(Snapshot const& world, BotState const& bot, bool escap
     {
         auto const entry = open.top();
         open.pop();
-        Route const from = result[entry.second];
+        int const index = entry.second < 0 ? ~entry.second : entry.second;
+        auto const& room = world.rooms[index];
+        Route const from = entry.second < 0 ? otherSide[index] : result[index];
         if (entry.first > from.cost) continue;
-        for (Portal const& portal : world.rooms[entry.second].portals)
+        for (Portal const& portal : room.portals)
         {
+            if (room.divided() && room.side(from.arrival) != room.side(portal.pos)) continue;
             if (portal.escapeOnly && !escaping) continue;
+            if (portal.passage == Passage::Shrunk && !bot.shrunk) continue;
+            // Keep the walk above a room separate from its ground floor.
+            if (portal.passage == Passage::Bridge && std::abs(int64_t(from.arrival.z) - portal.pos.z) > (20 << 8))
+                continue;
             if (avoiding(bot, portal.id)) continue;
-            if (portal.passage == Passage::CrossSlime && (portal.destination == entry.second || avoiding(bot, portal.shore)))
+            if (portal.passage == Passage::CrossSlime && (portal.destination == index || avoiding(bot, portal.shore)))
                 continue;
             auto const& destination = world.rooms[portal.destination];
             bool const door = portal.passage == Passage::Door;
@@ -342,19 +381,24 @@ std::vector<Route> routes(Snapshot const& world, BotState const& bot, bool escap
                     controlCost = found->cost + distance(activation->pos, portal.pos) * .5;
                 }
             }
-            if (portal.rise > JumpRise && !canFly && !door && portal.passage != Passage::LedgeJump) continue;
+            if (portal.rise > (world.coop && !destination.crawlspace ? (96 << 8) : JumpRise)
+                && !destination.water && !canFly && !door && portal.passage != Passage::LedgeJump) continue;
             // A shrunken player moves too low to step up even a small curb.
-            if (world.duke && bot.shrunk && !bot.jetpack && !door && portal.rise > 0) continue;
+            if (world.duke && bot.shrunk && !bot.jetpack && !door && portal.rise > 0 && (!world.coop || !from.first)) continue;
             if (portal.blocker >= 0 && (bot.shrunk || clearingWeapon(world, bot) < 0)) continue;
             // A pit or an active crusher can kill a bot before its next planned move.
-            if (destination.severeHazard && !world.rooms[entry.second].severeHazard) continue;
-            if (destination.damaging && portal.rise < -DangerousDrop && !canFly) continue;
+            if (destination.severeHazard && !room.severeHazard) continue;
+            if (destination.damaging && portal.rise < -DangerousDrop && !canFly && (!world.coop || destination.severeHazard)) continue;
             double cost = from.cost + distance(from.arrival, portal.pos) + 128 + controlCost;
             if (door) cost += 1200;
             if (portal.passage == Passage::Dive || portal.passage == Passage::Surface) cost += 700;
             if (portal.passage == Passage::Fall) cost += 1200;
-            if (portal.passage == Passage::LedgeJump) cost += distance(portal.pos, portal.arrival);
+            if (portal.passage == Passage::Crane) cost += 5000 + distance(portal.pos, portal.arrival);
+            if (portal.passage == Passage::Leap) cost += 1800 + distance(portal.pos, portal.arrival);
+            if (portal.passage == Passage::LedgeJump || portal.passage == Passage::Bridge)
+                cost += distance(portal.pos, portal.arrival);
             if (portal.rise > bot.step) cost += 500;
+            if (world.coop && portal.rise > JumpRise) cost += 2500;
             if (portal.rise < -LongDrop && !canFly) cost += 2200;
             if (portal.passage == Passage::CrossSlime)
             {
@@ -362,13 +406,22 @@ std::vector<Route> routes(Snapshot const& world, BotState const& bot, bool escap
                 cost += bot.inventory[GET_BOOTS] > 0 || bot.jetpack ? exposure + 400. : exposure * 1.5 + 1200.;
             }
             if (destination.damaging) cost += bot.inventory[GET_BOOTS] > 0 ? 900 : 3600;
-            Route& to = result[portal.destination];
+            // A closed partition can cut one sector in two. Re-entering from
+            // the opposite side (e.g. through a duct) reaches different exits.
+            int next = portal.destination;
+            if (destination.divided() && result[next].cost < Unreachable
+                && destination.side(result[next].arrival) != destination.side(portal.arrival))
+            {
+                if (otherSide.empty()) otherSide.resize(result.size());
+                next = ~next;
+            }
+            Route& to = next < 0 ? otherSide[~next] : result[next];
             if (cost < to.cost)
             {
                 to = { cost, from.first ? from.first : &portal, portal.arrival, activation,
                        from.crossesSlime || portal.passage == Passage::CrossSlime };
                 if (destination.crawlspace) to.ductEntry = from.ductEntry >= 0 ? from.ductEntry : portal.destination;
-                open.emplace(cost, portal.destination);
+                open.emplace(cost, next);
             }
         }
     }
@@ -408,6 +461,8 @@ float pickupValue(Snapshot const& world, BotState const& bot, Pickup const& pick
             }
             if (!armed(bot, world.weaponIds[index])) return pickup.value + (hasGoodWeapon ? 0.f : pickup.value);
             // Weapon-stay pickups can only be collected once. Target ammo boxes for replenishment.
+            if (world.bossEncounter && !pickup.weaponStays && bot.ammo[world.weaponIds[index]] < bot.maxAmmo[world.weaponIds[index]])
+                return pickup.value * .5f;
             return 0;
         case PickupKind::Ammo:
         {
@@ -698,6 +753,243 @@ Portal const* chooseDuctExit(Snapshot const& world, BotState const& bot, Portal 
     return best;
 }
 
+bool bossTile(int pic)
+{
+    return pic == BOSS1 || pic == BOSS2 || pic == BOSS3 || pic == BOSS4;
+}
+
+void coopCombat(Snapshot const& world, BotState const& bot, Plan& plan)
+{
+    if (bot.shrunk || bot.shielded || plan.open || plan.blocker >= 0 || plan.placeMine) return;
+
+    // Keep a loaded hitscan weapon in hand while moving between objectives.
+    int gun = -1, strongest = -1;
+    for (int kind : { CHAINGUN_WEAPON__STATIC, SHOTGUN_WEAPON__STATIC, PISTOL_WEAPON__STATIC })
+    {
+        int const weapon = world.weaponIds[kind];
+        if (!armed(bot, weapon)) continue;
+        if (strongest < 0) strongest = kind;
+        if (gun < 0 || weapon == bot.weapon) gun = kind;
+    }
+
+    double best = Unreachable;
+    for (auto const& enemy : bot.threats)
+    {
+        if (!enemy.visible || enemy.protectedTarget || enemy.health <= 0) continue;
+        double const range = distance(bot.pos, enemy.pos);
+        int const aim = direction(bot.pos, enemy.pos);
+        double cost = std::hypot(range, (double(enemy.pos.z) - bot.pos.z) / 16.)
+            + .5 * std::abs(angleDifference(bot.angle, aim));
+        if (int32_t(enemy.attackUntil - world.tick) > 0) cost *= .75;
+        if (cost >= best) continue;
+
+        // Save rockets for tough enemies or an empty gun. Leave extra room
+        // for movement before the shot. The input tick checks the actual ray.
+        int kind = enemy.boss || range < 4000. ? strongest : gun;
+        if ((!enemy.boss && enemy.health >= 250) || gun < 0)
+            for (int rocket : { RPG_WEAPON__STATIC, DEVISTATOR_WEAPON__STATIC })
+                if (armed(bot, world.weaponIds[rocket]) && range > projectileSplashRadius(rocket, world.splashRadius) + 1200.)
+                {
+                    kind = rocket;
+                    break;
+                }
+        if (kind < 0 && range < 700.) kind = KNEE_WEAPON__STATIC;
+        if (kind < 0 && armed(bot, world.weaponIds[FREEZE_WEAPON__STATIC])) kind = FREEZE_WEAPON__STATIC;
+        if (kind < 0 && range > 1200. && armed(bot, world.weaponIds[SHRINKER_WEAPON__STATIC])) kind = SHRINKER_WEAPON__STATIC;
+        if (kind < 0) continue;
+
+        best = cost;
+        plan.look = aim;
+        plan.targetId = enemy.id;
+        plan.weaponKind = kind;
+        plan.weapon = world.weaponIds[kind];
+        plan.defensiveFire = true;
+        plan.recoveryFireUntil = enemy.attackUntil;
+        int speed = explosiveSpeed(kind);
+        if (bot.underwater) speed /= 2;
+        if (kind == FREEZE_WEAPON__STATIC) speed = RocketSpeed;
+        if (kind == SHRINKER_WEAPON__STATIC) speed = ShrinkerSpeed;
+        plan.leadOffset = leadOffset(bot.pos, enemy.pos, enemy.velocity, speed);
+    }
+}
+
+// Both endpoints are inside the room. A straight walk may still cross a
+// wall or cut over the edge of a drop. Leave room for the player's radius.
+bool clearWalk(BotState const& bot, vec3_t const& a, vec3_t const& b, bool shortcut = false)
+{
+    double const dx = double(b.x) - a.x, dy = double(b.y) - a.y;
+    double const length2 = dx*dx + dy*dy;
+    if (length2 < 1.) return true;
+    for (auto const& line : bot.outline)
+    {
+        if (shortcut && !line.blocking) continue;
+        double const x = double(line.a.x) - a.x, y = double(line.a.y) - a.y;
+        double const u = double(line.b.x) - line.a.x, v = double(line.b.y) - line.a.y;
+        double const cross = dx*y - dy*x, along = dx*x + dy*y;
+        if (along > 0. && along < length2 && cross*cross < 164.*164.*length2) return false;
+        double const d = dx*v - dy*u, t = x*v - y*u;
+        if (cross * (cross+d) <= 0. && t * (t-d) < 0.) return false;
+    }
+    return true;
+}
+
+bool nextBend(BotState const& bot, Portal const* edge, vec3_t goal, vec3_t& waypoint)
+{
+    if (bot.bends.empty()) return false;
+    if (edge && edge->passage != Passage::Leap)
+    {
+        if (edge->passage != Passage::Walk && edge->passage != Passage::Door) return false;
+        auto const found = std::find_if(bot.outline.begin(), bot.outline.end(), [edge](Boundary const& w) {
+            return w.wallNum == edge->id;
+        });
+        if (found == bot.outline.end()) return false;
+        auto const& a = found->a;
+        auto const& b = found->b;
+        double const len = distance(a, b);
+        if (len < NarrowPortalWidth) return false;
+        goal.x = int((double(a.x) + b.x) * .5 - (double(b.y) - a.y) * 240. / len);
+        goal.y = int((double(a.y) + b.y) * .5 + (double(b.x) - a.x) * 240. / len);
+    }
+    if (clearWalk(bot, bot.pos, goal, !bot.cliff))
+    {
+        waypoint = goal;
+        return bot.cliff;
+    }
+    // Search a visibility graph over the inset corners of this sector.
+    auto points = bot.bends;
+    points.push_back(goal);
+    points.push_back(bot.pos);
+    std::vector<double> cost(points.size(), Unreachable);
+    std::vector<int> first(points.size(), -1);
+    using Node = std::pair<double, int>;
+    std::priority_queue<Node, std::vector<Node>, std::greater<Node>> open;
+    int const start = int(points.size()) - 1;
+    cost[start] = 0.;
+    open.emplace(0., start);
+    while (!open.empty())
+    {
+        auto const top = open.top();
+        open.pop();
+        int const i = top.second;
+        if (top.first > cost[i]) continue;
+        if (i == start-1)
+        {
+            waypoint = points[first[i]];
+            return true;
+        }
+        for (int j = 0; j < start; ++j)
+        {
+            double const candidate = cost[i] + distance(points[i], points[j]);
+            if (candidate >= cost[j] || !clearWalk(bot, points[i], points[j], !bot.cliff)) continue;
+            cost[j] = candidate;
+            first[j] = i == start ? j : first[i];
+            open.emplace(candidate, j);
+        }
+    }
+    return false;
+}
+
+Objective const* chooseObjective(Snapshot const& world, BotState const& bot, std::vector<Route> const& paths)
+{
+    Objective const* best = nullptr;
+    double bestCost = Unreachable;
+    bool checkedTunnels = false, needShrinker = false;
+    for (auto const& obj : world.objectives)
+    {
+        if (obj.task == Task::Shrinker && bot.shrunk) continue;
+        // A high control mounted above a lift cannot be operated until
+        // the platform starts up. Don't blacklist it while it is out of reach.
+        if (obj.task == Task::Switch && !bot.jetpack && world.rooms[obj.sector].floorTravel < 0
+            && !world.rooms[obj.sector].moving && int64_t(obj.pos.z) - obj.aim.z > (96 << 8)) continue;
+        if (obj.task == Task::Card ? (obj.access & bot.accessMask) != 0 : (obj.access & ~bot.accessMask) != 0) continue;
+        if (std::find(bot.avoidObjectives.begin(), bot.avoidObjectives.end(), obj.sprite) != bot.avoidObjectives.end()) continue;
+        double cost = travel(paths, obj.sector, obj.pos);
+        // Finish disabling a nearby forcefield before turning the platform
+        // away. Once the route is clear, return via the controls on this side.
+        if (obj.gate == GateUse::DisableField && cost < 4000.) return &obj;
+        if (obj.gate == GateUse::EnterTurntable && !world.guardedExit) continue;
+        if (obj.gate == GateUse::CallTurntable && (world.guardedExit || obj.sector != bot.sector)) continue;
+        if (obj.gate == GateUse::LeaveTurntable && (world.guardedExit || world.rooms[obj.sector].activatorTag != obj.tag
+            || paths[obj.sector].cost > 7200.)) continue;
+        cost -= obj.priority;
+        if (obj.task == Task::Exit || obj.task == Task::Button || obj.task == Task::Boss) cost -= 100000.;
+        else if (obj.task == Task::Switch && obj.access) cost -= 80000.;
+        else if (obj.task == Task::Card) cost -= 45000.;
+        else if (obj.task == Task::Crack)
+        {
+            if (cost == Unreachable || bot.shrunk) continue;
+            if (!bot.thrown && !bot.ammo[world.weaponIds[HANDBOMB_WEAPON__STATIC]])
+            {
+                // Cover a teammate handling the demolition from the supply
+                // point even if weapon-stay prevents a second pickup.
+                bool const cover = std::any_of(world.players.begin(), world.players.end(), [&](BotState const& ally) {
+                    return ally.health > 0 && (ally.thrown || ally.ammo[world.weaponIds[HANDBOMB_WEAPON__STATIC]])
+                        && distance(ally.pos, obj.aim) < 6000.;
+                });
+                if (std::none_of(world.pickups.begin(), world.pickups.end(), [&](Pickup const& item) {
+                        return item.kind == PickupKind::Weapon && item.kindIndex == HANDBOMB_WEAPON__STATIC
+                            && item.available && (cover || pickupValue(world, bot, item, false) > 0.f)
+                            && paths[item.sector].cost != Unreachable && distance(item.pos, obj.aim) < 4000.;
+                    })) continue;
+            }
+            // Conserve explosives while there are cards or accessible
+            // controls. Some cracks lead only to optional supplies.
+            cost += 4000.;
+        }
+        else if (obj.task == Task::Shrinker)
+        {
+            if (cost == Unreachable) continue;
+            // All firing positions share the same hypothetical route search.
+            if (!checkedTunnels)
+            {
+                BotState small = bot;
+                small.shrunk = true;
+                auto const tunnels = routes(world, small, false);
+                needShrinker = std::any_of(world.objectives.begin(), world.objectives.end(), [&](Objective const& next) {
+                    return next.task != Task::Shrinker && paths[next.sector].cost == Unreachable && tunnels[next.sector].cost != Unreachable;
+                });
+                checkedTunnels = true;
+            }
+            if (!needShrinker) continue;
+            // Catch the ray near the entrance to the low passage. Crossing
+            // the room after shrinking can use up most of the effect.
+            double approach = Unreachable;
+            for (auto const& edge : world.rooms[obj.sector].portals)
+                if (edge.passage == Passage::Shrunk)
+                    approach = std::min(approach, distance(edge.pos, obj.pos));
+            cost += 2. * std::min(approach, 4096.) - 45000.;
+        }
+        else if (obj.task == Task::Trigger) cost -= 16000.;
+        if (cost < bestCost)
+        {
+            best = &obj;
+            bestCost = cost;
+        }
+    }
+    return best;
+}
+
+// A drop from a transporter can give a single chance to reach a high
+// ledge. Steer while falling and leave the final approach to normal routes.
+int ledgeSupply(Snapshot const& world, BotState const& bot, vec3_t const& from)
+{
+    int heading = -1;
+    float best = 0;
+    for (auto const& item : world.pickups)
+    {
+        if (item.kind != PickupKind::Weapon || !item.available
+            || int64_t(item.pos.z) - from.z < -(64 << 8) || int64_t(item.pos.z) - from.z > (192 << 8)
+            || distance(from, item.pos) > 2800.) continue;
+        float const value = pickupValue(world, bot, item, false) * (item.kindIndex == CHAINGUN_WEAPON__STATIC ? 1.5f : 1.f);
+        if (value > best)
+        {
+            heading = direction(from, item.pos);
+            best = value;
+        }
+    }
+    return heading;
+}
+
 Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimedPickups)
 {
     auto const& bot = world.players[slot];
@@ -715,6 +1007,16 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
     // Finish a committed crossing before reconsidering pickups or retreating
     // to the nearest bank (which is usually the one we just left).
     plan.useMedkit = bot.health < bot.maxHealth && bot.inventory[GET_FIRSTAID] > 0;
+    if (world.bossEncounter && !bot.grounded && int64_t(room.center.z) - bot.pos.z > (80 << 8)
+        && (room.fallArrival || (bot.enteredFrom >= 0 && world.rooms[bot.enteredFrom].fallArrival)))
+    {
+        int const heading = ledgeSupply(world, bot, bot.pos);
+        if (heading >= 0)
+        {
+            plan.move = plan.look = heading;
+            return plan;
+        }
+    }
     if (bot.jumpTo >= 0)
     {
         // The player crosses the lower room in midair. Don't route back
@@ -723,10 +1025,19 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
         plan.duct = bot.duct;
         plan.approach = bot.landing;
         plan.look = plan.move = direction(bot.pos, bot.landing);
-        plan.speed = LedgeJumpSpeed;
+        plan.speed = bot.jumpSpeed;
         return plan;
     }
     plan.crouch = room.crawlspace;
+    if (bot.exiting)
+    {
+        // Stay under cover during a timed exit. Dying can cancel it.
+        plan.move = plan.look = bot.angle;
+        plan.precise = true;
+        plan.approach = bot.pos;
+        coopCombat(world, bot, plan);
+        return plan;
+    }
     if (bot.shore >= 0)
     {
         for (auto const& exit : room.portals)
@@ -749,6 +1060,24 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             return !portal.escapeOnly && !portal.controlTag && !next.damaging && !next.severeHazard && portal.rise <= JumpRise;
         });
     bool const escaping = leavingDanger || onEscapeRim;
+    if (world.coop && !leavingDanger && !bot.shrunk && !bot.shielded)
+    {
+        for (auto const& enemy : bot.threats)
+        {
+            if (!enemy.boss) continue;
+            // Keep moving across the boss's line of fire. Give splash weapons
+            // room to work and close back in before losing sight of it.
+            int const side = (slot + world.tick / 48) & 1 ? -1 : 1;
+            double const range = distance(bot.pos, enemy.pos);
+            int const strafe = range < 10000. ? 736 : range > 13000. ? 320 : 512;
+            plan.look = direction(bot.pos, enemy.pos);
+            plan.move = movement(world, bot, normalizeAngle(plan.look + side * strafe), false, -1);
+            coopCombat(world, bot, plan);
+            if (!enemy.visible || plan.weapon >= 0) return plan;
+            plan.look = plan.move = -1;
+            break;
+        }
+    }
     auto const directPaths = routes(world, bot, escaping);
     // A remote switch is an escape option if the local room has no
     // ordinary safe exit. Use direct routes for normal movement and combat.
@@ -786,7 +1115,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
     bool const hasGoodWeapon = combatWeapon(world, bot, 6000) >= 0;
     bool const canFight = hasGoodWeapon && !bot.shrunk && !bot.shielded;
     bool const ready = canFight && bot.health >= bot.maxHealth;
-    plan.useSteroids = bot.shrunk && bot.inventory[GET_STEROIDS] == 400;
+    plan.useSteroids = bot.shrunk && !world.coop && bot.inventory[GET_STEROIDS] == 400;
     bool const recoveryNearby = !ready && canFight && (plan.useMedkit
         || std::any_of(world.pickups.begin(), world.pickups.end(), [&](Pickup const& pickup) {
             return pickup.available && pickup.sprite != bot.avoidPickup
@@ -853,6 +1182,8 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
         }
     }
 
+    int supply = -1;
+    double supplyScore = 0.;
     for (size_t i = 0; i < world.pickups.size(); ++i)
     {
         auto const& pickup = world.pickups[i];
@@ -866,6 +1197,20 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             && world.rooms[first->destination].crawlspace && world.tick - bot.enteredAt < 2 * TickRate))) continue;
         double const trip = travel(paths, pickup.sector, pickup.pos);
         double const score = value / (1. + trip / 2600.) * (claimedPickups[i] && trip > 1200. ? .6 : 1.);
+        // Stock up before committing to a boss fight. A loaded pistol may
+        // handle the next enemy but is unlikely to last through the arena.
+        if (world.bossEncounter && !escaping && score > supplyScore && directPaths[pickup.sector].cost != Unreachable)
+        {
+            bool const gun = (pickup.kind == PickupKind::Weapon || pickup.kind == PickupKind::Ammo)
+                && (pickup.kindIndex == SHOTGUN_WEAPON__STATIC || pickup.kindIndex == CHAINGUN_WEAPON__STATIC
+                    || pickup.kindIndex == RPG_WEAPON__STATIC || pickup.kindIndex == DEVISTATOR_WEAPON__STATIC
+                    || pickup.kindIndex == PISTOL_WEAPON__STATIC);
+            if ((gun && trip < 4400.) || ((recoveryPickup(pickup) || pickup.kind == PickupKind::Armor) && trip < 2800.))
+            {
+                supplyScore = score;
+                supply = int(i);
+            }
+        }
         if (score > best)
         {
             best = score;
@@ -881,7 +1226,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
     for (vec3_t const& ally : bot.alliesDown)
     {
         auto const range = distance(bot.pos, ally);
-        double const score = 200. / (1. + range / 1500.);
+        double const score = (world.coop && range < 4000. ? 1000. : 200.) / (1. + range / 1500.);
         if (score > best)
         {
             best = score;
@@ -904,7 +1249,41 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
     }
     hasGoal = stompTarget || best > 0;
     Portal const* ductExit = nullptr;
-    bool const useDucts = !world.ducts.empty() && !escaping && !stompTarget && !approachAlly;
+    Objective const* objective = nullptr;
+    if (world.coop && !approachAlly && !stompTarget && !room.severeHazard)
+    {
+        objective = chooseObjective(world, bot, directPaths);
+        if (supply >= 0)
+        {
+            auto const& item = world.pickups[supply];
+            plan.pickup = supply;
+            plan.pickupSprite = item.sprite;
+            goal = item.pos;
+            goalSector = item.sector;
+            hasGoal = true;
+            opponent = nullptr;
+            objective = nullptr;
+        }
+        // A nearby pickup on the street below a bridge can strand us.
+        if (objective && plan.pickup >= 0 && travel(paths, goalSector, goal) < 2800.
+            && (!directPaths[objective->sector].first || directPaths[objective->sector].first->passage != Passage::Bridge))
+        {
+            auto const& item = world.pickups[plan.pickup];
+            if ((recoveryPickup(item) && bot.health < 55) || (item.kind == PickupKind::Weapon && !hasGoodWeapon
+                && item.kindIndex != TRIPBOMB_WEAPON__STATIC && item.kindIndex != HANDBOMB_WEAPON__STATIC))
+                objective = nullptr;
+        }
+        if (objective)
+        {
+            goal = objective->pos;
+            goalSector = objective->sector;
+            plan.objective = objective->sprite;
+            plan.pickup = plan.pickupSprite = -1;
+            opponent = nullptr;
+            hasGoal = true;
+        }
+    }
+    bool const useDucts = !objective && !world.ducts.empty() && !escaping && !stompTarget && !approachAlly;
     if (useDucts && plan.pickup >= 0 && goalSector == bot.duct.sector)
         plan.duct = bot.duct;
     if (useDucts && !room.crawlspace)
@@ -971,7 +1350,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             hasGoal = true;
         }
     }
-    if (leavingDanger)
+    if (leavingDanger && !objective)
     {
         double nearestSafe = Unreachable;
         for (size_t i = 0; i < world.rooms.size(); ++i)
@@ -1044,6 +1423,70 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
         }
     }
 
+    if (objective && objective->task == Task::Crack)
+    {
+        int const weapon = world.weaponIds[HANDBOMB_WEAPON__STATIC];
+        if (!bot.ammo[weapon] && !bot.thrown)
+        {
+            double cost = Unreachable;
+            for (auto const& item : world.pickups)
+            {
+                if (item.kind != PickupKind::Weapon || item.kindIndex != HANDBOMB_WEAPON__STATIC || !item.available
+                    || distance(item.pos, objective->aim) >= 4000.) continue;
+                double const price = travel(directPaths, item.sector, item.pos);
+                if (price >= cost) continue;
+                goal = item.pos;
+                goalSector = item.sector;
+                cost = price;
+            }
+        }
+        else if (bot.thrown || distance(bot.pos, goal) < 800.)
+        {
+            plan.weapon = weapon;
+            plan.throwBomb = true;
+            plan.look = direction(bot.pos, objective->aim);
+            plan.move = normalizeAngle(plan.look + 1024);
+            plan.precise = !bot.thrown;
+            plan.approach = goal;
+            return plan;
+        }
+    }
+    if (objective && objective->task == Task::Shrinker && distance(bot.pos, goal) < 700.)
+    {
+        plan.move = plan.look = direction(bot.pos, goal);
+        plan.precise = true;
+        plan.approach = goal;
+        plan.waitingForTransport = true;
+        return plan;
+    }
+    if (objective && (objective->task == Task::Switch || objective->task == Task::Button
+        || (objective->task == Task::Card && objective->tag > 0))
+        && distance(bot.pos, goal) < 500. && distance(bot.pos, objective->aim) < 1080.)
+    {
+        plan.open = true;
+        if (objective->task == Task::Card)
+        {
+            plan.doorSector = objective->tag;
+            plan.crouch = objective->aim.z - bot.pos.z >= (32 << 8);
+        }
+        else plan.controlSprite = objective->sprite;
+        if (objective->gate == GateUse::LeaveTurntable)
+        {
+            // Step past the tagged rim so neartag can see the switch.
+            goal.x = objective->aim.x + (goal.x - objective->aim.x) / 2;
+            goal.y = objective->aim.y + (goal.y - objective->aim.y) / 2;
+        }
+        plan.controlTag = objective->tag;
+        plan.move = plan.look = direction(bot.pos, objective->aim);
+        plan.precise = true;
+        plan.approach = goal;
+        if (bot.underwater)
+        {
+            plan.crouch = bot.pos.z < objective->aim.z - (18 << 8);
+            plan.jump = bot.pos.z > objective->aim.z - (6 << 8);
+        }
+        return plan;
+    }
     if (hasGoal)
     {
         DoorControl const* const control = ductExit ? nullptr : paths[goalSector].activation;
@@ -1064,9 +1507,50 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             waypoint = world.rooms[edge->destination].center;
         double const range = distance(bot.pos, waypoint);
         if (range > 96. || edge) desired = direction(bot.pos, waypoint);
+        if (objective && bot.surfaceWater && room.damaging && range > 1400. && !bot.jetpack && !bot.inventory[GET_BOOTS])
+            plan.jump = bot.grounded;
+        else if (objective && range > 1100. && (!edge || edge->rise >= -LongDrop) && nextBend(bot, edge, waypoint, plan.approach))
+        {
+            plan.followBend = plan.precise = true;
+            plan.portal = edge ? edge->id : -1;
+            plan.move = plan.look = direction(bot.pos, plan.approach);
+            coopCombat(world, bot, plan);
+            return plan;
+        }
         if (edge)
         {
             plan.portal = edge->id;
+            if (edge->passage == Passage::Crane)
+            {
+                plan.waitingForTransport = true;
+                plan.precise = true;
+                plan.approach = waypoint;
+                plan.look = plan.move = desired;
+                return plan;
+            }
+            if (edge->passage == Passage::Leap)
+            {
+                plan.move = plan.look = direction(bot.pos, waypoint);
+                // A moving lip may never come to rest at the launch point.
+                if (range < (edge->moving ? 420. : 48.) && bot.grounded)
+                {
+                    plan.jump = true;
+                    plan.jumpTo = edge->destination;
+                    plan.approach = edge->arrival;
+                    plan.move = plan.look = direction(bot.pos, edge->arrival);
+                }
+                else
+                {
+                    plan.precise = true;
+                    plan.approach = waypoint;
+                }
+                return plan;
+            }
+            if (edge->passage == Passage::Bridge || edge->passage == Passage::Shrunk)
+            {
+                plan.precise = true;
+                plan.approach = waypoint;
+            }
             if (edge->passage == Passage::LedgeJump)
             {
                 plan.look = plan.move = direction(bot.pos, edge->arrival);
@@ -1084,7 +1568,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
                     plan.precise = false;
                     plan.jumpTo = edge->destination;
                     plan.approach = edge->arrival;
-                    plan.speed = LedgeJumpSpeed;
+                    plan.speed = world.coop && distance(bot.pos, edge->arrival) > 1024. ? 80 : LedgeJumpSpeed;
                 }
                 return plan;
             }
@@ -1116,11 +1600,30 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
                 plan.doorSector = edge->operatorSector;
                 plan.look = desired;
                 plan.speed = 48;
+                if (room.lift && edge->operatorSector == bot.sector)
+                {
+                    // Get clear of the landing before starting the ride.
+                    plan.precise = true;
+                    plan.approach = room.center;
+                    plan.open &= distance(bot.pos, room.center) < 280.;
+                }
             }
             if (edge->passage == Passage::Walk && range < 1100.)
             {
                 plan.jump = edge->rise > bot.step && edge->blocker < 0;
-                if (!plan.jump && world.rooms[edge->destination].crawlspace && edge->rise <= bot.step)
+                if (world.coop && objective && bot.grounded && !bot.shrunk && !bot.surfaceWater && !bot.underwater
+                    && range < ProbeDistance && edge->blocker < 0)
+                {
+                    // On an uphill slope the player can still be below the
+                    // seam when their collision box reaches it.
+                    if (edge->rise > 0 && int64_t(bot.pos.z) - edge->pos.z > bot.step) plan.jump = true;
+                    // Several shallow risers inside the collision radius can
+                    // act as one tall step. Try a jump after exhausting walks.
+                    if (edge->passage == Passage::Walk && edge->rise >= 0 && bot.stuck
+                        && world.tick - bot.enteredAt > 40 * TickRate) plan.jump = true;
+                }
+                // Crouching too early prevents stepping over a raised duct lip.
+                if (!plan.jump && world.rooms[edge->destination].crawlspace && edge->rise <= (world.coop ? 0 : bot.step))
                     plan.crouch = true;
                 plan.climb = (edge->rise > (28 << 8) || (bot.jetpack && leavingDanger))
                     && waypoint.z - bot.pos.z < -(5 << 8);
@@ -1191,6 +1694,16 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             if ((edge->passage == Passage::Dive || edge->passage == Passage::Surface || edge->passage == Passage::Fall)
                 && range < 450.)
             {
+                if (world.bossEncounter && edge->passage == Passage::Fall && !bot.grounded
+                    && int64_t(edge->pos.z) - bot.pos.z < (168 << 8))
+                {
+                    int const heading = ledgeSupply(world, bot, edge->arrival);
+                    if (heading >= 0)
+                    {
+                        plan.move = plan.look = heading;
+                        return plan;
+                    }
+                }
                 // Remain in the source sector while the transport check runs.
                 plan.precise = true;
                 plan.approach = waypoint;
@@ -1219,6 +1732,28 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
     {
         desired = normalizeAngle(desired + ((bot.stuck / 10 + slot) & 1 ? 512 : -512));
         plan.jump = true;
+    }
+
+    if (world.coop)
+    {
+        if (bot.underwater && hasGoal)
+        {
+            auto const* e = paths[goalSector].first;
+            bool const surface = e && e->passage == Passage::Surface;
+            int const depth = e ? e->pos.z : goal.z;
+            plan.crouch = !surface && bot.pos.z < depth - (12 << 8);
+            plan.jump = surface || bot.pos.z > depth + (12 << 8);
+        }
+        plan.move = movement(world, bot, desired, leavingDanger, plan.pool);
+        if (plan.look < 0) plan.look = plan.move;
+        coopCombat(world, bot, plan);
+        // Avoid charging into close range while trying to line up a shot.
+        // Keep full speed for jumps, rescue attempts and dangerous floors.
+        if (plan.targetId >= 0 && plan.weaponKind != KNEE_WEAPON__STATIC && bot.grounded
+            && !plan.jump && !escaping && !approachAlly && !bot.underwater && !bot.surfaceWater
+            && std::abs(angleDifference(plan.move, plan.look)) < 384)
+            plan.speed = std::min(plan.speed, 26);
+        return plan;
     }
 
     // When leaving an attacker for a healing pickup, use a ready hitscan
@@ -1444,7 +1979,277 @@ int switchAccessMask(spritetype const& s)
     return -1;
 }
 
-int horizontalDoorAtPortal(int from, int wallNum, int width, vec3_t& seam, bool sliding)
+// Work backwards from the exit to tell which forcefields and selector doors
+// guard the way onward. This is only used to rank controls: the route search
+// still requires a traversable opening before it will enter any sector.
+std::vector<int> exitDistances(Snapshot const& world)
+{
+    std::vector<std::vector<int>> previous(numsectors);
+    std::vector<int> hops(numsectors, INT32_MAX), queue;
+    for (int status : { STAT_DEFAULT, STAT_MISC })
+        for (int i = headspritestat[status]; i >= 0; i = nextspritestat[i])
+            if (sprite[i].picnum == NUKEBUTTON && !sprite[i].pal && validSector(sprite[i].sectnum))
+                queue.push_back(sprite[i].sectnum);
+    std::vector<bool> opens(numsectors);
+    for (int i = headspritestat[STAT_EFFECTOR]; i >= 0; i = nextspritestat[i])
+        if (sprite[i].lotag == SE_13_EXPLOSIVE && validSector(sprite[i].sectnum)) opens[sprite[i].sectnum] = true;
+    for (int n = 0; n < numsectors; ++n)
+    {
+        auto const& sec = sector[n];
+        if (sec.lotag == -1 || sec.lotag == -2) queue.push_back(n);
+        for (auto const& edge : world.rooms[n].portals)
+        {
+            if (edge.controlTag || edge.escapeOnly || (edge.rise > (72 << 8) && edge.passage == Passage::Walk)) continue;
+            previous[edge.destination].push_back(n);
+        }
+        if (!opens[n] && !((sec.lotag & 255) == ST_20_CEILING_DOOR && world.rooms[n].triggerOnly)) continue;
+        for (int w = sec.wallptr, end = w + sec.wallnum; w < end; ++w)
+        {
+            int const m = wall[w].nextsector;
+            if (!validSector(m) || (wall[w].cstat & 1)) continue;
+            previous[n].push_back(m);
+            previous[m].push_back(n);
+        }
+    }
+    for (int n : queue) hops[n] = 0;
+    for (size_t j = 0; j < queue.size(); ++j)
+        for (int n : previous[queue[j]])
+            if (hops[n] == INT32_MAX)
+            {
+                hops[n] = hops[queue[j]] + 1;
+                queue.push_back(n);
+            }
+    return hops;
+}
+
+int gatePriority(Snapshot const& world, spritetype const& s, std::vector<int> const& hops, GateUse& use)
+{
+    if (s.picnum == DIPSWITCH2 || s.picnum == DIPSWITCH2 + 1)
+    {
+        for (auto const& room : world.rooms)
+        {
+            if (room.rotatingPanel < 0 || room.activatorTag != s.lotag) continue;
+            // A switch on the divided ring faces the platform. The
+            // opposite switch is reached from a stationary landing.
+            bool const on = s.picnum == DIPSWITCH2 + 1;
+            bool const onRing = world.rooms[s.sectnum].divided();
+            if (on && !onRing)
+            {
+                use = GateUse::CallTurntable;
+                return 71000;
+            }
+            if (!on && onRing)
+            {
+                use = GateUse::LeaveTurntable;
+                return 70000;
+            }
+            // Let teammates already aboard finish crossing.
+            if (!on)
+            {
+                for (int p = 0; p < MAXPLAYERS; ++p)
+                {
+                    if (!(world.mask & BIT(p)) || !g_player[p].ps) continue;
+                    int const n = g_player[p].ps->cursectnum;
+                    if (validSector(n) && (world.rooms[n].activatorTag == s.lotag || world.rooms[n].divided())) return -1;
+                }
+            }
+            use = GateUse::EnterTurntable;
+            return 72000;
+        }
+    }
+    // Ignore small differences in sector counts between adjacent rooms.
+    constexpr int MinShortcut = 8;
+    if (s.picnum >= MULTISWITCH && s.picnum <= MULTISWITCH + 3)
+    {
+        if (hops[s.sectnum] == INT32_MAX) return -1;
+        int goal = -1;
+        for (int i = headspritestat[STAT_ACTIVATOR]; i >= 0; i = nextspritestat[i])
+        {
+            auto const& a = sprite[i];
+            if (a.picnum != ACTIVATOR || !validSector(a.sectnum) || unsigned(a.lotag - s.lotag) > 3) continue;
+            if (G_CheckActivatorMotion(a.lotag)) return -1;
+            if ((sector[a.sectnum].lotag & 255) != ST_20_CEILING_DOOR || hops[a.sectnum] == INT32_MAX) continue;
+            if (goal < 0 || hops[a.sectnum] < hops[goal]) goal = a.sectnum;
+        }
+        if (goal >= 0) return (sector[goal].lotag & 0x8000) || hops[s.sectnum] <= hops[goal] + MinShortcut ? -1 : 34000;
+    }
+    if (switchAccessMask(s) == 0)
+    {
+        // A pressure plate may close the door behind a teammate without
+        // resetting its switch. Trust the sliding door's current state.
+        for (int i = headspritestat[STAT_ACTIVATOR]; i >= 0; i = nextspritestat[i])
+        {
+            auto const& door = sprite[i];
+            if (door.picnum != ACTIVATOR || door.lotag != s.lotag || !validSector(door.sectnum)) continue;
+            int const tag = sector[door.sectnum].lotag;
+            if ((tag & 255) == ST_25_SLIDING_DOOR) return tag & 0x8000 ? -1 : 1000;
+        }
+        for (int i = 0; i < g_animWallCnt; ++i)
+        {
+            int const w = animwall[i].wallnum;
+            auto const& a = wall[w];
+            if (a.lotag != s.lotag || !validSector(a.nextsector) || G_GetForcefieldPicnum(w) != W_FORCEFIELD) continue;
+            if (!activeForcefield(w)) return -1;
+            if (hops[a.nextsector] < hops[s.sectnum] - MinShortcut)
+            {
+                use = GateUse::DisableField;
+                return 63000;
+            }
+        }
+    }
+    return 0;
+}
+
+// Use positions on the playable side of a control. The switch itself can
+// sit on a wall or in a recess too shallow to hold a player.
+void addObjectives(Snapshot& world)
+{
+    auto const hops = exitDistances(world);
+    for (int n = 0; n < numsectors; ++n)
+    {
+        if (sector[n].lotag == -1 || sector[n].lotag == -2)
+            world.objectives.push_back({ world.rooms[n].center, {}, n, -1, 0, 0, Task::Exit });
+    }
+
+    for (int i = headspritestat[STAT_STANDABLE]; i >= 0; i = nextspritestat[i])
+    {
+        auto const& plate = sprite[i];
+        if (plate.picnum >= CRACK1 && plate.picnum <= CRACK4 && plate.hitag > 0 && validSector(plate.sectnum))
+        {
+            for (int j = headspritestat[STAT_EFFECTOR]; j >= 0; j = nextspritestat[j])
+            {
+                if (sprite[j].lotag != SE_13_EXPLOSIVE || sprite[j].hitag != plate.hitag || !validSector(sprite[j].sectnum)) continue;
+                if (hops[sprite[j].sectnum] >= hops[plate.sectnum]) continue;
+                for (int reach : { 1536, 1152, 832 })
+                {
+                    vec3_t pos{ plate.x + mulscale14(reach, sintable[(plate.ang + 512) & 2047]),
+                                plate.y + mulscale14(reach, sintable[plate.ang & 2047]), plate.z };
+                    int16_t sec = plate.sectnum;
+                    updatesector(pos.x, pos.y, &sec);
+                    if (!validSector(sec)) continue;
+                    pos.z = getflorzofslope(sec, pos.x, pos.y) - world.height;
+                    vec3_t aim = plate.xyz;
+                    aim.z -= 8 << 8;
+                    if (std::abs(int64_t(aim.z) - pos.z) > (64 << 8)) continue;
+                    if (!visible(pos, sec, aim, plate.sectnum)) continue;
+                    world.objectives.push_back({ pos, aim, sec, i, 0, 0, Task::Crack, 78000 });
+                    break;
+                }
+                break;
+            }
+        }
+        if (plate.picnum != TOUCHPLATE || !validSector(plate.sectnum) || actor[i].t_data[0] || actor[i].t_data[5]) continue;
+        bool trigger = false;
+        for (int j = headspritestat[STAT_STANDABLE]; j >= 0 && !trigger; j = nextspritestat[j])
+        {
+            if (sprite[j].picnum != MASTERSWITCH || sprite[j].lotag != plate.lotag || sprite[j].yvel
+                || !validSector(sprite[j].sectnum)) continue;
+            for (int k = headspritesect[sprite[j].sectnum]; k >= 0; k = nextspritesect[k])
+                if (sprite[k].statnum == STAT_EFFECTOR && sprite[k].lotag == SE_2_EARTHQUAKE) trigger = true;
+        }
+        for (int j = headspritestat[STAT_EFFECTOR]; j >= 0 && !trigger; j = nextspritestat[j])
+            if (sprite[j].lotag == SE_13_EXPLOSIVE && sprite[j].hitag == plate.lotag) trigger = true;
+        if (trigger) world.objectives.push_back({ plate.xyz, {}, plate.sectnum, i, 0, 0, Task::Trigger });
+    }
+
+    for (int status : { STAT_DEFAULT, STAT_MISC, STAT_ACTOR, STAT_ZOMBIEACTOR, STAT_FX })
+    {
+        for (int i = headspritestat[status]; i >= 0; i = nextspritestat[i])
+        {
+            auto const& s = sprite[i];
+            if (!validSector(s.sectnum)) continue;
+            if ((s.picnum == RESPAWN && !s.pal && bossTile(s.hitag))
+                || (bossTile(s.picnum) && s.pal == 0 && s.extra > 0 && s.xrepeat))
+            {
+                world.bossEncounter = true;
+                world.objectives.push_back({ s.xyz, s.xyz, s.sectnum, i, 0, 0, Task::Boss });
+                continue;
+            }
+            if (!s.xrepeat || (s.cstat & 32768)) continue;
+            bool const button = s.picnum == NUKEBUTTON && !s.pal && !actor[i].t_data[0];
+            int const access = switchAccessMask(s);
+            bool const puzzle = s.picnum == DIPSWITCH || s.picnum == DIPSWITCH + 1
+                || s.picnum == TECHSWITCH || s.picnum == TECHSWITCH + 1 || s.picnum == ALIENSWITCH || s.picnum == ALIENSWITCH + 1;
+            int priority = 0;
+            GateUse gate = GateUse::Ordinary;
+            if (!button)
+            {
+                if (status != STAT_DEFAULT || s.lotag <= 0 || G_CheckActivatorMotion(s.lotag)) continue;
+                priority = gatePriority(world, s, hops, gate);
+                if (priority < 0) continue;
+                if (puzzle)
+                {
+                    bool const on = s.picnum == DIPSWITCH + 1 || s.picnum == TECHSWITCH + 1 || s.picnum == ALIENSWITCH + 1;
+                    if (on == (s.hitag == 1)) continue;
+                }
+                else if (!priority && access <= 0 && s.picnum != DIPSWITCH2 && s.picnum != DIPSWITCH3 && s.picnum != SLOTDOOR
+                         && s.picnum != SPACEDOORSWITCH && s.picnum != HANDSWITCH && s.picnum != PULLSWITCH
+                         && s.picnum != FRANKENSTINESWITCH && s.picnum != POWERSWITCH1 && s.picnum != POWERSWITCH2
+                         && s.picnum != LOCKSWITCH1 && s.picnum != MULTISWITCH) continue;
+            }
+            vec3_t pos = s.xyz;
+            int16_t sec = s.sectnum;
+            for (int reach : { 512, 320, 192, -512, -320, -192 })
+            {
+                int const x = s.x + mulscale14(reach, sintable[(s.ang + 512) & 2047]);
+                int const y = s.y + mulscale14(reach, sintable[s.ang & 2047]);
+                int16_t dest = s.sectnum;
+                updatesector(x, y, &dest);
+                int const z = s.z - 1;
+                if (!validSector(dest) || !cansee(x, y, z, dest, s.x, s.y, z, s.sectnum)) continue;
+                sec = dest;
+                pos = { x, y, getflorzofslope(sec, x, y) - world.height };
+                break;
+            }
+            if (!priority && !button && access <= 0)
+            {
+                // Raising several steps can open a whole route at once.
+                for (auto const& room : world.rooms)
+                    if (room.activatorTag == s.lotag && room.floorTravel < -JumpRise)
+                        priority = std::min(priority + 6000, 38000);
+            }
+            if (gate == GateUse::EnterTurntable && s.picnum == DIPSWITCH2 + 1 && world.rooms[sec].activatorTag != s.lotag)
+                continue;
+            world.guardedExit |= gate == GateUse::DisableField;
+            world.objectives.push_back({ pos, s.xyz, sec, i, s.lotag, std::max(0, access),
+                                         button ? Task::Button : Task::Switch, priority, gate });
+        }
+    }
+    for (auto const& item : world.pickups)
+        if (item.kind == PickupKind::AccessCard && item.available)
+        {
+            world.objectives.push_back({ item.pos, item.pos, item.sector, item.sprite, 0, item.kindIndex, Task::Card });
+            // Wall cabinets are often too shallow to enter. Find which side
+            // of the door can be reached within the pickup radius.
+            auto const& shelf = sector[item.sector];
+            for (int w = shelf.wallptr; w < shelf.wallptr + shelf.wallnum; ++w)
+            {
+                auto const& edge = wall[w];
+                if (!validSector(edge.nextsector)) continue;
+                int const door = sector[edge.nextsector].lotag & 0x80ff;
+                bool const sliding = door == ST_25_SLIDING_DOOR;
+                if (!sliding && (door & 255) != ST_20_CEILING_DOOR) continue;
+                auto const& b = wall[edge.point2];
+                double const span = std::hypot(double(b.x)-edge.x, double(b.y)-edge.y);
+                if (span < 1.) continue;
+                vec3_t pos = item.pos;
+                double const offset = sliding ? 800. : 528.;
+                pos.x += int(offset * (b.y-edge.y) / span);
+                pos.y -= int(offset * (b.x-edge.x) / span);
+                int16_t sec = item.sector;
+                updatesector(pos.x, pos.y, &sec);
+                if (validSector(sec) && sec != item.sector && sec != edge.nextsector)
+                    world.objectives.push_back({ pos, item.pos, sec, item.sprite, edge.nextsector, item.kindIndex, Task::Card });
+            }
+        }
+}
+
+bool liftTag(int tag)
+{
+    return (tag & 0x40ff) >= ST_16_PLATFORM_DOWN && (tag & 0x40ff) <= ST_19_ELEVATOR_UP;
+}
+
+int horizontalDoorAtPortal(int from, int wallNum, int width, vec3_t& seam, bool sliding, bool coop)
 {
     auto const& a = wall[wallNum];
     auto const& b = wall[a.point2];
@@ -1472,8 +2277,12 @@ int horizontalDoorAtPortal(int from, int wallNum, int width, vec3_t& seam, bool 
                 &nearSector, &nearWall, &nearSprite, &nearDistance, inset + 192, 1, nullptr);
         if (!validSector(nearSector)) continue;
         int const tag = sector[nearSector].lotag;
+        bool const split = (tag & 0x80ff) == ST_22_SPLITTING_DOOR && nearWall >= 0
+            && wall[nearWall].lotag > 0 && CheckDoorTile(wall[nearWall].picnum);
         if (sliding ? nearSector != a.nextsector || (tag & 0x40ff) != ST_9_SLIDING_ST_DOOR
-                    : (tag & 0x80ff) != ST_23_SWINGING_DOOR) continue;
+                    : (tag & 0x80ff) != ST_23_SWINGING_DOOR
+                        && !(coop && ((tag & 0x80ff) == ST_25_SLIDING_DOOR || liftTag(tag) || split
+                            || (tag & 0x80ff) == ST_20_CEILING_DOOR))) continue;
 
         int16_t end = from;
         int const collision = clipmove(&approach, &end, dx * 16384, dy * 16384, 164, 4 << 8, 20 << 8, CLIPMASK0 & 0xffff);
@@ -1569,6 +2378,220 @@ bool forcefieldBlocksApproach(int from, int wallNum, int width, int height, vec3
     return touchesForcefield(collision);
 }
 
+// Floor sprites can carry a walkway across a sector whose own floor is far
+// below it. Probe the projected end of each plank along the wall.
+void addSpriteBridges(Snapshot& world)
+{
+    struct Landing { vec3_t deck, point; int sector, wallNum; };
+    std::vector<Landing> ends;
+    for (int n = 0; n < numsectors; ++n)
+    {
+        ends.clear();
+        auto const& sec = sector[n];
+        for (int i = headspritesect[n]; i >= 0 && ends.size() < 64; i = nextspritesect[i])
+        {
+            auto const& s = sprite[i];
+            if (!(s.cstat & CSTAT_SPRITE_BLOCK) || (s.cstat & CSTAT_SPRITE_ALIGNMENT_MASK) != CSTAT_SPRITE_ALIGNMENT_FLOOR
+                || !s.xrepeat || !s.yrepeat
+                || int64_t(getflorzofslope(n, s.x, s.y)) - s.z < DangerousDrop) continue;
+            for (int w = sec.wallptr, end = w + sec.wallnum; w < end; ++w)
+            {
+                auto const& a = wall[w];
+                if (ends.size() >= 64) break;
+                if (!validSector(a.nextsector) || a.nextwall < 0 || (a.cstat & 1) || (wall[a.nextwall].cstat & 1)) continue;
+                auto const& b = wall[a.point2];
+                double const x = double(b.x) - a.x, y = double(b.y) - a.y;
+                double const length = std::hypot(x, y);
+                if (length < NarrowPortalWidth) continue;
+                double const t = ((double(s.x) - a.x) * x + (double(s.y) - a.y) * y) / (length * length);
+                if (t * length < 164. || (1. - t) * length < 164.) continue;
+                auto const point = [&](int offset) -> vec3_t {
+                    return { int(a.x + x * t + y * offset / length), int(a.y + y * t - x * offset / length), s.z - world.height };
+                };
+                vec3_t const deck = point(-192);
+                if (!inside_p(deck.x, deck.y, n)) continue;
+                int32_t cz, ch, fz, fh;
+                getzrange(&deck, n, &cz, &ch, &fz, &fh, 4, CLIPMASK0);
+                if (fh != (0xc000 | i) || cz > deck.z - (4 << 8)) continue;
+                // A thin lip below the plank may separate it from the landing.
+                for (int offset : { 24, 64, 128, 160 })
+                {
+                    vec3_t const landing = point(offset);
+                    int16_t landingSector = a.nextsector;
+                    updatesector(landing.x, landing.y, &landingSector);
+                    if (!validSector(landingSector) || landingSector == n || world.rooms[landingSector].mirror
+                        || std::abs(int64_t(getflorzofslope(landingSector, landing.x, landing.y)) - s.z) > (16 << 8)
+                        || !visible(deck, n, landing, landingSector)) continue;
+                    ends.push_back({ deck, landing, landingSector, w });
+                    break;
+                }
+            }
+        }
+        // Keep a through route even if the sector under the walkway was
+        // already visited on the way here. Only join continuous spans.
+        for (auto const& a : ends)
+        {
+            world.rooms[n].portals.push_back({ a.point, a.point, a.sector, 0, a.wallNum, -1, Passage::Bridge, false, false });
+            for (auto const& b : ends)
+            {
+                if (&a == &b) break;
+                if (b.sector == a.sector || a.deck.z != b.deck.z) continue;
+                double const span = distance(a.deck, b.deck);
+                if (span > 8192. || !visible(a.deck, n, b.deck, n)) continue;
+                int const steps = int(span / 160.) + 1;
+                bool supported = true;
+                for (int step = 1; step < steps; ++step)
+                {
+                    vec3_t pos{ a.deck.x + (b.deck.x - a.deck.x) * step / steps,
+                                a.deck.y + (b.deck.y - a.deck.y) * step / steps, a.deck.z };
+                    int32_t cz, ch, fz, fh;
+                    getzrange(&pos, n, &cz, &ch, &fz, &fh, 4, CLIPMASK0);
+                    if (fz != pos.z + world.height || cz > pos.z - (4 << 8))
+                    {
+                        supported = false;
+                        break;
+                    }
+                }
+                if (!supported) continue;
+                world.rooms[a.sector].portals.push_back({ a.deck, b.point, b.sector, 0,
+                    wall[a.wallNum].nextwall, -1, Passage::Bridge, false, false });
+                world.rooms[b.sector].portals.push_back({ b.deck, a.point, a.sector, 0,
+                    wall[b.wallNum].nextwall, -1, Passage::Bridge, false, false });
+            }
+        }
+    }
+}
+
+// Build jump links between the lips of a pit, including moving platforms.
+// The floor at the bottom is neither a waypoint nor a safe landing.
+void addGapJumps(Snapshot& world)
+{
+    struct Lip { vec3_t pos; int room, wall; bool across; };
+    std::vector<Lip> lips;
+    for (int n = 0; n < numsectors; ++n)
+    {
+        bool const water = sector[n].lotag == ST_1_ABOVE_WATER;
+        if (!world.rooms[n].severeHazard && !water) continue;
+        auto const& pit = sector[n];
+        bool rotating = false;
+        for (int w = pit.wallptr, end = w + pit.wallnum; w < end; ++w)
+            if (validSector(wall[w].nextsector) && world.rooms[wall[w].nextsector].rotating)
+                rotating = true;
+        lips.clear();
+        auto const collect = [&](int below) {
+            auto const& sec = sector[below];
+            for (int w = sec.wallptr, end = w + sec.wallnum; w < end; ++w)
+            {
+                auto const& a = wall[w];
+                if (a.nextwall < 0 || !validSector(a.nextsector) || (a.cstat & 1) || (wall[a.nextwall].cstat & 1)) continue;
+                auto const& room = world.rooms[a.nextsector];
+                if (room.mirror || room.severeHazard || room.damaging) continue;
+                auto const& b = wall[a.point2];
+                double const dx = double(b.x) - a.x, dy = double(b.y) - a.y;
+                double const length = std::hypot(dx, dy);
+                // A curved rotating platform can be made of many short
+                // seams. Aim further inside to stay clear of its rim.
+                if (length < (rotating ? 128 : NarrowPortalWidth)) continue;
+                int const inset = rotating ? 288 : 84;
+                // Wide or angled ledges may only be close enough at one end.
+                for (double t : { .5, 196. / length, 1. - 196. / length })
+                {
+                    if (lips.size() >= 192) return;
+                    int const x = rotating ? a.x + int(dx * t + dy * inset / length) : int(a.x + dx * t + dy * inset / length);
+                    int const y = rotating ? a.y + int(dy * t - dx * inset / length) : int(a.y + dy * t - dx * inset / length);
+                    if (!inside_p(x, y, a.nextsector)) continue;
+                    int const z = getflorzofslope(a.nextsector, x, y);
+                    if (int64_t(z) - getceilzofslope(a.nextsector, x, y) < world.height
+                        || int64_t(getflorzofslope(below, x, y)) - z < LongDrop) continue;
+                    vec3_t pos { x, y, z - world.height };
+                    int16_t dest = a.nextsector;
+                    if (!rotating && (pushmove(&pos, &dest, 164, 4 << 8, 20 << 8, CLIPMASK0 & 0xffff) < 0
+                        || dest != a.nextsector || pos.x != x || pos.y != y)) continue;
+                    lips.push_back({ pos, a.nextsector, a.nextwall, below != n });
+                    if (length < 640. || rotating) break;
+                }
+            }
+        };
+        collect(n);
+        if (lips.empty()) continue;
+        // A river can run along the floor of a wider canyon. A single
+        // jump can clear both the water and the low ground beside it.
+        if (water)
+        {
+            int last = -1;
+            for (auto const& edge : world.rooms[n].portals)
+            {
+                if (edge.passage != Passage::Walk || edge.destination == last || world.rooms[edge.destination].damaging) continue;
+                last = edge.destination;
+                collect(last);
+            }
+        }
+        for (auto const& a : lips)
+            for (auto const& b : lips)
+            {
+                if (a.room == b.room || (water && a.across == b.across)) continue;
+                double const d = distance(a.pos, b.pos);
+                if (d > (rotating ? 2000. : 2480.) || d < 550.) continue;
+                int const rise = a.pos.z - b.pos.z;
+                if (rise > (72 << 8) || rise < -LongDrop) continue;
+                auto& ports = world.rooms[a.room].portals;
+                auto const existing = std::find_if(ports.begin(), ports.end(), [&](Portal const& p) {
+                    return p.passage == Passage::Leap && p.destination == b.room;
+                });
+                if (existing != ports.end() && d >= distance(existing->pos, existing->arrival)) continue;
+                if (!visible(a.pos, a.room, b.pos, b.room)) continue;
+                Portal jump{ a.pos, b.pos, b.room, rise, a.wall, -1, Passage::Leap, rotating, false };
+                if (existing == ports.end()) ports.push_back(jump);
+                else *existing = jump;
+            }
+    }
+}
+
+// A raised opening can be reached from a nearby bank even when it is
+// impossible to climb out of the water directly below it.
+void addBankJumps(Snapshot& world)
+{
+    for (int n = 0; n < numsectors; ++n)
+    {
+        if (sector[n].lotag != ST_1_ABOVE_WATER) continue;
+        for (auto const& landing : world.rooms[n].portals)
+        {
+            if (landing.passage != Passage::Walk || landing.rise <= (72 << 8) || landing.narrow
+                || world.rooms[landing.destination].water || world.rooms[landing.destination].moving) continue;
+            auto const& a = wall[landing.id];
+            auto const& b = wall[a.point2];
+            // Check the approach up to the face. A one-way texture can
+            // obscure the landing without blocking movement through it.
+            vec3_t const face{ int(int64_t(a.x) + b.x - landing.pos.x),
+                               int(int64_t(a.y) + b.y - landing.pos.y), landing.pos.z };
+            if (!inside_p(face.x, face.y, n)) continue;
+            auto const consider = [&](int pool) {
+                for (auto const& bank : world.rooms[pool].portals)
+                {
+                    if (bank.passage != Passage::Walk || bank.narrow || bank.destination == landing.destination
+                        || bank.rise < (24 << 8) || sector[bank.destination].lotag == ST_1_ABOVE_WATER) continue;
+                    auto& source = world.rooms[bank.destination];
+                    int const rise = bank.pos.z - landing.pos.z;
+                    if (source.moving || source.water || source.damaging || rise < 0 || rise > (64 << 8)
+                        || distance(bank.pos, landing.pos) > 1680. || !visible(bank.pos, bank.destination, face, n)) continue;
+                    source.portals.push_back({ bank.pos, landing.pos, landing.destination, rise, wall[bank.id].nextwall, -1,
+                                               Passage::LedgeJump, false, false });
+                }
+            };
+            consider(n);
+            // Adjacent water sectors can have separate dive destinations.
+            int previous = -1;
+            for (auto const& gap : world.rooms[n].portals)
+                if (gap.passage == Passage::Walk && gap.destination != previous
+                    && sector[gap.destination].lotag == ST_1_ABOVE_WATER)
+                {
+                    consider(gap.destination);
+                    previous = gap.destination;
+                }
+        }
+    }
+}
+
 void addRooms(Snapshot& world)
 {
     world.rooms.resize(numsectors);
@@ -1579,12 +2602,14 @@ void addRooms(Snapshot& world)
     {
         auto const& sec = sector[n];
         auto& room = world.rooms[n];
+        room.water = world.coop && sec.lotag == ST_2_UNDERWATER;
         room.mirror = sec.ceilingpicnum == MIRROR || sec.floorpicnum == MIRROR;
         room.damaging = sec.floorpicnum == FLOORSLIME || sec.floorpicnum == HURTRAIL
             || sec.floorpicnum == FLOORPLASMA || sec.floorpicnum == PURPLELAVA || sec.ceilingpicnum == PURPLELAVA;
         room.flatSlime = world.duke && sec.floorpicnum == FLOORSLIME && sec.ceilingpicnum != PURPLELAVA
             && !(sec.floorstat & 2) && sec.lotag == 0;
         room.externalOperator = (sec.lotag & 16384) != 0;
+        room.lift = world.coop && liftTag(sec.lotag);
         if (world.duke)
             for (int w = sec.wallptr, end = w + sec.wallnum; w < end; ++w)
                 if (activeForcefield(w))
@@ -1592,7 +2617,7 @@ void addRooms(Snapshot& world)
                     room.activeForcefield = true;
                     break;
                 }
-        if (!room.damaging || sec.wallnum <= 0) continue;
+        if (!room.damaging || sec.wallnum <= 0 || (world.coop && sec.lotag == ST_1_ABOVE_WATER)) continue;
 
         // A sloped pit can meet the surrounding floor at one end. Inspect
         // the whole perimeter instead of trusting a single portal midpoint.
@@ -1617,6 +2642,29 @@ void addRooms(Snapshot& world)
     {
         auto const& effect = sprite[i];
         if (!validSector(effect.sectnum)) continue;
+        if (world.coop && effect.lotag == SE_36_PROJ_SHOOTER && actor[i].t_data[0] && sector[effect.sectnum].extra == SHRINKER)
+        {
+            hitdata_t hit{};
+            hitscan(&effect.xyz, effect.sectnum, sintable[(effect.ang + 512) & 2047], sintable[effect.ang & 2047], 0, &hit, CLIPMASK1 & 0xffff);
+            if (validSector(hit.sect))
+            {
+                vec3_t pos{ hit.x - mulscale14(512, sintable[(effect.ang + 512) & 2047]), hit.y - mulscale14(512, sintable[effect.ang & 2047]), effect.z };
+                int16_t sec = hit.sect;
+                updatesector(pos.x, pos.y, &sec);
+                if (validSector(sec) && sector[sec].floorz - sector[sec].ceilingz >= world.height)
+                    world.objectives.push_back({ pos, effect.xyz, sec, i, 0, 0, Task::Shrinker });
+            }
+            for (int reach : { 1280, 1536, 2048 })
+            {
+                vec3_t pos = { effect.x + mulscale14(reach, sintable[(effect.ang + 512) & 2047]),
+                               effect.y + mulscale14(reach, sintable[effect.ang & 2047]), effect.z };
+                int16_t sec = effect.sectnum;
+                updatesector(pos.x, pos.y, &sec);
+                if (!validSector(sec) || sector[sec].floorz - sector[sec].ceilingz < world.height) continue;
+                world.objectives.push_back({ pos, effect.xyz, sec, i, 0, 0, Task::Shrinker });
+                break;
+            }
+        }
         if (effect.lotag == SE_25_PISTON && actor[i].t_data[4])
         {
             world.rooms[effect.sectnum].flatSlime = false;
@@ -1625,6 +2673,7 @@ void addRooms(Snapshot& world)
         }
         auto& effectRoom = world.rooms[effect.sectnum];
         auto const& effectSector = sector[effect.sectnum];
+        if (effect.lotag == SE_0_ROTATING_SECTOR) effectRoom.rotating = true;
         if (world.duke && effect.lotag == SE_0_ROTATING_SECTOR && effectSector.lotag == ST_30_ROTATE_RISE_BRIDGE
             && int64_t(effectSector.floorz) - effectSector.ceilingz < (18 << 8))
         {
@@ -1634,11 +2683,11 @@ void addRooms(Snapshot& world)
             effectRoom.severeHazard = true;
             hazardRegions[effect.sectnum] = HazardRegion::Inside;
         }
-        if (world.duke && effect.lotag == SE_11_SWINGING_DOOR)
+        if ((world.duke && effect.lotag == SE_11_SWINGING_DOOR) || (world.coop && effect.lotag == SE_15_SLIDING_DOOR))
         {
             auto const& sec = sector[effect.sectnum];
             world.rooms[effect.sectnum].moving = actor[i].t_data[4] != 0;
-            if ((sec.lotag & 0x80ff) == ST_23_SWINGING_DOOR)
+            if ((sec.lotag & 0x80ff) == ST_23_SWINGING_DOOR || (sec.lotag & 0x80ff) == ST_25_SLIDING_DOOR)
                 for (int w = sec.wallptr, end = w + sec.wallnum; w < end; ++w)
                     if (validSector(wall[w].nextsector)) besideSwingDoor[wall[w].nextsector] = true;
         }
@@ -1650,9 +2699,20 @@ void addRooms(Snapshot& world)
             auto const& data = actor[i].t_data;
             int const target = ((effect.ang == 1536) != (data[2] != 0)) ? effect.z : data[1];
             if (effect.lotag == SE_32_CEILING_RISE_FALL) room.ceilingTravel = int64_t(target) - sec.ceilingz;
-            else room.floorTravel = int64_t(target) - sec.floorz;
+            else
+            {
+                room.floorTravel = int64_t(target) - sec.floorz;
+                if (world.coop && data[0] == 1) room.moving = true;
+            }
         }
     }
+    // A lift can stop behind a landing narrower than the player's radius.
+    // Probe the approach as well as the actual entrance, as for moving leaves.
+    for (int n = 0; n < numsectors; ++n)
+        if (world.rooms[n].lift || (world.coop && ((sector[n].lotag & 255) == ST_20_CEILING_DOOR
+            || (sector[n].lotag & 255) == ST_22_SPLITTING_DOOR)))
+            for (int w = sector[n].wallptr, end = w + sector[n].wallnum; w < end; ++w)
+                if (validSector(wall[w].nextsector)) besideSwingDoor[wall[w].nextsector] = true;
     // A rotating leaf can sit behind a short ordinary doorway sector.
     auto swingDoorNeighborhood = besideSwingDoor;
     for (int n = 0; n < numsectors; ++n)
@@ -1680,7 +2740,8 @@ void addRooms(Snapshot& world)
             if (s.picnum == ACTIVATOR && s.lotag > 0 && !(tag & 16384)) room.activatorTag = s.lotag;
             if (s.picnum == ACTIVATORLOCKED)
             {
-                if (world.duke && ((tag & 0xff) == ST_20_CEILING_DOOR || (tag & 0xff) == ST_23_SWINGING_DOOR)
+                if (world.duke && ((tag & 0xff) == ST_20_CEILING_DOOR || (tag & 0xff) == ST_23_SWINGING_DOOR
+                    || (world.coop && ((tag & 0xff) == ST_25_SLIDING_DOOR || (tag & 0xff) == ST_22_SPLITTING_DOOR)))
                     && s.lotag > 0)
                     room.lockTag = s.lotag;
                 else
@@ -1694,6 +2755,7 @@ void addRooms(Snapshot& world)
     {
         auto& room = world.rooms[n];
         auto const& sec = sector[n];
+        if (world.coop && (sec.lotag & 0xff) == ST_22_SPLITTING_DOOR) continue;
         if (!room.lockTag && (!world.duke || room.externalOperator)) continue;
         if (room.triggerOnly)
         {
@@ -1752,7 +2814,8 @@ void addRooms(Snapshot& world)
             auto const& next = world.rooms[a.nextsector];
             if (next.severeHazard && !room.severeHazard) hazardRegions[n] = HazardRegion::Adjacent;
             bool const useWall = a.lotag > 0 && CheckDoorTile(a.picnum) != 0;
-            if ((a.cstat & 1) && !useWall) continue;
+            bool const glass = world.coop && (a.cstat & 17) == 17 && a.overpicnum == GLASS;
+            if ((a.cstat & 1) && !useWall && !glass) continue;
             auto const& b = wall[a.point2];
             int const mx = int((int64_t(a.x) + b.x) / 2), my = int((int64_t(a.y) + b.y) / 2);
             int32_t fromCz, fromFz, toCz, toFz;
@@ -1764,15 +2827,36 @@ void addRooms(Snapshot& world)
                 : !room.externalOperator && isanunderoperator(sec.lotag) ? n : -1;
             bool const obstructed = (a.cstat & 1) != 0 || opening < (38 << 8);
             int const width = std::max(1, int(distance({ a.x, a.y, 0 }, { b.x, b.y, 0 })));
+            if (world.coop && (tag & 0x80ff) == ST_27_STRETCH_BRIDGE && opening <= 0 && width > 512)
+            {
+                room.divider = { mx, my };
+                room.axis = { b.x - a.x, b.y - a.y };
+            }
             vec3_t seam{ mx, my, fromFz - world.height };
             // A sliding door can keep full vertical clearance even when its
             // wall leaves close the route. Trust the same collision probe.
             bool const sliding = world.duke && (tag & 0x40ff) == ST_9_SLIDING_ST_DOOR && !next.externalOperator;
-            bool const nearSwing = oper < 0 && width <= 1536 && swingDoorNeighborhood[a.nextsector];
+            bool const nearSwing = oper < 0 && width <= (world.coop ? 3072 : 1536) && swingDoorNeighborhood[a.nextsector];
+            // A tagged water sector hides a closed swinging leaf from neartag.
+            // Avoid a shortcut through a remote-controlled gate overlapping the seam.
+            if (room.water && next.water && nearSwing)
+            {
+                bool closed = false;
+                for (int j = sector[a.nextsector].wallptr, end = j + sector[a.nextsector].wallnum; j < end; ++j)
+                {
+                    int const leaf = wall[j].nextsector;
+                    if (!validSector(leaf) || (sector[leaf].lotag & 0x80ff) != ST_23_SWINGING_DOOR
+                        || !world.rooms[leaf].externalOperator) continue;
+                    auto const& finish = wall[wall[j].point2];
+                    if (wall[j].x == a.x && wall[j].y == a.y && finish.x == b.x && finish.y == b.y) closed = true;
+                }
+                if (closed) continue;
+            }
             bool const horizontalBlocked = !obstructed && width >= NarrowPortalWidth && (sliding || nearSwing)
-                && (oper = horizontalDoorAtPortal(n, w, width, seam, sliding)) >= 0;
+                && (oper = horizontalDoorAtPortal(n, w, width, seam, sliding, world.coop)) >= 0;
             int const horizontalLock = horizontalBlocked && (sector[oper].lotag & 16384) ? world.rooms[oper].lockTag : 0;
-            bool const horizontalDoor = horizontalBlocked && (!world.rooms[oper].externalOperator || horizontalLock);
+            bool const horizontalDoor = horizontalBlocked && (!world.rooms[oper].externalOperator || horizontalLock
+                || (world.coop && (sector[oper].lotag & 0x40ff) == ST_22_SPLITTING_DOOR));
             int controlTag = horizontalLock;
             int const fromLock = (sec.lotag & 16384) ? room.lockTag : 0;
             int const toLock = (tag & 16384) ? next.lockTag : 0;
@@ -1810,12 +2894,29 @@ void addRooms(Snapshot& world)
                     break;
                 }
             }
-            bool const door = horizontalDoor || (obstructed && (useWall || oper >= 0 || controlTag > 0));
-            if (opening < (30 << 8) && !door) continue;
+            // A platform must be called from either landing, even when the
+            // shaft is open and the distant floor would look like a drop.
+            bool const lift = oper >= 0 && world.rooms[oper].lift && std::abs(int64_t(fromFz) - toFz) > (16 << 8);
+            bool const subway = world.coop && (tag & 0x80ff) == ST_25_SLIDING_DOOR && (!next.externalOperator || toLock);
+            // Tagged walls operate a split door from outside. Keep its reverse
+            // seam in the graph too, including a separate access interlock.
+            bool const split = world.coop && obstructed && ((useWall && (tag & 0xff) == ST_22_SPLITTING_DOOR)
+                || ((sec.lotag & 0xff) == ST_22_SPLITTING_DOOR && a.nextwall >= 0
+                    && wall[a.nextwall].lotag > 0 && CheckDoorTile(wall[a.nextwall].picnum)));
+            // A remotely operated leaf keeps full vertical clearance even
+            // when shut. Route to its switch until it opens.
+            if (world.coop && (tag & 0x80ff) == ST_25_SLIDING_DOOR && next.externalOperator) continue;
+            if (subway) oper = a.nextsector;
+            if (subway || split) controlTag = toLock ? toLock : fromLock;
+            bool const door = glass || horizontalDoor || lift || subway || split || (obstructed && (useWall || oper >= 0 || controlTag > 0));
+            if (world.coop && !door && opening < (38 << 8) && fromFz - toFz > (16 << 8) && fromFz - toFz <= JumpRise) continue;
+            bool const tiny = opening < (30 << 8) && !door;
+            if (glass && (opening < (30 << 8) || fromFz - toFz > JumpRise)) continue;
+            if (tiny && (!world.coop || opening < (12 << 8))) continue;
             bool const narrow = width < NarrowPortalWidth;
             // Normal directed to the neighbor. Move beyond the seam before choosing a new goal.
             vec3_t point{ seam.x, seam.y, toFz - world.height };
-            bool const escapeOnly = narrow && (fromFz != toFz || fromCz != toCz);
+            bool const escapeOnly = !room.water && narrow && (fromFz != toFz || fromCz != toCz);
             if (escapeOnly)
             {
                 if (door || (!room.damaging && !room.hazardRim) || next.damaging || next.severeHazard || width < 256
@@ -1849,7 +2950,7 @@ void addRooms(Snapshot& world)
             bool const moving = (oper >= 0 && world.rooms[oper].moving) || (useWall && G_CheckActivatorMotion(a.lotag));
             int const id = narrow && !door && !escapeOnly ? MAXWALLS + MAXSPRITES + a.nextsector : w;
             room.portals.push_back({ point, point, a.nextsector, fromFz - toFz, id, oper,
-                                    door ? Passage::Door : Passage::Walk, moving, narrow, escapeOnly, controlTag });
+                                    tiny ? Passage::Shrunk : door ? Passage::Door : Passage::Walk, moving, narrow, escapeOnly, controlTag });
             if (controlTag && std::find(controlTags.begin(), controlTags.end(), controlTag) == controlTags.end())
                 controlTags.push_back(controlTag);
             if (controlTag && (controlTag == fromLock || controlTag == toLock || controlTag == horizontalLock)
@@ -1859,7 +2960,8 @@ void addRooms(Snapshot& world)
         room.concave = clockwise && counterclockwise;
         int const count = std::max(1, int(sec.wallnum));
         room.center = { int(x / count), int(y / count), sec.floorz - world.height };
-        if (world.duke && !sec.lotag && !room.moving && !room.damaging && !room.severeHazard)
+        if (world.duke && (!sec.lotag || (world.coop && sec.lotag == 32767))
+            && !room.moving && !room.damaging && !room.severeHazard)
         {
             int const height = sec.floorz - sec.ceilingz;
             room.crawlspace = height >= (30 << 8) && height < world.height;
@@ -1870,6 +2972,54 @@ void addRooms(Snapshot& world)
                     return edge.passage == Passage::Walk && edge.rise < 0 && distance(room.center, edge.pos) < 768.
                         && edge.destination == room.portals.front().destination;
                 });
+        }
+    }
+
+    if (world.coop)
+    {
+        // Opposed leaves of a turntable divide the surrounding ring.
+        // Routes may cross the turntable through its own open sectors.
+        for (int n = 0; n < numsectors; ++n)
+        {
+            auto& room = world.rooms[n];
+            if (!room.concave || sector[n].lotag == ST_30_ROTATE_RISE_BRIDGE) continue;
+            auto const& sec = sector[n];
+            int panel = -1;
+            for (int w = sec.wallptr, end = w + sec.wallnum; w < end; ++w)
+            {
+                int const m = wall[w].nextsector;
+                if (!validSector(m) || world.rooms[m].rotatingPanel < 0 || !world.rooms[m].activatorTag) continue;
+                if (panel >= 0 && panel != m && world.rooms[panel].activatorTag == world.rooms[m].activatorTag)
+                {
+                    auto const a = world.rooms[panel].center;
+                    auto const b = world.rooms[m].center;
+                    room.divider = a.xy;
+                    room.axis = { b.x - a.x, b.y - a.y };
+                    break;
+                }
+                panel = m;
+            }
+        }
+        addSpriteBridges(world);
+        addBankJumps(world);
+        addGapJumps(world);
+        // A crane collects a grounded player anywhere in the pole sector,
+        // then returns to its original position before setting them down.
+        for (int i = headspritestat[STAT_STANDABLE]; i >= 0; i = nextspritestat[i])
+        {
+            auto const& s = sprite[i];
+            if (s.picnum < CRANE || s.picnum > CRANE + 3) continue;
+            int const pickup = actor[i].t_data[1], index = actor[i].t_data[4];
+            if (!validSector(pickup) || unsigned(index) >= MAXANIMPOINTS - 2) continue;
+            auto const& dest = g_origins[index];
+            auto const& src = g_origins[index + 1];
+            if (!inside_p(src.x, src.y, pickup)) continue;
+            int16_t end = s.sectnum;
+            updatesector(dest.x, dest.y, &end);
+            if (!validSector(end) || end == pickup) continue;
+            vec3_t const entry{ src.x, src.y, sector[pickup].floorz - world.height };
+            vec3_t const exit{ dest.x, dest.y, sector[end].floorz - world.height };
+            world.rooms[pickup].portals.push_back({ entry, exit, end, 0, MAXWALLS + i, -1, Passage::Crane, false, false });
         }
     }
 
@@ -1905,6 +3055,7 @@ void addRooms(Snapshot& world)
         vec3_t const exit{ dst.x, dst.y, passage == Passage::Fall ? dst.z + 6144 : dst.z - world.height };
         world.rooms[src.sectnum].portals.push_back({ entry, exit, dst.sectnum, 0, MAXWALLS + i, -1, passage, false, false });
         if (passage != Passage::Fall) continue;
+        world.rooms[dst.sectnum].fallArrival = true;
         auto const& shaft = sector[src.sectnum];
         for (int w = shaft.wallptr, end = w + shaft.wallnum; w < end; ++w)
         {
@@ -2055,7 +3206,8 @@ void addCrawlspaceRoutes(Snapshot& world)
             int const x = int((int64_t(a.x) + b.x) / 2), y = int((int64_t(a.y) + b.y) / 2);
             // Stand back far enough to aim up at the grate, and run straight
             // into the opening as the jump reaches its apex.
-            vec3_t launch{ x + int(dx * LedgeRunUp), y + int(dy * LedgeRunUp), 0 };
+            int const runUp = world.coop && exit.rise < -(80 << 8) ? 840 : LedgeRunUp;
+            vec3_t launch{ x + int(dx * runUp), y + int(dy * runUp), 0 };
             int16_t source = exit.destination;
             updatesector(launch.x, launch.y, &source);
             if (!validSector(source) || source == n || source == exit.destination) continue;
@@ -2260,6 +3412,57 @@ void observeApproach(Snapshot const& world, BotState& bot, Plan const& previous)
     panel.hasBypass = portalBypass(bot, *edge, panel.waypoint);
 }
 
+// Copy the active room only. The worker must not query live Build geometry.
+void observeBends(BotState& bot)
+{
+    auto const& sec = sector[bot.sector];
+    if (sec.wallnum > 160) return;
+    for (int w = sec.wallptr, end = w + sec.wallnum; w < end; ++w)
+    {
+        auto const& a = wall[w];
+        auto const& b = wall[a.point2];
+        auto const& c = wall[b.point2];
+        bool blocking = !validSector(a.nextsector) || (a.cstat & 1);
+        if (!blocking)
+        {
+            int const mx = int((int64_t(a.x) + b.x) / 2), my = int((int64_t(a.y) + b.y) / 2);
+            int64_t const drop = int64_t(getflorzofslope(a.nextsector, mx, my)) - getflorzofslope(bot.sector, mx, my);
+            blocking = drop < -JumpRise || drop > LongDrop;
+            if (drop > LongDrop) bot.cliff = true;
+        }
+        bot.outline.push_back({ {a.x,a.y,0}, {b.x,b.y,0}, w, blocking });
+        // Only inward corners require a turn. Inset from both adjoining walls.
+        double const x = double(b.x) - a.x, y = double(b.y) - a.y;
+        double const u = double(c.x) - b.x, v = double(c.y) - b.y;
+        if (x*v >= y*u || bot.bends.size() >= 48) continue;
+        double const first = std::hypot(x,y), second = std::hypot(u,v);
+        double scale = first * second + x*u + y*v;
+        if (scale < first * second * .1)
+        {
+            // At a sharp point on the edge of a pit the two offset lines
+            // intersect well outside the sector. Round the tip instead.
+            if (!blocking || !validSector(a.nextsector) || !bot.cliff) continue;
+            scale = std::hypot(y*second + v*first, x*second + u*first);
+            if (scale < 1.) continue;
+        }
+        for (int inset : { 264, 196 })
+        {
+            int const px = int(b.x - inset * (y*second + v*first) / scale);
+            int const py = int(b.y + inset * (x*second + u*first) / scale);
+            if (!inside_p(px, py, bot.sector))
+            {
+                int16_t sec = bot.sector;
+                updatesector(px, py, &sec);
+                if (!validSector(sec) || sector[sec].lotag != 0
+                    || sector[sec].floorpicnum != sector[bot.sector].floorpicnum
+                    || sector[sec].floorz != sector[bot.sector].floorz) continue;
+            }
+            bot.bends.push_back({px, py, bot.pos.z});
+            break;
+        }
+    }
+}
+
 void observe(Snapshot& world, int slot)
 {
     DukePlayer_t const& p = *g_player[slot].ps;
@@ -2280,6 +3483,7 @@ void observe(Snapshot& world, int slot)
     bot.ownedWeapons = p.gotweapon;
     bot.weapon = p.curr_weapon;
     bot.kickback = p.kickback_pic;
+    bot.thrown = p.hbomb_on != 0;
     bot.accessMask = p.got_access;
     // The pickup scripts check width, while movement and firing check height.
     bot.shrunk = world.duke ? (sprite[p.i].xrepeat < 32 || sprite[p.i].yrepeat < 32) : sprite[p.i].xrepeat < 8;
@@ -2292,9 +3496,12 @@ void observe(Snapshot& world, int slot)
         bot.pos.z -= ZOFFSET5;
     bot.step = bot.surfaceWater || p.spritebridge ? p.autostep_sbw : p.autostep;
     bot.shielded = rules::spawnProtected(slot);
+    bot.exiting = world.coop && (p.timebeforeexit || p.fist_incs);
     auto const& state = slotStates[slot];
     bot.enteredFrom = state.enteredFrom;
     bot.enteredAt = state.enteredAt;
+    for (auto const& failed : state.failedObjectives)
+        if (int32_t(failed.second - world.tick) > 0) bot.avoidObjectives.push_back(failed.first);
     auto const& duct = state.plan.duct;
     if (validSector(duct.sector) && world.rooms[duct.sector].crawlspace && state.enteredFrom != duct.sector
         && world.tick - state.plan.tick <= PlanLifetime && (world.rooms[bot.sector].crawlspace || int32_t(duct.until - world.tick) > 0))
@@ -2306,11 +3513,14 @@ void observe(Snapshot& world, int slot)
         && world.tick - state.plan.tick <= PlanLifetime)
     {
         bot.jumpTo = state.plan.jumpTo;
+        bot.jumpSpeed = state.plan.speed;
         bot.landing = state.plan.approach;
     }
     if (state.plan.pool == bot.sector && world.rooms[bot.sector].flatSlime && !world.rooms[bot.sector].moving
         && world.tick - state.enteredAt < 2 * TickRate && world.tick - state.plan.tick <= PlanLifetime)
         bot.shore = state.plan.shore;
+    if (world.coop && world.rooms[bot.sector].concave && !bot.underwater && !bot.jetpack)
+        observeBends(bot);
     if (world.duke) observeApproach(world, bot, state.plan);
     if (world.duke && (state.plan.detour.obstacle.sprite >= 0 || state.plan.detour.obstacle.sector >= 0))
     {
@@ -2405,11 +3615,15 @@ void observe(Snapshot& world, int slot)
             for (int i = headspritestat[status]; i >= 0; i = nextspritestat[i])
             {
                 auto const& s = sprite[i];
-                if (s.extra <= 0 || !s.xrepeat || !A_CheckEnemySprite(&s) || !validSector(s.sectnum)) continue;
+                if (s.extra <= 0 || !s.xrepeat || !s.yrepeat || (world.coop && (s.cstat & 33024) != 256) || !A_CheckEnemySprite(&s) || !validSector(s.sectnum)) continue;
                 auto const aim = spriteCenter(i);
                 if (distance(bot.pos, aim) > 16000.) continue;
                 bool const seen = visible(bot.pos, bot.sector, aim, s.sectnum);
-                bot.threats.push_back({ aim, velocity(s), i, s.sectnum, s.extra, seen, false, attackUntil(i, false) });
+                // A boss can rise into the arena on a lift. Keep clear of the pit
+                // while it comes up, but wait for an actual line of fire to shoot.
+                bool const boss = !s.pal && bossTile(s.picnum)
+                    && (seen || visible(bot.pos, bot.sector, { aim.x, aim.y, bot.pos.z }, s.sectnum));
+                bot.threats.push_back({ aim, velocity(s), i, s.sectnum, s.extra, seen, false, attackUntil(i, false), false, boss });
             }
         }
     }
@@ -2419,6 +3633,14 @@ bool reachableDoor(DukePlayer_t const& p, int wallNum, int doorSector, int contr
 {
     // Another player may have started opening the door since we planned.
     // A second use would immediately reverse its travel.
+    if (DUKE && rules::coop() && validSector(doorSector))
+    {
+        auto& door = sector[doorSector];
+        if ((liftTag(door.lotag) || (door.lotag & 255) == ST_22_SPLITTING_DOOR)
+            && GetAnimationGoal(&door.floorz) >= 0) return false;
+        if (uint16_t(door.lotag & 0x80ff) == (0x8000 | ST_25_SLIDING_DOOR)) return false;
+        if (wallNum < 0 && (door.lotag & 32768)) return false;
+    }
     if (DUKE && validSector(doorSector) && (sector[doorSector].lotag & 0xff) == ST_20_CEILING_DOOR)
     {
         if (GetAnimationGoal(&sector[doorSector].ceilingz) >= 0) return false;
@@ -2430,9 +3652,15 @@ bool reachableDoor(DukePlayer_t const& p, int wallNum, int doorSector, int contr
         if (!E_SpriteIsValid(controlSprite) || p.access_incs) return false;
         auto const& control = sprite[controlSprite];
         int const access = switchAccessMask(control);
-        if (control.lotag != controlTag || access < 0 || (access & ~p.got_access) || G_CheckActivatorMotion(controlTag)) return false;
+        if (control.lotag != controlTag) return false;
+        if (DUKE && rules::coop() && control.picnum == NUKEBUTTON)
+        {
+            if (!rules::canExitLevel() || actor[controlSprite].t_data[0]) return false;
+        }
+        else if ((access < 0 && !(DUKE && rules::coop())) || (access > 0 && (access & ~p.got_access))
+                 || G_CheckActivatorMotion(controlTag)) return false;
     }
-    else if (wallNum < 0 || wallNum >= numwalls) return false;
+    else if ((wallNum < 0 || wallNum >= numwalls) && !(DUKE && rules::coop() && validSector(doorSector))) return false;
     int const angle = normalizeAngle(fix16_to_int(p.q16ang));
     for (int height : { 0, ZOFFSET3, ZOFFSET2 })
     {
@@ -2440,9 +3668,12 @@ bool reachableDoor(DukePlayer_t const& p, int wallNum, int doorSector, int contr
         int32_t nearDistance = 0;
         neartag(p.pos.x, p.pos.y, p.pos.z + height, p.cursectnum, angle,
                 &hitSector, &hitWall, &hitSprite, &nearDistance, 1280, 1, nullptr);
+        if (DUKE && rules::coop() && controlSprite >= 0 && hitWall < 0 && hitSprite < 0
+            && (hitSector >= 0 || height == ZOFFSET2) && sector[p.cursectnum].lotag == ST_2_UNDERWATER)
+            return A_CheckHitSprite(p.i, &hitSprite) <= 1280 && hitSprite == controlSprite;
         if (hitSprite >= 0) return hitSprite == controlSprite;
         if (hitWall >= 0 || hitSector >= 0)
-            return controlSprite < 0 && ((hitWall == wallNum && wall[wallNum].lotag > 0 && CheckDoorTile(wall[wallNum].picnum))
+            return controlSprite < 0 && ((hitWall >= 0 && hitWall == wallNum && wall[wallNum].lotag > 0 && CheckDoorTile(wall[wallNum].picnum))
                 || (doorSector >= 0 && hitSector == doorSector));
     }
     return controlSprite < 0 && p.cursectnum == doorSector && isanunderoperator(sector[doorSector].lotag);
@@ -2559,12 +3790,14 @@ bool rocketFloorAim(DukePlayer_t const& player, vec3_t const& projectedTarget, i
     return true;
 }
 
-int16_t preciseMovement(int32_t position, int32_t target, int32_t velocity)
+int16_t preciseMovement(int32_t position, int32_t target, int32_t velocity, bool hurry = false)
 {
     // Duke's world-space velocity has 14 fractional bits. Brake proportionally
     // to the remaining distance so the bot can settle on the destination.
-    double const wantedSpeed = clamp((double(target) - position) / 3., -36., 36.);
-    return int16_t(clamp(wantedSpeed * 92. - (velocity / 16384.) * 64., -1600., 1600.));
+    double const maxSpeed = hurry ? 46. : 36.;
+    double const limit = hurry ? 2048. : 1600.;
+    double const wantedSpeed = clamp((double(target) - position) / 3., -maxSpeed, maxSpeed);
+    return int16_t(clamp(wantedSpeed * 92. - (velocity / 16384.) * 64., -limit, limit));
 }
 
 DukePlayer_t const* stompOpponent(int slot, int id)
@@ -2603,7 +3836,13 @@ void retryPortalLater(SlotState& state, int portal, uint32_t tick)
 {
     auto oldest = std::min_element(state.failedPortals.begin(), state.failedPortals.end(),
         [](auto const& a, auto const& b) { return int32_t(a.second - b.second) < 0; });
-    *oldest = { portal, tick + NavigationRetryDelay };
+    // A long detour (e.g. up a staircase) can outlast the normal cooldown.
+    // Give it time to finish before routing back to the same blocked door.
+    constexpr int RetryLimit = 6;
+    state.consecutiveFailures = portal == state.lastFailure ? std::min(state.consecutiveFailures + 1, RetryLimit) : 0;
+    state.lastFailure = portal;
+    bool const loop = DUKE && rules::coop() && state.consecutiveFailures == RetryLimit;
+    *oldest = { portal, tick + (loop ? 3 : 1) * NavigationRetryDelay };
 }
 
 void trackPortalEntry(SlotState& state, int sectorNum, uint32_t tick)
@@ -2637,7 +3876,13 @@ void update(uint32_t tick, uint32_t botMask)
     {
         for (int p = 0; p < MAXPLAYERS; ++p)
             if ((botMask & BIT(p)) && result[p].token == slotStates[p].token)
+            {
+                // Time spent waiting for the crane or shrink ray does not
+                // count against the next movement's progress deadline.
+                if (slotStates[p].plan.waitingForTransport && !result[p].waitingForTransport)
+                    slotStates[p].lastProgress = tick;
                 slotStates[p].plan = result[p];
+            }
     }
     bool urgent = false;
     for (int p = 0; p < MAXPLAYERS; ++p)
@@ -2658,16 +3903,28 @@ void update(uint32_t tick, uint32_t botMask)
                 state.lastSector = state.enteredFrom = state.enteredBy = state.entryPickup = -1;
             state.health = health;
         }
-        if (distance(pos, state.progressPos) >= 768.
-            || (player.jetpack_on && std::abs(double(pos.z) - state.progressPos.z) >= (20 << 8)))
+        if ((DUKE && rules::coop() && player.on_crane >= 0)
+            || distance(pos, state.progressPos) >= 768.
+            || ((player.jetpack_on || (DUKE && rules::coop() && (state.plan.open || (validSector(player.cursectnum) && liftTag(sector[player.cursectnum].lotag)))))
+                && std::abs(double(pos.z) - state.progressPos.z) >= (20 << 8)))
         {
             state.lastProgress = tick;
             state.progressPos = pos;
         }
-        else if (tick - state.lastProgress >= 2 * TickRate)
+        // Wait through multiple firing or crane cycles, but eventually
+        // reconsider a blocked pickup point or a ray that keeps missing.
+        else if (tick - state.lastProgress >= (state.plan.waitingForTransport ? 12 : 2) * TickRate)
         {
             if (state.plan.portal >= 0)
                 retryPortalLater(state, state.plan.portal, tick);
+            else if (state.plan.objective >= 0)
+            {
+                auto& failed = state.failedObjectives;
+                failed.erase(std::remove_if(failed.begin(), failed.end(), [tick](auto const& f) {
+                    return int32_t(f.second - tick) <= 0;
+                }), failed.end());
+                failed.emplace_back(state.plan.objective, tick + 12 * TickRate);
+            }
             else if (state.plan.pickupSprite >= 0)
             {
                 state.avoidPickup = state.plan.pickupSprite;
@@ -2685,6 +3942,7 @@ void update(uint32_t tick, uint32_t botMask)
     snapshot.mask = botMask;
     snapshot.height = PHEIGHT;
     snapshot.duke = !RR;
+    snapshot.coop = snapshot.duke && rules::coop();
     snapshot.splashRadius = g_rpgRadius;
     for (int i = 0; i < MAX_WEAPONS; ++i) snapshot.weaponIds[i] = i;
     for (int i = 0; i < MAX_WEAPONS; ++i)
@@ -2699,6 +3957,7 @@ void update(uint32_t tick, uint32_t botMask)
         addSlimeCrossings(snapshot);
     }
     addPickups(snapshot);
+    if (snapshot.coop) addObjectives(snapshot);
     for (int p = 0; p < MAXPLAYERS; ++p)
         if ((botMask & BIT(p)) && g_player[p].ps) observe(snapshot, p);
     worker.submit(std::move(snapshot));
@@ -2718,7 +3977,7 @@ input_t input(int slot)
             command.bits = BIT(SK_OPEN);
         return command;
     }
-    if (!validSector(p->cursectnum)) return command;
+    if (!validSector(p->cursectnum) || (DUKE && rules::coop() && p->on_crane >= 0)) return command;
     bool const canStomp = DUKE && sprite[p->i].yrepeat > StompRepeatThreshold && !rules::spawnProtected(slot);
     if (canStomp && p->knee_incs)
     {
@@ -2811,15 +4070,28 @@ input_t input(int slot)
     command.svel = mulscale9(plan.speed, sintable[plan.move]) + p->fric.y;
     if (plan.precise || closeStomp)
     {
-        auto const& approach = closeStomp ? stomp->pos : plan.approach;
-        command.fvel = preciseMovement(p->pos.x, approach.x, p->vel.x) + p->fric.x;
-        command.svel = preciseMovement(p->pos.y, approach.y, p->vel.y) + p->fric.y;
+        auto approach = closeStomp ? stomp->pos : plan.approach;
+        if (plan.followBend && !closeStomp)
+        {
+            // Preserve the path's angle instead of saturating both axes.
+            double const len = distance(approach, p->pos);
+            if (len > 108.)
+            {
+                approach.x = p->pos.x + int((double(approach.x) - p->pos.x) * 108. / len);
+                approach.y = p->pos.y + int((double(approach.y) - p->pos.y) * 108. / len);
+            }
+        }
+        // Shrinking limits both running speed and time to get through a duct.
+        bool const hurry = DUKE && rules::coop() && sprite[p->i].xrepeat < 32;
+        command.fvel = preciseMovement(p->pos.x, approach.x, p->vel.x, hurry) + p->fric.x;
+        command.svel = preciseMovement(p->pos.y, approach.y, p->vel.y, hurry) + p->fric.y;
     }
-    brakeAtHazard(*p, command, plan.portal == plan.shore ? -1 : plan.pool);
+    if (plan.jumpTo < 0 || !DUKE || !rules::coop())
+        brakeAtHazard(*p, command, plan.portal == plan.shore ? -1 : plan.pool);
     command.extbits = 1;
     command.bits = BIT(SK_RUN) | BIT(SK_AIMMODE);
     int const doorWall = plan.panelWall >= 0 ? plan.panelWall : plan.portal;
-    bool const useDoor = doorWall >= 0 || plan.controlSprite >= 0;
+    bool const useDoor = doorWall >= 0 || plan.controlSprite >= 0 || plan.doorSector >= 0;
     bool panelClosed = plan.panel < 0;
     if (E_SpriteIsValid(plan.panel) && sprite[plan.panel].lotag == SE_0_ROTATING_SECTOR)
     {
@@ -2827,14 +4099,28 @@ input_t input(int slot)
         panelClosed = mover.extra != 1 && actor[plan.panel].tempang == 0 && validSector(mover.sectnum)
             && (mover.extra != 3 || sector[mover.sectnum].floorz == actor[plan.panel].t_data[3]);
     }
+    if (DUKE && rules::coop() && plan.open && std::abs(turn) <= 64)
+    {
+        hitdata_t hit{};
+        hitscan(&p->pos, p->cursectnum, sintable[(look + 512) & 2047], sintable[look], 0, &hit, CLIPMASK1);
+        if (hit.wall >= 0 && wall[hit.wall].overpicnum == GLASS && distance(p->pos, { hit.x, hit.y, hit.z }) < 800.)
+            command.bits |= BIT(SK_QUICK_KICK);
+    }
+    if (plan.open && plan.controlSprite >= 0 && DUKE && rules::coop())
+        for (auto const& other : slotStates)
+            if (other.plan.controlSprite == plan.controlSprite && currentTick - other.usedDoorAt < TickRate / 2)
+                panelClosed = false;
     if (plan.open && panelClosed && !p->toggle_key_flag && (!useDoor || (currentTick - state.usedDoorAt >= TickRate / 2
         && std::abs(turn) <= 64 && reachableDoor(*p, doorWall, plan.doorSector, plan.controlSprite, plan.controlTag))))
     {
         command.bits |= BIT(SK_OPEN);
         state.usedDoorAt = currentTick;
     }
-    if (plan.jump && (p->jetpack_on || plan.jumpTo >= 0 || (currentTick & 7) > 2)) command.bits |= BIT(SK_JUMP);
+    if (plan.jump && (p->jetpack_on || plan.jumpTo >= 0 || (currentTick & 7) > 2
+        || (DUKE && rules::coop() && sector[p->cursectnum].lotag == ST_2_UNDERWATER))) command.bits |= BIT(SK_JUMP);
     if (plan.crouch || crouchForStomp) command.bits |= BIT(SK_CROUCH);
+    if (DUKE && rules::coop() && canAttack && std::abs(turn) <= 96 && distance(p->pos, target) < 768.)
+        command.bits |= BIT(SK_QUICK_KICK);
     if (plan.useMedkit && p->inv_amount[GET_FIRSTAID] > 0 && health < p->max_player_health)
     {
         if (!p->interface_toggle_flag) command.bits |= BIT(SK_MEDKIT);
@@ -2846,6 +4132,20 @@ input_t input(int slot)
     else if (plan.toggleJetpack && ((plan.climb != 0) != (p->jetpack_on != 0)))
     {
         if (!p->interface_toggle_flag) command.bits |= BIT(SK_JETPACK);
+    }
+    else if (plan.throwBomb)
+    {
+        if (p->curr_weapon == HANDREMOTE_WEAPON)
+        {
+            if (p->hbomb_on) command.bits |= BIT(SK_FIRE);
+        }
+        else if (!p->hbomb_on && p->curr_weapon != HANDBOMB_WEAPON)
+        {
+            if (!p->interface_toggle_flag) command.bits |= uint32_t(HANDBOMB_WEAPON + 1) << SK_WEAPON_BITS;
+        }
+        else if (!p->hbomb_on && p->kickback_pic < 5 && std::abs(turn) <= 24
+                 && distance(p->pos, plan.approach) < 256.)
+            command.bits |= BIT(SK_FIRE);
     }
     else if ((canAttack || clearBlocker || plan.placeMine) && plan.weapon >= 0 && plan.weapon != p->curr_weapon)
     {

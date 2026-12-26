@@ -153,3 +153,28 @@ integer extremes, missing-art fallback underflow, and the complete serialized
 weapon-frame range; it supports `SANITIZE=1`. The separate
 `tests/network/osd-password-redaction-test.sh` checks password redaction in
 console output and history.
+
+## Headless co-op bots
+
+`bot-coop.py` runs two to four bots on skill 3 with monsters enabled and
+three lives each. Use the [Rednukem benchmark binary](../../docs/bot-benchmark.md)
+or build it locally. The benchmark build requires a second policy source,
+but every co-op slot plays the current AI.
+
+```sh
+work=$(mktemp -d)
+cp source/rr/src/rnet_bot.cpp "$work/rednukem_policy.inc"
+cp source/build/include/netbotaim.h "$work/"
+make -j2 BOT_BENCHMARK_BASELINE="$work" obj="$work/obj" LTO=0 \
+  USE_OPENGL=0 USE_VULKAN=0 USE_WEBNET=0 "$work/obj/rednukem-benchmark"
+python3 tests/rednukem-network/bot-coop.py --binary "$work/obj/rednukem-benchmark" \
+  --assets /path/to/duke3d-atomic --players 4 --seed 101 --map E1L1 --episode
+```
+
+Omit `--episode` to test one level. Episode runs follow the server's level
+transitions from the selected map, carrying equipment between levels. The
+test checks map checksums against `DUKE3D.GRP` and requires the engine's
+level exit and, in episode mode, end-of-game signal. Team elimination and
+timeouts fail the test. The default `--ticks 18000` allows ten minutes per
+level. Use `--output` to choose a new log directory and `--trace 30` to record
+positions, keycards, health and combat progress every second in `console.log`.

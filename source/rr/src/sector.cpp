@@ -4869,7 +4869,9 @@ static void G_ClearCameras(DukePlayer_t *p)
 {
     G_ClearCameraView(p);
 
-    if (I_EscapeTrigger())
+    // Dedicated servers have no local input device to poll when a player
+    // leaves a viewscreen.
+    if (!rnet::dedicated() && I_EscapeTrigger())
         I_EscapeTriggerClear();
 }
 

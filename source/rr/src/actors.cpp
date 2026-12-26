@@ -1633,6 +1633,31 @@ ACTOR_STATIC void G_MoveStandables(void)
         {
             int32_t nextj;
 
+            // In co-op the nearest living player can be a teammate far from the crane.
+            bool const coop = DUKE && rnet::server() && rnet::rules::coop();
+            int rider = -1;
+            if (coop && (pSprite->owner == -2 || pData[0] == 0 || pData[0] == 3))
+            {
+                bool const carrying = pSprite->owner == -2;
+                for (int TRAVERSE_CONNECT(playerNum))
+                {
+                    auto *const ps = g_player[playerNum].ps;
+                    if (!E_SpriteIsValid(ps->i) || sprite[ps->i].extra <= 0 ||
+                        rnet::rules::downed(playerNum) || rnet::rules::spectating(playerNum))
+                    {
+                        if (ps->on_crane == spriteNum) ps->on_crane = -1;
+                        continue;
+                    }
+                    if (carrying ? ps->on_crane == spriteNum :
+                        (ps->on_crane < 0 && sprite[ps->i].sectnum == pData[1] && ps->on_ground))
+                    {
+                        rider = playerNum;
+                        break;
+                    }
+                }
+                if (carrying && rider < 0) pSprite->owner = -1;
+            }
+
             //t[0] = state
             //t[1] = checking sector number
 
@@ -1649,6 +1674,8 @@ ACTOR_STATIC void G_MoveStandables(void)
                         case STAT_STANDABLE:
                         case STAT_PLAYER:
                         {
+                            if (coop && sprite[j].statnum == STAT_PLAYER && (rider < 0 || g_player[rider].ps->i != j))
+                                continue;
                             vec3_t vect = { g_origins[pData[4]+1].x, g_origins[pData[4]+1].y, sprite[j].z };
 
                             pSprite->ang = getangle(vect.x-pSprite->x, vect.y-pSprite->y);
@@ -1693,7 +1720,7 @@ ACTOR_STATIC void G_MoveStandables(void)
                         {
                             if (pSprite->owner==-2)
                             {
-                                int32_t p = A_FindPlayer(pSprite, NULL);
+                                int32_t p = coop ? rider : A_FindPlayer(pSprite, NULL);
                                 A_PlaySound(RR ? 390 : (REALITY ? 31: DUKE_GRUNT),g_player[p].ps->i);
                                 if (g_player[p].ps->on_crane == spriteNum)
                                     g_player[p].ps->on_crane = -1;
@@ -1710,7 +1737,7 @@ ACTOR_STATIC void G_MoveStandables(void)
                 pSprite->picnum++;
                 if (pSprite->picnum == CRANE+2)
                 {
-                    int32_t p = G_CheckPlayerInSector(pData[1]);
+                    int32_t p = coop ? rider : G_CheckPlayerInSector(pData[1]);
 
                     if (p >= 0 && g_player[p].ps->on_ground)
                     {
@@ -1781,7 +1808,7 @@ ACTOR_STATIC void G_MoveStandables(void)
 
             if (pSprite->owner != -1)
             {
-                int32_t p = A_FindPlayer(pSprite, NULL);
+                int32_t p = coop ? rider : A_FindPlayer(pSprite, NULL);
 
                 if (A_IncurDamage(spriteNum) >= 0)
                 {
