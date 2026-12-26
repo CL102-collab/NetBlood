@@ -156,10 +156,10 @@ console output and history.
 
 ## Headless co-op bots
 
-`bot-coop.py` runs two to four bots on skill 3 with monsters enabled and
+`bot-coop.py` runs one to four bots on skill 3 with monsters enabled and
 three lives each. Use the [Rednukem benchmark binary](../../docs/bot-benchmark.md)
 or build it locally. The benchmark build requires a second policy source,
-but every co-op slot plays the current AI.
+but all bots in a co-op run use the current AI.
 
 ```sh
 work=$(mktemp -d)
@@ -170,6 +170,11 @@ make -j2 BOT_BENCHMARK_BASELINE="$work" obj="$work/obj" LTO=0 \
 python3 tests/rednukem-network/bot-coop.py --binary "$work/obj/rednukem-benchmark" \
   --assets /path/to/duke3d-atomic --players 4 --seed 101 --map E1L1 --episode
 ```
+
+Replace `--players 4` with `--solo` to let a single bot play the episode.
+The second player spawns normally and receives zero input every tick.
+It can take damage and never moves or fires under its own control. The
+run fails if the bot runs out of lives even when the idle player survives.
 
 Omit `--episode` to test one level. Episode runs follow the server's level
 transitions from the selected map, carrying equipment between levels. The

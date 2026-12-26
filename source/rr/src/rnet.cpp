@@ -870,7 +870,7 @@ void remove(int p) {
     bool const wasAuthenticated = slots[p].authenticated;
     bool const wasBot = slots[p].bot;
     if (wasAuthenticated) rules::playerLeft(p);
-    if (wasBot) bots::clearSlot(p);
+    bots::clearSlot(p);
     slots[p] = Slot{};
     // A replacement in the same slot needs a fresh recording viewpoint.
     if (dedicated() && recordView == p) recordView = -1;
@@ -922,7 +922,7 @@ void reconcileBots(bool allowWithoutHumans) {
 
 #ifdef NETBOT_BENCHMARK
 bool benchmarkUserMap = false;
-int benchmarkCoopPlayers = 0;
+int benchmarkCoopBots = 0;
 bool benchmarkEpisode = false;
 
 [[noreturn]] void botBenchmarkError(const char* reason)
@@ -967,15 +967,15 @@ void traceBotBenchmark(int baselineSlot, const std::array<BenchmarkFrags, 2>& fr
     }
 }
 
-// All co-op slots use the candidate AI. Keep the normal server clock across
-// maps, but apply the simulation limit independently to each level.
+// Keep the normal server clock across maps but apply the simulation limit
+// independently to each level. A solo run has one bot and one idle human.
 [[noreturn]] void runCoopBenchmark()
 {
     auto const& options = netbotbenchmark::options();
     uint32_t interval = 0;
     if (auto const* text = std::getenv("NETBOT_COOP_TRACE"))
         if (!netbotbenchmark::number(text, interval)) botBenchmarkError("invalid co-op trace interval");
-    uint32_t const mask = (1u << capacity) - 1;
+    uint32_t const mask = (1u << benchmarkCoopBots) - 1;
     int const volume = ud.volume_number;
     std::array<bool, MAXLEVELS> played{};
     for (;;) {
@@ -985,12 +985,13 @@ void traceBotBenchmark(int baselineSlot, const std::array<BenchmarkFrags, 2>& fr
             botBenchmarkError("unexpected level transition before episode completion");
         played[ud.level_number] = true;
         for (int p = 0; p < capacity; ++p)
-            if (!bot(p) || !playing(p)) botBenchmarkError("missing co-op bot");
+            if (!playing(p) || bot(p) != (p < benchmarkCoopBots))
+                botBenchmarkError("unexpected co-op roster");
 
         std::string const arena = currentMap.substr(currentMap.find_last_of("/\\") + 1);
         std::printf("BOT_COOP_START map=%s map_crc=%08" PRIx32 " seed=%" PRIu32
-                    " players=%d skill=%d ticks=%d lives=%d sectors=%d enemies=%d\n",
-                    arena.c_str(), loadedMapCrc, options.seed, capacity, ud.player_skill,
+                    " players=%d bots=%d skill=%d ticks=%d lives=%d sectors=%d enemies=%d\n",
+                    arena.c_str(), loadedMapCrc, options.seed, capacity, benchmarkCoopBots, ud.player_skill,
                     options.ticks, rules::lives(0), numsectors, g_player[0].ps->max_actors_killed);
         std::vector<uint8_t> visited(numsectors);
         int coverage = 0, keys = 0;
@@ -1024,7 +1025,8 @@ void traceBotBenchmark(int baselineSlot, const std::array<BenchmarkFrags, 2>& fr
             if (!rules::frozen()) {
                 bots::update(serverTick, mask);
                 auto& commands = inputfifo[movefifoplc & (MOVEFIFOSIZ - 1)];
-                for (int p = 0; p < capacity; ++p) commands[p] = bots::input(p);
+                for (int p = 0; p < capacity; ++p)
+                    commands[p] = bot(p) ? bots::input(p) : input_t{};
                 ud.pause_on = 0;
                 G_DoMoveThings();
             }
@@ -1035,7 +1037,8 @@ void traceBotBenchmark(int baselineSlot, const std::array<BenchmarkFrags, 2>& fr
             // frag limit an unsolicited intermission means team elimination.
             int const mode = g_player[myconnectindex].ps->gm;
             won = (mode & MODE_EOL) != 0;
-            lost = (mode & MODE_RESTART) || rules::intermission();
+            lost = (mode & MODE_RESTART) || rules::intermission()
+                || (benchmarkCoopBots == 1 && rules::spectating(0));
             sample(interval && ((serverTick - start) % interval == 0 || step == options.ticks - 1 || won || lost));
         }
         bool const finale = won && ud.eog && !ud.from_bonus;
@@ -1074,7 +1077,7 @@ void traceBotBenchmark(int baselineSlot, const std::array<BenchmarkFrags, 2>& fr
         botBenchmarkError("requested stock map was not found");
     }
     rules::HostSettings settings;
-    if (benchmarkCoopPlayers) {
+    if (benchmarkCoopBots) {
         settings.mode = 0;
         settings.difficulty = 3;
     } else settings.mode = 1; // Deathmatch.
@@ -1085,7 +1088,7 @@ void traceBotBenchmark(int baselineSlot, const std::array<BenchmarkFrags, 2>& fr
     g_netServer = enet_host_create(nullptr, 1, 3, 0, 0);
     if (!g_netServer) botBenchmarkError("could not initialize the multiplayer host");
     running = true;
-    minimumPlayers = capacity = benchmarkCoopPlayers ? benchmarkCoopPlayers : 2;
+    minimumPlayers = capacity = std::max(2, benchmarkCoopBots);
     bots::reset();
     baselinebots::reset();
     if (!load(path, true))
@@ -1096,9 +1099,21 @@ void traceBotBenchmark(int baselineSlot, const std::array<BenchmarkFrags, 2>& fr
     std::srand(options.seed);
     ++generation;
     rules::mapStart();
+    if (benchmarkCoopBots == 1) {
+        // Use an ordinary player body and life rules. Never give this slot
+        // a bot controller, including on subsequent maps.
+        auto& idle = slots[1];
+        idle.authenticated = idle.hasJoined = true;
+        resetSlotPlayer(1);
+        Bstrncpyz(g_player[1].user_name, "Idle", sizeof(g_player[1].user_name));
+        rules::playerJoined(1);
+        idle.ready = true;
+        spawn(1);
+        roster();
+    }
     reconcileBots(/*allowWithoutHumans=*/true);
     totalclock = ototalclock = lockclock = 0;
-    if (benchmarkCoopPlayers) runCoopBenchmark();
+    if (benchmarkCoopBots) runCoopBenchmark();
     if (numplayers != 2 || !bot(0) || !bot(1))
         botBenchmarkError("could not spawn both bots");
 
@@ -2152,9 +2167,9 @@ bool argument(int argc, const char* const* argv, int& i) {
 #ifdef NETBOT_BENCHMARK
     if (!Bstrcasecmp(arg, "-botbenchmarkcoop")) {
         uint32_t count = 0;
-        if (++i >= argc || benchmarkCoopPlayers || !netbotbenchmark::number(argv[i], count) || count < 2 || count > 4)
-            botBenchmarkError("-botbenchmarkcoop requires 2 to 4 players");
-        benchmarkCoopPlayers = int(count);
+        if (++i >= argc || benchmarkCoopBots || !netbotbenchmark::number(argv[i], count) || count < 1 || count > 4)
+            botBenchmarkError("-botbenchmarkcoop requires 1 to 4 bots");
+        benchmarkCoopBots = int(count);
         ++i;
         return true;
     }
@@ -2276,9 +2291,9 @@ bool argument(int argc, const char* const* argv, int& i) {
 void validateArguments()
 {
 #ifdef NETBOT_BENCHMARK
-    if (benchmarkCoopPlayers && !netbotbenchmark::active())
+    if (benchmarkCoopBots && !netbotbenchmark::active())
         botBenchmarkError("-botbenchmarkcoop requires -botbenchmark");
-    if (benchmarkEpisode && (!benchmarkCoopPlayers || benchmarkUserMap))
+    if (benchmarkEpisode && (!benchmarkCoopBots || benchmarkUserMap))
         botBenchmarkError("-botbenchmarkepisode requires -botbenchmarkcoop and stock maps");
     if (!netbotbenchmark::options().arena.empty() && !netbotbenchmark::active())
         botBenchmarkError("the benchmark map selector requires -botbenchmark");

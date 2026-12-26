@@ -34,13 +34,16 @@ def main():
     parser.add_argument('--assets', type=Path, required=True)
     parser.add_argument('--map', default='E1L1')
     parser.add_argument('--episode', action='store_true', help='Follow level exits until the episode ends')
-    parser.add_argument('--players', type=int, choices=(2, 3, 4), default=4)
+    roster = parser.add_mutually_exclusive_group()
+    roster.add_argument('--players', type=int, choices=(2, 3, 4), default=4)
+    roster.add_argument('--solo', action='store_true', help='One bot and a second player with zero input')
     parser.add_argument('--seed', type=int, default=101)
     parser.add_argument('--ticks', type=int, default=18000, help='Gameplay tick limit per map')
     parser.add_argument('--trace', type=int, default=150, help='Ticks between position samples, 0 to disable')
     parser.add_argument('--output', type=Path, help='New directory for logs')
     parser.add_argument('--timeout', type=int, default=600, help='Wall-clock limit in seconds')
     args = parser.parse_args()
+    bots = 1 if args.solo else args.players
     args.game = 'rednukem'
     args.assets = args.assets.resolve()
     bench = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'network' / 'bot-benchmark.py'))
@@ -55,7 +58,7 @@ def main():
     else:
         root = Path(tempfile.mkdtemp(prefix='rednukem-coop-'))
     print(f'Co-op logs in {root}', flush=True)
-    command = [str(args.binary.resolve()), *options, '-botbenchmarkcoop', str(args.players),
+    command = [str(args.binary.resolve()), *options, '-botbenchmarkcoop', str(bots),
                '-botbenchmark', str(args.seed), '0', str(args.ticks), '-botbenchmarkmap', first]
     if args.episode:
         command.append('-botbenchmarkepisode')
@@ -77,7 +80,8 @@ def main():
     for start, result in zip(starts, results):
         name = start['map'].upper()
         if (result['map'].upper() != name or checksums.get(name) != start['map_crc']
-                or int(start['seed']) != args.seed or int(start['players']) != args.players
+                or int(start['seed']) != args.seed or int(start['players']) != max(2, bots)
+                or int(start['bots']) != bots or int(start['lives']) != 3
                 or int(start['skill']) != 3 or not 1 <= int(result['ticks']) <= args.ticks):
             raise AssertionError(f'Invalid run for {name} with settings {start}')
         if result['outcome'] != 'win':
