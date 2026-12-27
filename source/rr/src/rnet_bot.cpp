@@ -115,7 +115,7 @@ struct MovementProbe
     vec3_t pos;
     int16_t sector;
     bool deepDrop, touchesForcefield;
-    bool bossCover = false, inLaserLane = false;
+    bool cover = false, inProjectilePath = false;
     MovementObstacle obstacle;
 };
 struct Threat
@@ -184,7 +184,7 @@ struct BotState
     int pendingControl = -1, engagedTarget = -1;
     FirstLife firstLife = FirstLife::Active;
     bool lastLife = false, blockedLanding = false;
-    bool scavengeForBoss = false, bossNearby = false, underHitscanFire = false;
+    bool scavengeForBoss = false, bossNearby = false, seekCover = false;
     bool grounded = false, standingClearance = false;
     bool unsupported = false;
     bool cautious = false;
@@ -238,6 +238,7 @@ struct SlotState
     std::array<std::pair<int, uint32_t>, 3> failedPortals{{ { -1, 0 }, { -1, 0 }, { -1, 0 } }};
     int lastFailure = -1, consecutiveFailures = 0;
     uint32_t activeUntil = 0, hitscanFireUntil = 0;
+    int hitscanAttacker = -1;
     FirstLife firstLife = FirstLife::Active;
     bool checkLoadout = false, cautious = false, shortOnAmmo = false;
     std::vector<std::pair<int, uint32_t>> failedObjectives;
@@ -544,7 +545,7 @@ bool approachingWire(Snapshot const& world, BotState const& bot, int angle, doub
     return false;
 }
 
-int movement(Snapshot const& world, BotState const& bot, int desired, bool leavingDanger, int pool, bool seekBossCover = false)
+int movement(Snapshot const& world, BotState const& bot, int desired, bool leavingDanger, int pool, bool seekCover = false)
 {
     int preferred = 0;
     double best = -Unreachable;
@@ -559,8 +560,8 @@ int movement(Snapshot const& world, BotState const& bot, int desired, bool leavi
         // When wedged against a jamb, a sideways step can score below
         // pressing straight into it. Favor a probe with room to move.
         if (world.duke && bot.stuck >= 6 && moved < 64.) score -= 256.;
-        if (probe.touchesForcefield || probe.inLaserLane) score -= 1200.;
-        if (seekBossCover && probe.bossCover && moved >= 96.) score += 650.;
+        if (probe.touchesForcefield || probe.inProjectilePath) score -= 1200.;
+        if (seekCover && probe.cover && moved >= 96.) score += 650.;
         if (probe.sector >= 0 && probe.sector != pool)
         {
             auto const& next = world.rooms[probe.sector];
@@ -569,7 +570,7 @@ int movement(Snapshot const& world, BotState const& bot, int desired, bool leavi
             if (next.damaging && !bot.jetpack)
             {
                 if (probe.deepDrop && bot.inventory[GET_JETPACK] <= 0) score -= 4000.;
-                else if (bot.inventory[GET_BOOTS] <= 0) score -= seekBossCover ? 1800. : leavingDanger ? 600. : 120.;
+                else if (bot.inventory[GET_BOOTS] <= 0) score -= seekCover ? 1800. : leavingDanger ? 600. : 120.;
             }
         }
         for (auto const& other : bot.nearbyPlayers)
@@ -816,6 +817,19 @@ bool focusFire(Snapshot const& world, BotState const& bot, int strongest)
     return strongest == PISTOL_WEAPON__STATIC || usableAmmo(bot, pistol) >= bot.maxAmmo[pistol] / 2;
 }
 
+// Rank visible enemies by the cost of engaging them. Prefer a recent
+// attacker and finish a wounded target before switching to a fresh one.
+double targetCost(Snapshot const& world, BotState const& bot, Threat const& enemy, double cost, bool focus)
+{
+    if (int32_t(enemy.attackUntil - world.tick) > 0) cost *= .75;
+    if (focus)
+    {
+        cost *= .65 + .35 * std::min(enemy.health, 100) / 100.;
+        if (enemy.id == bot.engagedTarget) cost *= .8;
+    }
+    return cost;
+}
+
 bool clustered(Snapshot const& world, BotState const& bot, Threat const& enemy)
 {
     return std::any_of(bot.threats.begin(), bot.threats.end(), [&](Threat const& nearby) {
@@ -866,14 +880,9 @@ void coopCombat(Snapshot const& world, BotState const& bot, Plan& plan)
         if ((soloFight || (bot.scavengeForBoss && !enemy.boss))
             && (pitch < HORIZ_MIN - 100 || pitch > HORIZ_MAX - 100)) continue;
         int const aim = direction(bot.pos, enemy.pos);
-        double cost = std::hypot(range, (double(enemy.pos.z) - bot.pos.z) / 16.)
+        double const effort = std::hypot(range, (double(enemy.pos.z) - bot.pos.z) / 16.)
             + .5 * std::abs(angleDifference(bot.angle, aim));
-        if (int32_t(enemy.attackUntil - world.tick) > 0) cost *= .75;
-        if (focus)
-        {
-            cost *= .65 + .35 * std::min(enemy.health, 100) / 100.;
-            if (enemy.id == bot.engagedTarget) cost *= .8;
-        }
+        double const cost = targetCost(world, bot, enemy, effort, focus);
         if (cost >= best) continue;
 
         // Keep the shotgun out until the target is well outside its
@@ -1208,14 +1217,13 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             int const strafe = range < standOff ? 736 : range > standOff + 3000. ? 320 : 512;
             // Keep a clear firing lane at range. Resume dodging when the
             // boss closes or its gunfire starts landing.
-            bool const seekCover = bot.unsupported && bot.underHitscanFire && enemy.visible;
-            if (bot.unsupported && !seekCover && range > 8500. && bot.grounded && bot.health > 30)
+            if (bot.unsupported && !bot.seekCover && range > 8500. && bot.grounded && bot.health > 30)
             {
                 plan.precise = true;
                 plan.approach = bot.pos;
             }
             plan.look = direction(bot.pos, enemy.pos);
-            plan.move = movement(world, bot, normalizeAngle(plan.look + side * strafe), false, -1, seekCover);
+            plan.move = movement(world, bot, normalizeAngle(plan.look + side * strafe), false, -1, bot.seekCover);
             coopCombat(world, bot, plan);
             if (!enemy.visible || plan.weapon >= 0) return plan;
             plan.look = plan.move = -1;
@@ -1301,7 +1309,8 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
     Threat const* pursuer = nullptr;
     double pursuerRange = Unreachable;
     double stompTrip = Unreachable;
-    double defenderRange = bot.stuck > 8 || !recoveryNearby ? TrappedDefensiveRange : DefensiveRange;
+    double const defenderRange = bot.stuck > 8 || !recoveryNearby ? TrappedDefensiveRange : DefensiveRange;
+    double defenderCost = Unreachable;
     int weaponType = -1, defenderWeapon = -1;
     for (auto const& threat : bot.threats)
     {
@@ -1326,18 +1335,24 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
         // At point-blank range backing away can pin two explosive-only
         // opponents in opposite corners. Seek a weapon or an exit instead.
         if (world.duke && weapon < 0 && threat.visible && range < 1080.) continue;
+        if (!ready && (!threat.visible || weapon < 0 || range >= defenderRange)) continue;
+        // Keep real distances for weapon safety and defensive range limits.
+        // An unseen opponent still costs the full route to their position.
+        double const trip = threat.visible ? range : travel(paths, threat.sector, threat.pos);
+        double const cost = world.duke && !world.coop && threat.visible && weapon >= 0
+            ? targetCost(world, bot, threat, range, true) : trip;
         if (!ready)
         {
-            if (threat.visible && weapon >= 0 && range < defenderRange)
+            if (cost < defenderCost)
             {
-                defenderRange = range;
+                defenderCost = cost;
                 defenderTarget = &threat;
                 defenderWeapon = weapon;
             }
             continue;
         }
-        double const trip = threat.visible ? range : travel(paths, threat.sector, threat.pos);
-        double const score = (threat.visible ? 195. : 120.) / (1. + trip / 3000.) + (trip < 4000 ? 120. / (2 + threat.health) : 0.);
+        double const score = (threat.visible ? 195. : 120.) / (1. + cost / 3000.)
+            + (trip < 4000 ? 120. / (2 + threat.health) : 0.);
         if (score > best)
         {
             best = score;
@@ -2053,13 +2068,15 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
     if (!ready && canFight && !defenderTarget && recoveryWeapon >= 0 && armed(bot, bot.weapon)
         && plan.pickup >= 0 && recoveryPickup(world.pickups[plan.pickup]))
     {
-        double nearestAttacker = recoveryWeapon == SHOTGUN_WEAPON__STATIC ? 6200. : RecoveryDefensiveRange;
+        double const recoveryRange = recoveryWeapon == SHOTGUN_WEAPON__STATIC ? 6200. : RecoveryDefensiveRange;
         for (auto const& threat : bot.threats)
         {
             if (!threat.visible || threat.protectedTarget || int32_t(threat.attackUntil - world.tick) <= 0) continue;
             double const range = distance(bot.pos, threat.pos);
-            if (range >= nearestAttacker || std::abs(angleDifference(desired, direction(bot.pos, threat.pos))) < 512) continue;
-            nearestAttacker = range;
+            if (range >= recoveryRange || std::abs(angleDifference(desired, direction(bot.pos, threat.pos))) < 512) continue;
+            double const cost = world.duke ? targetCost(world, bot, threat, range, true) : range;
+            if (cost >= defenderCost) continue;
+            defenderCost = cost;
             defenderTarget = &threat;
             defenderWeapon = recoveryWeapon;
         }
@@ -2122,7 +2139,9 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             desired = normalizeAngle(desired + 192 + ((slot * 783) & 1023));
             break;
         }
-    plan.move = movement(world, bot, desired, leavingDanger, plan.pool);
+    bool const seekCover = bot.seekCover && !escaping && !plan.precise && !plan.jump && !plan.open
+        && plan.pool < 0 && plan.duct.sector < 0 && !ductExit && !stompTarget;
+    plan.move = movement(world, bot, desired, leavingDanger, plan.pool, seekCover);
     if (plan.look < 0) plan.look = plan.move;
     return plan;
 }
@@ -3828,12 +3847,42 @@ bool blockedTurntableLanding(Snapshot const& world, int from)
     return hasLanding;
 }
 
-void observeLasers(BotState& bot)
+bool tookGunfire(int victim)
+{
+    auto const& hit = actor[victim];
+    if (hit.picnum != SHOTSPARK1) return false;
+    if (rules::coop()) return true;
+
+    // Falls and damaging floors can leave the previous shooter's ID on
+    // the victim. Check that the player is still firing a hitscan weapon.
+    if (!E_SpriteIsValid(hit.owner) || sprite[hit.owner].picnum != APLAYER) return false;
+    auto const* shooter = g_player[P_Get(hit.owner)].ps;
+    if (!shooter || shooter->i != hit.owner || !shooter->kickback_pic) return false;
+    return shooter->curr_weapon == PISTOL_WEAPON || shooter->curr_weapon == SHOTGUN_WEAPON
+        || shooter->curr_weapon == CHAINGUN_WEAPON;
+}
+
+void observeCover(BotState& bot, vec3_t const& source, int sectorNum)
+{
+    bot.seekCover = true;
+    for (auto& probe : bot.probes)
+        probe.cover = validSector(probe.sector) && !probe.deepDrop && !visible(source, sectorNum, probe.pos, probe.sector);
+}
+
+void observeProjectiles(BotState& bot, int slot)
 {
     for (int i = headspritestat[STAT_PROJECTILE]; i >= 0; i = nextspritestat[i])
     {
         auto const& shot = sprite[i];
-        if (shot.picnum != FIRELASER || shot.xvel <= 0 || !validSector(shot.sectnum)) continue;
+        if (shot.xvel <= 0 || !validSector(shot.sectnum)) continue;
+        // A co-op route may deliberately pass through a shrink ray.
+        if (shot.picnum != FIRELASER && shot.picnum != RPG && shot.picnum != FREEZEBLAST
+            && (shot.picnum != SHRINKSPARK || rules::coop())) continue;
+        if (unsigned(shot.owner) < MAXSPRITES && sprite[shot.owner].picnum == APLAYER)
+        {
+            if (!rules::damageAllowed(slot, P_Get(shot.owner))) continue;
+            if (shot.owner == bot.sprite && !(shot.picnum == FREEZEBLAST && g_freezerSelfDamage)) continue;
+        }
         double const dx = sintable[(shot.ang + 512) & 2047] / 16384.;
         double const dy = sintable[shot.ang & 2047] / 16384.;
         auto const along = [&](vec3_t const& pos) { return (double(pos.x) - shot.x) * dx + (double(pos.y) - shot.y) * dy; };
@@ -3846,7 +3895,7 @@ void observeLasers(BotState& bot)
         // including when the enemy already moved behind cover.
         for (auto& probe : bot.probes)
             if (validSector(probe.sector) && along(probe.pos) > 0. && sideways(probe.pos) < 280.)
-                probe.inLaserLane = true;
+                probe.inProjectilePath = true;
     }
 }
 
@@ -3890,7 +3939,7 @@ void observe(Snapshot& world, int slot)
     bot.engagedTarget = state.plan.targetId;
     bot.enteredFrom = state.enteredFrom;
     bot.enteredAt = state.enteredAt;
-    bot.underHitscanFire = int32_t(state.hitscanFireUntil - world.tick) > 0;
+    bool const underFire = int32_t(state.hitscanFireUntil - world.tick) > 0;
     for (auto const& failed : state.failedObjectives)
         if (int32_t(failed.second - world.tick) > 0) bot.avoidObjectives.push_back(failed.first);
     auto const& duct = state.plan.duct;
@@ -3975,7 +4024,11 @@ void observe(Snapshot& world, int slot)
 
     int const pendingAttacker = actor[p.i].extra > 0 ? actor[p.i].owner : -1;
     auto const attackUntil = [&](int id, bool firingAtBot) -> uint32_t {
-        if (bot.health >= bot.maxHealth) return 0;
+        if (world.duke && !world.coop)
+        {
+            if (underFire && id == state.hitscanAttacker) return state.hitscanFireUntil;
+        }
+        else if (bot.health >= bot.maxHealth) return 0;
         if (id == pendingAttacker || firingAtBot) return world.tick + TickRate / 2;
         if (state.plan.targetId == id) return state.plan.recoveryFireUntil;
         return 0;
@@ -4010,8 +4063,11 @@ void observe(Snapshot& world, int slot)
             && (seen || visibleForStomp(bot.pos, bot.sector, aim, other.cursectnum));
         bool const firingAtBot = other.kickback_pic && std::abs(angleDifference(fix16_to_int(other.q16ang),
             getangle(bot.pos.x - other.pos.x, bot.pos.y - other.pos.y))) <= 128;
+        bool const protectedTarget = rules::spawnProtected(enemy);
         bot.threats.push_back({ aim, velocity(other), other.i, other.cursectnum, sprite[other.i].extra,
-                                seen, rules::spawnProtected(enemy), attackUntil(other.i, firingAtBot), stompable });
+                                seen, protectedTarget, attackUntil(other.i, firingAtBot), stompable });
+        if (underFire && other.i == state.hitscanAttacker && seen && !bot.shielded && !protectedTarget)
+            observeCover(bot, other.pos, other.cursectnum);
     }
     if (rules::coop())
     {
@@ -4035,14 +4091,14 @@ void observe(Snapshot& world, int slot)
                 bool const boss = !s.pal && bossTile(s.picnum)
                     && (seen || visible(bot.pos, bot.sector, { aim.x, aim.y, bot.pos.z }, s.sectnum));
                 bot.threats.push_back({ aim, velocity(s), i, s.sectnum, s.extra, seen, false, attackUntil(i, false), false, boss });
-                if (!bot.bossNearby && boss && seen && bot.unsupported && bot.underHitscanFire)
-                    for (auto& probe : bot.probes)
-                        probe.bossCover = validSector(probe.sector) && !visible(aim, s.sectnum, probe.pos, probe.sector);
+                if (!bot.bossNearby && boss && seen && bot.unsupported && underFire)
+                    observeCover(bot, aim, s.sectnum);
                 bot.bossNearby |= boss;
             }
         }
-        if (bot.scavengeForBoss && !bot.shielded && !bot.bossNearby) observeLasers(bot);
     }
+    if (world.duke && !bot.shielded && (!world.coop || (bot.scavengeForBoss && !bot.bossNearby)))
+        observeProjectiles(bot, slot);
 }
 
 bool reachableDoor(DukePlayer_t const& p, int wallNum, int doorSector, int controlSprite, int controlTag)
@@ -4113,6 +4169,14 @@ int aimHorizon(DukePlayer_t const& player, vec3_t const& aim, int weapon)
     }
     double const dz = double(player.pos.z) + player.pyoff + muzzleHeight - aim.z;
     return int(clamp(dz * scale / horizontalRange + 100., double(HORIZ_MIN), double(HORIZ_MAX)));
+}
+
+// In player duels and direct boss fights, delay firing while dropping
+// over a lip. The muzzle may be below it by the time a rocket launches.
+bool delayExplosiveShot(DukePlayer_t const& player, Plan const& plan, int splash)
+{
+    return DUKE && splash && (plan.directAim || sprite[plan.targetId].picnum == APLAYER)
+        && int64_t(player.pos.z) - player.opos.z >= (2 << 8);
 }
 
 bool rocketClearance(DukePlayer_t const& player, vec3_t const& aim, int look, int radius)
@@ -4371,8 +4435,16 @@ void update(uint32_t tick, uint32_t botMask)
                 state.firstLife = player.inv_amount[GET_SHIELD] ? FirstLife::DiedWithArmor : FirstLife::DiedWithoutArmor;
             if (health >= player.max_player_health || health <= 0) state.cautious = false;
             if (DUKE && rules::coop() && health > 0 && state.health <= 0) state.checkLoadout = true;
-            if (DUKE && rules::coop() && health > 1 && health < state.health && actor[player.i].picnum == SHOTSPARK1)
+            if (DUKE && health > 0 && health < state.health && !rules::downed(p) && tookGunfire(player.i))
+            {
                 state.hitscanFireUntil = tick + TickRate;
+                state.hitscanAttacker = actor[player.i].owner;
+            }
+            else if (health <= 0)
+            {
+                state.hitscanFireUntil = 0;
+                state.hitscanAttacker = -1;
+            }
             urgent |= health < state.health && (health <= 0 || player.inv_amount[GET_FIRSTAID] > 0);
             if (health > 0 && state.health > 0 && validSector(player.cursectnum))
                 trackPortalEntry(state, player.cursectnum, tick);
@@ -4655,10 +4727,8 @@ input_t input(int slot)
             && std::abs(turn - fix16_to_int(command.q16avel)) <= 16
             && std::abs(pitch - fix16_to_int(command.q16horz)) <= 6;
         int const splash = projectileSplashRadius(plan.weaponKind, g_rpgRadius);
-        // An RPG takes several ticks to launch. When dropping over
-        // a lip the muzzle may already be below it by the time it fires.
-        bool const falling = plan.directAim && splash && int64_t(p->pos.z) - p->opos.z >= (2 << 8);
-        if (!falling && (aligned || canFinishAim) && visible(p->pos, p->cursectnum, target, targetSector)
+        if ((aligned || canFinishAim) && !delayExplosiveShot(*p, plan, splash)
+            && visible(p->pos, p->cursectnum, target, targetSector)
             && (floorAim || (rocketClearance(*p, aim, look, splash)
                 && visible(p->pos, p->cursectnum, aim, projectedSector)))) command.bits |= BIT(SK_FIRE);
     }

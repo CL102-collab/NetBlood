@@ -154,6 +154,10 @@ weapon-frame range; it supports `SANITIZE=1`. The separate
 `tests/network/osd-password-redaction-test.sh` checks password redaction in
 console output and history.
 
+`bot-combat-test.sh` exercises target selection, cover, projectile dodging
+and explosive weapon safety in the Duke bot planner. It runs without game
+assets and supports `SANITIZE=1`.
+
 ## Headless co-op bots
 
 `bot-coop.py` runs one to four bots on skill 3 with monsters enabled and
