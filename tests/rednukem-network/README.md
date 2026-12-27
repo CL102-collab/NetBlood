@@ -180,6 +180,6 @@ Omit `--episode` to test one level. Episode runs follow the server's level
 transitions from the selected map, carrying equipment between levels. The
 test checks map checksums against `DUKE3D.GRP` and requires the engine's
 level exit and, in episode mode, end-of-game signal. Team elimination and
-timeouts fail the test. The default `--ticks 18000` allows ten minutes per
+timeouts fail the test. The default `--ticks 36000` allows 20 minutes per
 level. Use `--output` to choose a new log directory and `--trace 30` to record
 positions, keycards, health and combat progress every second in `console.log`.

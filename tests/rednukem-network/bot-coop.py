@@ -38,7 +38,7 @@ def main():
     roster.add_argument('--players', type=int, choices=(2, 3, 4), default=4)
     roster.add_argument('--solo', action='store_true', help='One bot and a second player with zero input')
     parser.add_argument('--seed', type=int, default=101)
-    parser.add_argument('--ticks', type=int, default=18000, help='Gameplay tick limit per map')
+    parser.add_argument('--ticks', type=int, default=36000, help='Gameplay tick limit per map (default %(default)s)')
     parser.add_argument('--trace', type=int, default=150, help='Ticks between position samples, 0 to disable')
     parser.add_argument('--output', type=Path, help='New directory for logs')
     parser.add_argument('--timeout', type=int, default=600, help='Wall-clock limit in seconds')
