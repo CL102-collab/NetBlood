@@ -173,6 +173,20 @@ server rules, password protection, and packet/legacy demo compatibility. See
 [Rednukem dedicated server startup settings](docs/rednukem-networking.md#dedicated-server-startup-settings)
 for all launch options, defaults, and allowed combinations.
 
+## Wide-angle projection
+
+In NBlood and Rednukem, open **Options → Display Setup → Video Mode** and
+turn on **FovuRundur** below **Fullscreen** (**Windowed** in Duke).
+It defaults to Off, takes effect immediately and is saved between sessions.
+The console commands are `r_fovurundur 1` and `r_fovurundur 0`.
+
+Try it at 120° FOV. FovuRundur keeps the horizontal field of view and makes
+objects near the edges look less stretched. It adapts to the camera's FOV
+and aspect ratio. Weapons, crosshairs, menus and the HUD stay in place.
+The projection resamples the rendered scene, so the center may look softer
+and show less floor and ceiling. Vertical lines stay straight while some
+horizontal lines curve. See the [projection checks](tests/fovurundur/README.md).
+
 ## Building from source
 See: https://wiki.eduke32.com/wiki/Main_Page
 

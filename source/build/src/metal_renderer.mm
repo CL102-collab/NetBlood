@@ -1363,6 +1363,39 @@ void metalDeleteTexture(uint32_t texture)
     @autoreleasepool { if (metalActive() && texture) g.textures.erase(texture); }
 }
 
+bool metalCopyColorToTexture(uint32_t texture, int x, int y, int width, int height)
+{
+    @autoreleasepool
+    {
+        if (!metalActive() || g.failed || g.suspended || !texture || x < 0 || y < 0 || width <= 0 || height <= 0 ||
+            int64_t(x) + width > g.width || int64_t(y) + height > g.height)
+            return false;
+
+        // Blit the scene's BGRA format directly. Command buffers retain the
+        // previous image across resizes until all earlier draws have finished.
+        auto &target = g.textures[texture];
+        if (target.width != uint32_t(width) || target.height != uint32_t(height) || target.image.pixelFormat != kColorFormat)
+        {
+            MTLTextureDescriptor *descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:kColorFormat
+                width:width height:height mipmapped:NO];
+            descriptor.storageMode = MTLStorageModePrivate;
+            descriptor.usage = MTLTextureUsageShaderRead;
+            target.image = [g.device newTextureWithDescriptor:descriptor];
+            if (!target.image) return fail("Cannot allocate the scene color copy");
+            target.width = width;
+            target.height = height;
+            target.levels = 1;
+        }
+
+        if (!g.initialized && !beginRender()) return false;
+        if (!beginBlit()) return false;
+        [g.blit copyFromTexture:g.color sourceSlice:0 sourceLevel:0
+            sourceOrigin:MTLOriginMake(x, g.height - y - height, 0) sourceSize:MTLSizeMake(width, height, 1)
+            toTexture:target.image destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+        return true;
+    }
+}
+
 bool metalReadPixels(int x, int y, int width, int height, uint8_t *rgba)
 {
     @autoreleasepool

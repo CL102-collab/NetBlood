@@ -44,6 +44,7 @@
     X(vkCmdClearColorImage) \
     X(vkCmdClearDepthStencilImage) \
     X(vkCmdCopyBufferToImage) \
+    X(vkCmdCopyImage) \
     X(vkCmdCopyImageToBuffer) \
     X(vkCmdDraw) \
     X(vkCmdEndRenderPass) \

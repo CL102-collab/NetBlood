@@ -81,6 +81,8 @@ void vulkanClear(uint32_t mask, const float color[4], float depth, uint32_t sten
 void vulkanUploadTexture(uint32_t texture, int level, int width, int height, const uint8_t *rgba);
 void vulkanUploadTextureRegion(uint32_t texture, int level, int x, int y, int width, int height, const uint8_t *rgba);
 void vulkanDeleteTexture(uint32_t texture);
+// Copy a bottom-left viewport into a dedicated, top-left-origin texture on the GPU.
+bool vulkanCopyColorToTexture(uint32_t texture, int x, int y, int width, int height);
 bool vulkanReadPixels(int x, int y, int width, int height, uint8_t *rgba);
 const char *vulkanDeviceName();
 int vulkanMaxTextureSize();

@@ -5086,6 +5086,7 @@ RORHACK:
         if (r_usenewaspect)
             newaspect_enable = 0;
         renderSetAspect(viewingRange, yxAspect);
+        renderApplyFovuRundur(viewingRange_fov, defaultHoriz);
 #if 0
         int nClipDist = gView->pSprite->clipdist<<2;
         int ve8, vec, vf0, vf4;

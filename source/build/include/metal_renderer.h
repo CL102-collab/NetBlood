@@ -34,6 +34,8 @@ void metalClear(uint32_t mask, const float color[4], float depth, uint32_t stenc
 void metalUploadTexture(uint32_t texture, int level, int width, int height, const uint8_t *rgba);
 void metalUploadTextureRegion(uint32_t texture, int level, int x, int y, int width, int height, const uint8_t *rgba);
 void metalDeleteTexture(uint32_t texture);
+// Copy a bottom-left viewport into a dedicated, top-left-origin texture on the GPU.
+bool metalCopyColorToTexture(uint32_t texture, int x, int y, int width, int height);
 bool metalReadPixels(int x, int y, int width, int height, uint8_t *rgba);
 const char *metalDeviceName();
 int metalMaxTextureSize();

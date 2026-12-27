@@ -457,6 +457,29 @@ addToLibrary({
             return 1;
         },
 
+        copyColorToTexture(renderer, id, x, y, width, height) {
+            if (renderer.error || !id || x < 0 || y < 0 || width <= 0 || height <= 0 ||
+                x + width > renderer.width || y + height > renderer.height) return 0;
+            const self = NBWebGPURenderer;
+            let texture = renderer.textures.get(id);
+            if (!texture || texture.width !== width || texture.height !== height) {
+                if (texture) {
+                    // Pending commands can still reference the old texture.
+                    self.flush(renderer);
+                    NBWebGPUState.deleteTexture(renderer, id);
+                }
+                texture = NBWebGPUState.createTexture(renderer, width, height, 1);
+                renderer.textures.set(id, texture);
+            }
+            if (!renderer.initialized) self.beginScene(renderer);
+            self.endScene(renderer);
+            renderer.encoder ||= renderer.device.createCommandEncoder();
+            renderer.encoder.copyTextureToTexture(
+                {texture: renderer.color, origin: [x, renderer.height - y - height]},
+                {texture: texture.gpuTexture}, [width, height]);
+            return 1;
+        },
+
         async readPixels(renderer, x, y, width, height, destination) {
             if (renderer.error || x < 0 || y < 0 || width < 0 || height < 0 ||
                 x + width > renderer.width || y + height > renderer.height) return 0;
@@ -596,6 +619,10 @@ addToLibrary({
         NBWebGPURenderer.flush(renderer);
         NBWebGPUState.uploadRegion(renderer, id, level, x, y, width, height, rgba);
     },
+
+    nb_webgpu_copy_color_to_texture__deps: ['$NBWebGPURenderer'],
+    nb_webgpu_copy_color_to_texture: (id, x, y, width, height) =>
+        NBWebGPURenderer.copyColorToTexture(NBWebGPURenderer.current, id, x, y, width, height),
 
     nb_webgpu_delete_texture__deps: ['$NBWebGPURenderer'],
     nb_webgpu_delete_texture: id => {

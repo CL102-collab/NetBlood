@@ -181,8 +181,7 @@ addToLibrary({
             return this.cache(renderer.materials, key, group, 2048);
         },
 
-        createTexture(renderer, width, height) {
-            const mipLevelCount = Math.floor(Math.log2(Math.max(width, height))) + 1;
+        createTexture(renderer, width, height, mipLevelCount = Math.floor(Math.log2(Math.max(width, height))) + 1) {
             const gpuTexture = renderer.device.createTexture({
                 size: [width, height], mipLevelCount, format: 'rgba8unorm',
                 usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,

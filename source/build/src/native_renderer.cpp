@@ -270,6 +270,23 @@ void nativeDeleteTexture(uint32_t texture)
 #endif
 }
 
+bool nativeCopyColorToTexture(uint32_t texture, int x, int y, int width, int height, bool &topLeft)
+{
+    topLeft = true;
+#ifdef USE_METAL
+    if (metalActive()) return metalCopyColorToTexture(texture, x, y, width, height);
+#endif
+#ifdef USE_VULKAN
+    if (vulkanActive()) return vulkanCopyColorToTexture(texture, x, y, width, height);
+#endif
+#ifdef USE_WEBGL
+    if (webgpuActive()) return webgpuCopyColorToTexture(texture, x, y, width, height);
+    topLeft = false;
+    if (webglActive()) return webglCopyColorToTexture(texture, x, y, width, height);
+#endif
+    return false;
+}
+
 bool nativeReadPixels(int x, int y, int width, int height, uint8_t *rgba)
 {
 #ifdef USE_METAL

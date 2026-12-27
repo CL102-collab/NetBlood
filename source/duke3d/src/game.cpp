@@ -894,6 +894,7 @@ void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
         else
             renderSetAspect(mulscale16(vr, viewingrange), yxaspect);
 
+        int32_t const worldViewRange = viewingrange;
         if (!g_screenCapture)
         {
             if (screenTilting)
@@ -1153,6 +1154,9 @@ void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
 #endif
         }
 
+        if (noDraw != 1 && (!screenTilting || g_screenCapture))
+            renderApplyFovuRundur(worldViewRange);
+
         if (g_screenCapture)
         {
             if (noDraw)
@@ -1213,6 +1217,8 @@ void G_DrawRooms(int32_t playerNum, int32_t smoothRatio)
                 rotatesprite_win(160 << 16, 100 << 16, tiltZoom, tang + 512, TILE_TILT, 0, 0, 4 + 2 + 64 + 1024);
                 walock[TILE_TILT] = CACHE1D_FREE;
             }
+            if (noDraw != 1)
+                renderApplyFovuRundur(worldViewRange);
         }
     }
 

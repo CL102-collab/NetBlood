@@ -38,6 +38,7 @@ namespace
 struct Texture
 {
     GLuint object = 0;
+    int width = 0, height = 0;
     int lastLevel = 0;
     int base = 0;
     int max = 0;
@@ -1001,6 +1002,11 @@ void webglUploadTexture(uint32_t id, int level, int width, int height, const uin
     }
     bindTexture(0, texture.object);
     glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    if (level == 0)
+    {
+        texture.width = width;
+        texture.height = height;
+    }
     texture.lastLevel = level == 0 ? 0 : std::max(level, texture.lastLevel);
     if (sample)
     {
@@ -1024,6 +1030,30 @@ void webglUploadTextureRegion(uint32_t id, int level, int x, int y, int width, i
         ++sample->textureUploadCalls;
         sample->textureUploadBytes += size_t(width) * height * 4;
     }
+}
+
+bool webglCopyColorToTexture(uint32_t id, int x, int y, int width, int height)
+{
+    if (!renderer.framebuffer || !id || x < 0 || y < 0 || width <= 0 || height <= 0 ||
+        x > renderer.width - width || y > renderer.height - height ||
+        width > renderer.maxTextureSize || height > renderer.maxTextureSize)
+        return false;
+
+    flushDraws();
+    auto const it = renderer.textures.find(id);
+    if (it == renderer.textures.end() || it->second.width != width || it->second.height != height)
+    {
+        webglUploadTexture(id, 0, width, height, nullptr);
+        if (glGetError() != GL_NO_ERROR)
+        {
+            webglDeleteTexture(id);
+            return false;
+        }
+    }
+    else
+        bindTexture(0, it->second.object);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, x, y, width, height);
+    return true;
 }
 
 void webglDeleteTexture(uint32_t id)

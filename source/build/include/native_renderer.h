@@ -97,6 +97,8 @@ void nativeClear(uint32_t mask, const float color[4], float depth, uint32_t sten
 void nativeUploadTexture(uint32_t texture, int level, int width, int height, const uint8_t *rgba);
 void nativeUploadTextureRegion(uint32_t texture, int level, int x, int y, int width, int height, const uint8_t *rgba);
 void nativeDeleteTexture(uint32_t texture);
+// Copy a bottom-left viewport on the GPU. Report the resulting texture's origin.
+bool nativeCopyColorToTexture(uint32_t texture, int x, int y, int width, int height, bool &topLeft);
 bool nativeReadPixels(int x, int y, int width, int height, uint8_t *rgba);
 const char *nativeDeviceName();
 int nativeMaxTextureSize();

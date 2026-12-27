@@ -47,6 +47,8 @@ void polymost_beginAmbientOcclusion(uint8_t const *lightSources = nullptr, bool 
 bool polymost_beginMirrorRealtimeLighting();
 void polymost_cancelAmbientOcclusion(void);
 void polymost_applyAmbientOcclusion(void);
+class FovuRundurProjection;
+void polymost_applyFovuRundur(FovuRundurProjection const &projection);
 void polymost_ambientOcclusionDepthWrite(bool enabled);
 void polymost_drawVoxelElements(GLuint vertexBuffer, GLuint indexBuffer, GLsizei indexCount, uint32_t voxelId);
 // Custom world renderers supply a positive-eye-Z perspective and its inverse

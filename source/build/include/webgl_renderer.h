@@ -18,6 +18,7 @@ void webglDraw(const NativeVertex *vertices, unsigned count, const NativeDrawSta
 void webglClear(uint32_t mask, const float color[4], float depth, uint32_t stencil, const NativeDrawState &state);
 void webglUploadTexture(uint32_t texture, int level, int width, int height, const uint8_t *rgba);
 void webglUploadTextureRegion(uint32_t texture, int level, int x, int y, int width, int height, const uint8_t *rgba);
+bool webglCopyColorToTexture(uint32_t texture, int x, int y, int width, int height);
 void webglDeleteTexture(uint32_t texture);
 bool webglReadPixels(int x, int y, int width, int height, uint8_t *rgba);
 const char *webglDeviceName();

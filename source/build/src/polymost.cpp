@@ -12,6 +12,7 @@ Ken Silverman's official web site: http://www.advsys.net/ken
 #include "common.h"
 #include "editor.h"
 #include "engine_priv.h"
+#include "fovurundur.h"
 #include "kplib.h"
 #include "mdsprite.h"
 #include "polymost.h"
@@ -1216,11 +1217,122 @@ void polymost_applyAmbientOcclusion()
 #endif
 }
 
+static GLuint fovuTexture;
+static int fovuWidth, fovuHeight;
+
+void polymost_applyFovuRundur(FovuRundurProjection const &projection)
+{
+    int const x = windowxy1.x, y = ydim - windowxy2.y - 1;
+    int const width = xdimen, height = ydimen;
+    if (width > glinfo.maxTextureSize || height > glinfo.maxTextureSize)
+        return;
+
+    if (!fovuTexture)
+        glGenTextures(1, &fovuTexture);
+
+    bool topLeft = false;
+#if defined(USE_VULKAN) || defined(USE_METAL) || defined(USE_WEBGL)
+    if (nativeActive() && !nativeCopyColorToTexture(fovuTexture, x, y, width, height, topLeft))
+        return;
+#endif
+
+    // Use the shared compatibility frontend directly. Restore the driver
+    // state without changing the engine's cached bindings for subsequent HUD draws.
+    GLint program, sampler = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+    glUseProgram(0);
+    if (!nativeActive())
+    {
+        GLint units;
+        glGetIntegerv(GL_MAX_TEXTURE_UNITS, &units);
+        for (int i = 1; i < units; ++i)
+        {
+            glActiveTexture(GL_TEXTURE0 + i);
+            glDisable(GL_TEXTURE_2D);
+        }
+    }
+    glActiveTexture(GL_TEXTURE0);
+    if (glinfo.samplerobjects)
+    {
+        glGetIntegerv(GL_SAMPLER_BINDING, &sampler);
+        glBindSampler(0, 0);
+    }
+    glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glBindTexture(GL_TEXTURE_2D, fovuTexture);
+    if (width != fovuWidth || height != fovuHeight)
+    {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        if (!nativeActive())
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        fovuWidth = width;
+        fovuHeight = height;
+    }
+    if (!nativeActive())
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, x, y, width, height);
+
+    glViewport(x, y, width, height);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_ALPHA_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_BLEND);
+    glDisable(GL_FOG);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    for (GLenum mode : {GL_TEXTURE, GL_PROJECTION, GL_MODELVIEW})
+    {
+        glMatrixMode(mode);
+        glPushMatrix();
+        glLoadIdentity();
+    }
+
+    // Setting clip W to the vertical scale makes (v - center) / W independent
+    // of X, avoiding diagonal seams between triangles in each strip.
+    constexpr int columns = 128, rows = 16;
+    float const vScale = topLeft ? 0.5f : -0.5f;
+    for (int j = 0; j < rows; ++j)
+    {
+        float const y0 = j * (2.f / rows) - 1.f, y1 = y0 + 2.f / rows;
+        float const v0 = projection.rowOffset(y0), v1 = projection.rowOffset(y1);
+        glBegin(GL_TRIANGLE_STRIP);
+        for (int i = 0; i <= columns; ++i)
+        {
+            float const screenX = i * (2.f / columns) - 1.f;
+            auto const col = projection.column(screenX);
+            float const u = 0.5f + 0.5f * col.x, w = col.yScale;
+            glTexCoord2f(u, 0.5f + vScale * (projection.centerY + v0 * w));
+            glVertex4f(screenX * w, -y0 * w, 0.f, w);
+            glTexCoord2f(u, 0.5f + vScale * (projection.centerY + v1 * w));
+            glVertex4f(screenX * w, -y1 * w, 0.f, w);
+        }
+        glEnd();
+    }
+
+    for (GLenum mode : {GL_MODELVIEW, GL_PROJECTION, GL_TEXTURE})
+    {
+        glMatrixMode(mode);
+        glPopMatrix();
+    }
+    if (glinfo.samplerobjects)
+        glBindSampler(0, sampler);
+    glUseProgram(program);
+    glPopAttrib();
+}
+
 void polymost_glreset()
 {
     // During a renderer switch, rendmode already names the destination. The
     // current backend still owns the dispatch and must delete its own resources.
     if (!nativeActive()) polymostResetRealtimeLighting();
+    if (fovuTexture) glDeleteTextures(1, &fovuTexture);
+    fovuTexture = 0;
+    fovuWidth = fovuHeight = 0;
     realtimeLightingView = false;
     polymost_resetAmbientOcclusion();
     buildgl_resetStateAccounting();

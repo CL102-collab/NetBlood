@@ -73,6 +73,7 @@ void nb_webgpu_draw(const NativeVertex *vertices, unsigned count, const NativeDr
 void nb_webgpu_clear(uint32_t mask, const float *color, float depth, uint32_t stencil, const NativeDrawState *state);
 void nb_webgpu_upload(uint32_t texture, int level, int width, int height, const uint8_t *rgba);
 void nb_webgpu_upload_region(uint32_t texture, int level, int x, int y, int width, int height, const uint8_t *rgba);
+int nb_webgpu_copy_color_to_texture(uint32_t texture, int x, int y, int width, int height);
 void nb_webgpu_delete_texture(uint32_t texture);
 int nb_webgpu_read_pixels(int x, int y, int width, int height, uint8_t *rgba);
 int nb_webgpu_max_texture_size();
@@ -254,6 +255,11 @@ void webgpuUploadTexture(uint32_t texture, int level, int width, int height, con
 void webgpuUploadTextureRegion(uint32_t texture, int level, int x, int y, int width, int height, const uint8_t *rgba)
 {
     nb_webgpu_upload_region(texture, level, x, y, width, height, rgba);
+}
+
+bool webgpuCopyColorToTexture(uint32_t texture, int x, int y, int width, int height)
+{
+    return active && nb_webgpu_copy_color_to_texture(texture, x, y, width, height) != 0;
 }
 
 void webgpuDeleteTexture(uint32_t texture) { nb_webgpu_delete_texture(texture); }

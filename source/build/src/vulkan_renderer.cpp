@@ -3099,6 +3099,53 @@ void vulkanDeleteTexture(uint32_t texture)
     g.textures.erase(existing);
 }
 
+bool vulkanCopyColorToTexture(uint32_t texture, int x, int y, int width, int height)
+{
+    if (!vulkanActive() || g.failed || g.suspended || !texture || x < 0 || y < 0 || width <= 0 || height <= 0 ||
+        int64_t(x) + width > g.renderExtent.width || int64_t(y) + height > g.renderExtent.height)
+        return false;
+
+    // Keep a single mip matching the scene format. Only resize needs to submit
+    // previous uses of this texture so its old storage can retire by fence.
+    auto &image = g.textures[texture];
+    bool const resize = image.width != uint32_t(width) || image.height != uint32_t(height) || image.levels != 1;
+    if (resize)
+    {
+        if (image.handle)
+        {
+            if (!submit()) return false;
+            retireImage(image);
+        }
+        if (!createImage(image, width, height, 1, VK_FORMAT_R8G8B8A8_UNORM,
+                         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT))
+        {
+            destroyImage(image);
+            return false;
+        }
+    }
+
+    if (!beginCommands() || !endRenderPass()) return false;
+    imageBarrier(g.color.handle, VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    imageBarrier(image.handle, VK_IMAGE_ASPECT_COLOR_BIT, 1,
+                 resize ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                 resize ? 0 : VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                 resize ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkImageCopy copy = {};
+    copy.srcSubresource = copy.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    copy.srcOffset = { x, int32_t(g.renderExtent.height) - y - height, 0 };
+    copy.extent = { uint32_t(width), uint32_t(height), 1 };
+    vkCmdCopyImage(currentSlot().command, g.color.handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   image.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    imageBarrier(image.handle, VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                 VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    imageBarrier(g.color.handle, VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                 VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+    return true;
+}
+
 bool vulkanReadPixels(int x, int y, int width, int height, uint8_t *rgba)
 {
     if (!vulkanActive() || g.failed || g.suspended || !rgba || width <= 0 || height <= 0) return false;

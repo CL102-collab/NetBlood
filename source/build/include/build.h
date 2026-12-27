@@ -783,6 +783,7 @@ EXTERN int32_t wx1, wy1, wx2, wy2;
 EXTERN int32_t xdim, ydim, numpages, upscalefactor;
 EXTERN int32_t yxaspect, viewingrange;
 extern int32_t oxyaspect;
+extern int32_t r_fovurundur;
 EXTERN intptr_t *ylookup;
 
 EXTERN int32_t rotatesprite_y_offset;
@@ -1315,6 +1316,7 @@ void   videoNextPage(void);
 void   videoSetCorrectedAspect();
 void   videoSetViewableArea(int32_t x1, int32_t y1, int32_t x2, int32_t y2);
 void   renderSetAspect(int32_t daxrange, int32_t daaspect);
+void   renderApplyFovuRundur(int32_t viewRange, int32_t centerHoriz = 100);
 void   renderFlushPerms(void);
 
 void plotlines2d(const int32_t *xx, const int32_t *yy, int32_t numpoints, int col) ATTRIBUTE((nonnull(1,2)));

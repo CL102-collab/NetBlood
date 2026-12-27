@@ -19,6 +19,7 @@
 #include "crc32.h"
 #include "editor.h"
 #include "engine_priv.h"
+#include "fovurundur.h"
 #include "hightile.h"
 #include "kplib.h"
 #include "lz4.h"
@@ -135,6 +136,7 @@ int32_t oxyaspect = -1;
 // r_usenewaspect is the cvar, newaspect_enable to trigger the new behaviour in the code
 int32_t r_usenewaspect = 1, newaspect_enable=0;
 uint32_t r_screenxy = 0;
+int32_t r_fovurundur = 0;
 
 int32_t r_rotatespriteinterp = 1;
 int32_t r_fpgrouscan = 1;
@@ -14018,6 +14020,58 @@ void renderSetAspect(int32_t daxrange, int32_t daaspect)
     xdimscale = scale(320,xyaspect,xdimen);
 }
 
+
+// Apply once to the finished world, before any 2D overlays. Tilt buffers and
+// save targets may have temporarily replaced the camera's viewing range.
+void renderApplyFovuRundur(int32_t viewRange, int32_t centerHoriz)
+{
+    if (!r_fovurundur || viewRange <= 0 || xdimen <= 1 || xdimen > MAXXDIM || ydimen <= 1)
+        return;
+    // Match rotatesprite's scaled HUD offset when the horizon isn't centered.
+    float const aimY = (centerHoriz - 100) * (xdimenscale / (32768.f * ydimen));
+    FovuRundurProjection const projection(viewRange, clamp(aimY, -0.99f, 0.99f));
+#ifdef USE_OPENGL
+    if (videoGetRenderMode() != REND_CLASSIC)
+    {
+        polymost_applyFovuRundur(projection);
+        return;
+    }
+#endif
+
+    // Both source coordinates are always closer to the center than their
+    // destination. Walk each quadrant from the outside in to safely resample
+    // palette indices in place, even with a nonzero viewport or padded rows.
+    struct Sample { int x; float yScale; };
+    static Sample samples[(MAXXDIM + 1) / 2];
+    int const width = xdimen, height = ydimen;
+    for (int x = 0; x < (width + 1) / 2; ++x)
+    {
+        auto const col = projection.column((2.f * x + 1.f) / width - 1.f);
+        samples[x] = { int((1.f + col.x) * (0.5f * width)), col.yScale };
+    }
+
+    videoBeginDrawing();
+    auto const origin = (uint8_t *)frameplace + windowxy1.x;
+    auto const rows = ylookup + windowxy1.y;
+    float const center = 0.5f * height * (1.f + projection.centerY);
+    auto projectRow = [&](int y)
+    {
+        auto const dest = origin + rows[y];
+        float const offset = 0.5f * height * projection.rowOffset((2.f * y + 1.f) / height - 1.f);
+        for (int x = 0; x < (width + 1) / 2; ++x)
+        {
+            int const sx = samples[x].x, sy = int(center + offset * samples[x].yScale);
+            auto const src = origin + rows[sy];
+            dest[x] = src[sx];
+            dest[width - 1 - x] = src[width - 1 - sx];
+        }
+    };
+    for (int y = 0; y < int(center); ++y)
+        projectRow(y);
+    for (int y = height - 1; y >= int(center); --y)
+        projectRow(y);
+    videoEndDrawing();
+}
 
 //
 // flushperms
