@@ -2715,10 +2715,13 @@ ACTOR_STATIC void P_HandleBeingSpitOn(DukePlayer_t * const ps)
     int j = 3+(krand2()&3);
     ps->numloogs = j;
     ps->loogcnt = 24*4;
+    // Headless servers have no video mode. Use HUD coordinates and keep the same RNG draws.
+    int const width = xdim > 0 ? xdim : 320;
+    int const height = ydim > 0 ? ydim : 200;
     for (bssize_t x=0; x < j; x++)
     {
-        ps->loogiex[x] = krand2()%xdim;
-        ps->loogiey[x] = krand2()%ydim;
+        ps->loogiex[x] = krand2() % width;
+        ps->loogiey[x] = krand2() % height;
     }
 }
 
