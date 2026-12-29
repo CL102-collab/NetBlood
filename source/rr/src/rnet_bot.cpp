@@ -158,6 +158,7 @@ struct Threat
     bool stompable = false, boss = false, egg = false, miniboss = false, drone = false;
     bool shrinkable = false, commander = false, shrunk = false;
     bool shrinking = false, marked = false; // Hit by a shrink ray, or about to be.
+    bool enforcer = false, pigcop = false, slime = false;
 };
 struct Tripwire
 {
@@ -288,6 +289,7 @@ struct Duel
     int look = -1, foe = -1;
     uint32_t seenAt = 0, waitingSince = 0, restUntil = 0, steppedOutAt = 0;
     bool active = false, hidden = false, stepOut = false, advance = false;
+    bool deeper = false; // Out of sight, but not out of the line of fire yet.
 };
 // Fighting a small boss from the air. Get the weapon ready out of sight.
 struct Hover
@@ -304,15 +306,23 @@ struct Holdout
     vec3_t pos{}, opening{}, next{};
     bool active = false, reached = false;
 };
+// Enemies are about to follow the bot around a corner. Greet them with a bomb.
+struct Ambush
+{
+    vec3_t pos{};
+    bool active = false, far = false;
+};
 struct BotState : Layout
 {
+    Ambush ambush;
     Holdout holdout;
     Duel duel;
     Hover hover;
     Barricade barricade;
     MineSight mine;
     Peek peek;
-    bool reloading = false, canHide = false;
+    bool reloading = false, canHide = false, noCover = false, farAmbush = false;
+    bool launchBlocked = false; // There is no safe way to fire a rocket from here.
     CornerTurn turn;
     vec3_t pos;
     vec3_t drift{}; // Movement during the last tick.
@@ -354,6 +364,7 @@ struct BotState : Layout
     FirstLife firstLife = FirstLife::Active;
     bool lastLife = false, blockedLanding = false;
     bool scavengeForBoss = false, bossNearby = false, seekCover = false;
+    bool bossFight = false; // The boss is in sight or was a moment ago.
     bool grounded = false, standingClearance = false;
     bool unsupported = false;
     bool cautious = false;
@@ -440,7 +451,7 @@ struct Plan
     bool retrySafeWalk = false, retryLongWalk = false, alternateEntry = false;
     bool prioritizeActiveThreats = false, latching = false;
     int mineEscape = -1; // Where to run once the tripmine has been hit.
-    bool longThrow = false;
+    bool longThrow = false, ambush = false;
     bool raise = false; // Get the weapon ready before there is a target.
     vec3_t minePos{};
     bool dash = false; // Don't slow down for the beams of tripmines.
@@ -469,7 +480,8 @@ struct SlotState
     int lastSector = -1, enteredFrom = -1, enteredBy = -1, entryPickup = -1;
     int wireJump = -1; // Direction of a jump over the beam of a tripmine.
     uint32_t wireJumpAt = 0, flyingAt = 0;
-    uint32_t standUntil = 0, desperateUntil = 0, rayAt = 0;
+    uint32_t standUntil = 0, desperateUntil = 0, rayAt = 0, inOpenUntil = 0;
+    int rayTarget = -1; // Who the last crystal was meant for.
     struct { int angle = -1; uint32_t until = 0; } dodge; // Where to run from a rocket.
     Duel duel;
     int fled = 0, fledFrom = 0; // Time spent running from a boss, and its health.
@@ -486,6 +498,8 @@ struct SlotState
     std::vector<std::pair<int, uint32_t>> rides;
     uint32_t trainTick = 0;
     uint32_t activeUntil = 0, hitscanFireUntil = 0, thrownAt = 0;
+    uint32_t ambushAt = 0, ambushRest = 0, bossUntil = 0, noLaunchUntil = 0;
+    int heldFire = 0;
     Peek peek;
     std::vector<std::pair<int, int>> mineTime; // Ticks spent on a tripmine.
     MineJob mineJob;
@@ -516,6 +530,16 @@ struct SlotState
 std::array<SlotState, MAXPLAYERS> slotStates;
 enum class HazardRegion : uint8_t { Clear, Adjacent, Inside };
 std::vector<HazardRegion> hazardRegions;
+std::vector<vec2_t> belts; // How hard the conveyor belt in a sector pushes, on the scale of the player's own input.
+
+// Some conveyor belts are faster than a running player.
+bool againstBelt(int sectorNum, double dx, double dy)
+{
+    if (size_t(sectorNum) >= belts.size()) return false;
+    auto const& belt = belts[sectorNum];
+    if (!belt.x && !belt.y) return false;
+    return belt.x * dx + belt.y * dy < -.6 * BotRunInput * std::hypot(dx, dy);
+}
 std::vector<std::pair<int, int>> pistons; // Sector and effector of each stamping ceiling.
 std::vector<bool> warpShafts; // A transporter catches anyone falling in here.
 uint32_t currentTick = 0, currentMask = 0, nextSnapshot = 0;
@@ -1154,7 +1178,7 @@ void detourAroundObstacle(Snapshot const& world, BotState const& bot, Portal con
     };
     if ((detour.obstacle.sprite >= 0 && range >= 1100.) || progress(detour.forward) >= extent(detour.forward)) return;
     desired = progress(detour.side) < extent(detour.side) ? detour.side : detour.forward;
-    plan.speed = 48;
+    if (!world.coop) plan.speed = 48;
     plan.detour = detour;
 }
 
@@ -1349,8 +1373,16 @@ bool clustered(Snapshot const& world, BotState const& bot, Threat const& enemy)
     });
 }
 
+// Is this a small battlelord which the bot is fighting or hiding from?
+bool lordAround(BotState const& bot, Threat const& enemy)
+{
+    return enemy.miniboss && enemy.health > 0 && !enemy.shrunk && !enemy.shrinking
+        && distance(bot.pos, enemy.pos) < 6000. && (enemy.visible || bot.duel.active);
+}
+
 // One crystal takes care of a commander or a small battlelord. Rockets are for
 // tough enemies and groups at a distance, the shotgun is for everything else.
+bool hasBullets(Snapshot const& world, BotState const& bot);
 int soloWeapon(Snapshot const& world, BotState const& bot, Threat const& enemy, double range, bool emergency)
 {
     auto const loaded = [&](int kind) { return armed(bot, world.weaponIds[kind]); };
@@ -1360,10 +1392,46 @@ int soloWeapon(Snapshot const& world, BotState const& bot, Threat const& enemy, 
     bool const spare = bot.ammo[world.weaponIds[SHRINKER_WEAPON__STATIC]] > 2 * world.miniBosses;
     if ((enemy.miniboss || (enemy.commander && spare)) && enemy.shrinkable && range > 600. && range < (still ? 12000. : 7000.) && loaded(SHRINKER_WEAPON__STATIC))
         return SHRINKER_WEAPON__STATIC;
+    // Don't put away the weapon meant for a battlelord which is about to show up
+    // to deal with someone else. Changing back and forth is what gets the bot killed.
+    if (!enemy.miniboss && range > 600.)
+        for (auto const& lord : bot.threats)
+        {
+            if (lord.id == enemy.id || !lordAround(bot, lord)) continue;
+            int const crystals = bot.ammo[world.weaponIds[SHRINKER_WEAPON__STATIC]];
+            if (bot.weapon == world.weaponIds[SHRINKER_WEAPON__STATIC] && loaded(SHRINKER_WEAPON__STATIC) && enemy.shrinkable
+                && crystals > world.miniBosses && range < 5000.) return SHRINKER_WEAPON__STATIC;
+            for (int kind : { RPG_WEAPON__STATIC, DEVISTATOR_WEAPON__STATIC })
+                if (bot.weapon == world.weaponIds[kind] && loaded(kind) && !bot.launchBlocked
+                    && range > projectileSplashRadius(kind, world.splashRadius) + 900.) return kind;
+        }
+    // Raising another weapon takes most of a second, and they don't wait. Stick
+    // to the one at hand as long as it does the job.
+    if (range < 4500. && !enemy.miniboss && !enemy.commander && enemy.health <= 200)
+    {
+        double const effective = enemy.enforcer && bot.noCover ? 2600. : 3500.;
+        if (bot.weapon == world.weaponIds[SHOTGUN_WEAPON__STATIC] && bot.ammo[bot.weapon] >= 2 && range < effective) return SHOTGUN_WEAPON__STATIC;
+        if (bot.weapon == world.weaponIds[CHAINGUN_WEAPON__STATIC] && bot.ammo[bot.weapon] >= 15 && enemy.health < 150 && range < effective)
+            return CHAINGUN_WEAPON__STATIC;
+        for (int kind : { RPG_WEAPON__STATIC, DEVISTATOR_WEAPON__STATIC })
+            if (bot.weapon == world.weaponIds[kind] && loaded(kind) && !bot.launchBlocked && !world.bossEncounter && enemy.health >= 75
+                && range > projectileSplashRadius(kind, world.splashRadius) + 900.) return kind;
+    }
+    // An enforcer's gun beats a shotgun in the open. Finish it off quickly.
+    if (enemy.enforcer && bot.noCover)
+    {
+        for (int kind : { RPG_WEAPON__STATIC, DEVISTATOR_WEAPON__STATIC })
+            if (loaded(kind) && !bot.launchBlocked && range > projectileSplashRadius(kind, world.splashRadius) + 1200.) return kind;
+        if (enemy.shrinkable && spare && range > 600. && range < 5000. && loaded(SHRINKER_WEAPON__STATIC)) return SHRINKER_WEAPON__STATIC;
+        // Its bolts bounce back from walls.
+        if (range > 900. && range < 3500. && loaded(FREEZE_WEAPON__STATIC)) return FREEZE_WEAPON__STATIC;
+    }
+    // The boss of this level takes every rocket there is.
+    bool const save = world.bossEncounter && !emergency && !enemy.miniboss && hasBullets(world, bot);
     bool const tough = enemy.health >= 150 || (enemy.health >= 75 && (emergency || clustered(world, bot, enemy)));
     for (int kind : { RPG_WEAPON__STATIC, DEVISTATOR_WEAPON__STATIC })
     {
-        if (!loaded(kind) || range <= projectileSplashRadius(kind, world.splashRadius) + (enemy.health >= 150 ? 900. : 1200.)) continue;
+        if (save || !loaded(kind) || (bot.launchBlocked && !enemy.miniboss) || range <= projectileSplashRadius(kind, world.splashRadius) + (enemy.health >= 150 ? 900. : 1200.)) continue;
         int const id = world.weaponIds[kind];
         // Pellets spread too much at a distance.
         if (tough || (enemy.health >= 75 && range > 4500. && bot.ammo[id] * 4 >= bot.maxAmmo[id])) return kind;
@@ -1371,6 +1439,10 @@ int soloWeapon(Snapshot const& world, BotState const& bot, Threat const& enemy, 
     bool const shotgun = loaded(SHOTGUN_WEAPON__STATIC);
     if (shotgun && range < (bot.weapon == world.weaponIds[SHOTGUN_WEAPON__STATIC] ? 6000. : 5000.)) return SHOTGUN_WEAPON__STATIC;
     if (loaded(CHAINGUN_WEAPON__STATIC)) return CHAINGUN_WEAPON__STATIC;
+    // Better than a pistol, as long as there is plenty left.
+    for (int kind : { DEVISTATOR_WEAPON__STATIC, RPG_WEAPON__STATIC })
+        if (!save && loaded(kind) && !bot.launchBlocked && enemy.health >= 50 && bot.ammo[world.weaponIds[kind]] * 4 >= bot.maxAmmo[world.weaponIds[kind]]
+            && range > projectileSplashRadius(kind, world.splashRadius) + 1200.) return kind;
     if (loaded(PISTOL_WEAPON__STATIC)) return PISTOL_WEAPON__STATIC;
     if (shotgun) return SHOTGUN_WEAPON__STATIC;
     if (range > 600. && enemy.shrinkable && loaded(SHRINKER_WEAPON__STATIC)) return SHRINKER_WEAPON__STATIC;
@@ -1393,7 +1465,7 @@ void coopCombat(Snapshot const& world, BotState const& bot, Plan& plan)
         if (gun < 0 || weapon == bot.weapon) gun = kind;
     }
 
-    bool const soloFight = bot.unsupported && !world.bossEncounter;
+    bool const soloFight = bot.unsupported && !bot.bossFight;
     bool const focus = soloFight && focusFire(world, bot, strongest);
     int const shotgun = world.weaponIds[SHOTGUN_WEAPON__STATIC];
     int const rockets = world.weaponIds[RPG_WEAPON__STATIC];
@@ -1415,6 +1487,9 @@ void coopCombat(Snapshot const& world, BotState const& bot, Plan& plan)
     {
         if (!enemy.visible || enemy.protectedTarget || enemy.health <= 0 || enemy.shrunk || enemy.shrinking) continue;
         double const range = distance(bot.pos, enemy.pos);
+        // Slimes and eggs can wait while there is a battlelord around.
+        if (soloFight && (enemy.slime || enemy.egg) && range > 700.
+            && std::any_of(bot.threats.begin(), bot.threats.end(), [&](Threat const& lord) { return lordAround(bot, lord); })) continue;
         // A ceiling gun can be visible far above the maximum weapon pitch.
         // Do not stop or empty a magazine into the wall below it.
         double const pitch = 8. * (double(bot.pos.z) - enemy.pos.z) / std::max(1., range);
@@ -1597,8 +1672,11 @@ bool nextBend(BotState const& bot, Portal const* edge, vec3_t goal, vec3_t& wayp
 // Rockets also break cracked walls. Keep enough health to survive the blast.
 int crackRocket(Snapshot const& world, BotState const& bot, double range)
 {
-    if (range < 1800. && bot.health < (range < 1200. ? 120 : 80)) return -1;
+    // The small rockets have a small blast. Use the ones which don't reach back.
     for (int weapon : { RPG_WEAPON__STATIC, DEVISTATOR_WEAPON__STATIC })
+        if (armed(bot, world.weaponIds[weapon]) && range > projectileSplashRadius(weapon, world.splashRadius) + 200.) return world.weaponIds[weapon];
+    if (range < 1800. && bot.health < (range < 1200. ? 120 : 80)) return -1;
+    for (int weapon : { DEVISTATOR_WEAPON__STATIC, RPG_WEAPON__STATIC })
         if (armed(bot, world.weaponIds[weapon])) return world.weaponIds[weapon];
     return -1;
 }
@@ -2421,7 +2499,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
         // Set the bomb off as soon as its blast can't reach the bot.
         plan.weapon = pipebomb;
         plan.throwBomb = true;
-        plan.longThrow = bot.windingUp && bot.mine.sprite >= 0 && distance(bot.pos, bot.mine.pos) > 2000.;
+        plan.longThrow = bot.windingUp && (bot.mine.sprite >= 0 ? distance(bot.pos, bot.mine.pos) > 2000. : bot.farAmbush);
         if (bot.shelterSector < 0)
         {
             plan.look = plan.move = bot.angle;
@@ -2572,7 +2650,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
         }
         // With no covering fire, deal with a visible threat before running
         // through its position into another room full of enemies.
-        bool const clearPath = !world.bossEncounter || (bot.scavengeForBoss && !bot.bossNearby);
+        bool const clearPath = !bot.bossFight || (bot.scavengeForBoss && !bot.bossNearby);
         if (bot.unsupported && clearPath && bot.grounded && !bot.underwater && !bot.surfaceWater && !room.crawlspace)
         {
             plan.prioritizeActiveThreats = std::any_of(world.objectives.begin(), world.objectives.end(), finishing);
@@ -2598,14 +2676,24 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
                 fight.jump = approachingWire(world, bot, fight.move, 0.);
                 return fight;
             }
+            if (bot.ambush.active && fight.targetId < 0)
+            {
+                fight.weapon = pipebomb;
+                fight.throwBomb = fight.ambush = fight.precise = true;
+                fight.longThrow = bot.ambush.far;
+                fight.approach = bot.pos;
+                fight.look = fight.move = direction(bot.pos, bot.ambush.pos);
+                fight.portal = fight.objective = fight.pickupSprite = -1;
+                return fight;
+            }
             if (bot.duel.active && !std::any_of(world.objectives.begin(), world.objectives.end(), finishing))
             {
                 auto const& duel = bot.duel;
                 fight.hiding = true;
                 if (fight.look < 0) fight.look = duel.hidden && duel.look >= 0 ? direction(bot.pos, duel.corner) : duel.look;
                 if (duel.hidden && duel.look >= 0 && distance(bot.pos, duel.corner) < 600.) fight.look = duel.look;
-                fight.approach = duel.advance ? duel.corner : !duel.hidden ? duel.cover : duel.stepOut ? duel.corner : bot.pos;
-                fight.precise = duel.advance ? false : duel.hidden ? !duel.stepOut : distance(bot.pos, duel.cover) < 200.;
+                fight.approach = duel.advance ? duel.corner : !duel.hidden || duel.deeper ? duel.cover : duel.stepOut ? duel.corner : bot.pos;
+                fight.precise = duel.advance ? false : duel.hidden && !duel.deeper ? !duel.stepOut : distance(bot.pos, duel.cover) < 200.;
                 fight.move = direction(bot.pos, fight.approach);
                 fight.portal = fight.objective = fight.pickupSprite = -1;
                 return fight;
@@ -2654,12 +2742,15 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
                 {
                     if (enemy.id != fight.targetId) continue;
                     double const range = distance(bot.pos, enemy.pos);
+                    // The boss at the end takes a lot of ammunition. Only stop
+                    // for those whose bullets hit a player who just walks on.
+                    if (world.bossEncounter && ((!enemy.pigcop && !enemy.enforcer && !enemy.miniboss) || range > 3500.)) break;
                     // Pellets spread out over a distance, while the pistol and
                     // the chaingun stay accurate. Don't walk into the open.
                     bool const accurate = fight.weaponKind == PISTOL_WEAPON__STATIC || fight.weaponKind == CHAINGUN_WEAPON__STATIC;
-                    if (range > (enemy.miniboss && explosiveSpeed(fight.weaponKind) ? 10500. : accurate ? 7500. : 4200.)) break;
+                    if (range > (enemy.miniboss && (explosiveSpeed(fight.weaponKind) || fight.weaponKind == SHRINKER_WEAPON__STATIC) ? 10500. : accurate ? 7500. : 4200.)) break;
                     int const side = dodgeSide(world, bot, fight.look, slot);
-                    double const standOff = enemy.miniboss && explosiveSpeed(fight.weaponKind) ? 6800.
+                    double const standOff = enemy.miniboss ? 6800.
                         : accurate ? 5500. : bot.cautious ? 4000. : 3200.;
                     int const strafe = range < standOff ? 768 : 512;
                     bool const hide = bot.reloading && bot.canHide && range > 1500.;
@@ -3640,7 +3731,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
                 plan.open = !edge->moving;
                 plan.doorSector = edge->operatorSector;
                 plan.look = desired;
-                plan.speed = 48;
+                if (!world.coop) plan.speed = 48;
                 if (room.lift && edge->operatorSector == bot.sector)
                 {
                     // Get clear of the landing before starting the ride.
@@ -3711,13 +3802,13 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
                         plan.jump |= std::none_of(bot.probes.begin(), bot.probes.end(),
                             [edge](MovementProbe const& probe) { return probe.sector == edge->destination; });
                 }
-                else if (edge->narrow && range < 450.) plan.speed = 38;
+                else if (edge->narrow && range < 450. && !world.coop) plan.speed = 38;
                 if (edge->blocker >= 0 && !plan.jump && !bot.shielded && !bot.shrunk
                     && (room.crawlspace || plan.duct.sector >= 0 || !opponent || !opponent->visible))
                 {
                     plan.blocker = edge->blocker;
                     plan.weapon = clearingWeapon(world, bot);
-                    plan.speed = 36;
+                    if (!world.coop) plan.speed = 36;
                 }
             }
             if (edge->passage == Passage::Walk && !plan.precise && !plan.jump && !leavingDanger && !plan.climb)
@@ -3740,7 +3831,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
                     if (distance(bot.pos, panel.pivot) < panel.radius)
                     {
                         desired = direction(panel.pivot, bot.pos);
-                        plan.speed = 48;
+                        if (!world.coop) plan.speed = 48;
                     }
                     else
                     {
@@ -3786,7 +3877,8 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             plan.latching = true;
             plan.open = true;
             plan.look = direction(bot.pos, control->pos);
-            plan.speed = range < 450. ? 15 : 48;
+            // Slow down only to stop in front of the switch.
+            plan.speed = range < 450. ? 15 : world.coop ? 80 : 48;
             if (bot.surfaceWater && control->pos.z < bot.pos.z - (8 << 8)) plan.jump = true;
         }
         else if (!control && stompTarget) plan.stompTarget = stompTarget->id;
@@ -3835,7 +3927,8 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             plan.jump = true;
         // Avoid charging into close range while trying to line up a shot.
         // Keep full speed for jumps, rescue attempts and dangerous floors.
-        if (plan.targetId >= 0 && plan.weaponKind != KNEE_WEAPON__STATIC && bot.grounded
+        // Someone who walks is a sitting duck for the monsters.
+        if (!world.coop && plan.targetId >= 0 && plan.weaponKind != KNEE_WEAPON__STATIC && bot.grounded
             && !plan.jump && !escaping && !approachAlly && !bot.underwater && !bot.surfaceWater
             && std::abs(angleDifference(plan.move, plan.look)) < 384)
             plan.speed = std::min(plan.speed, 26);
@@ -6218,6 +6311,7 @@ void addRooms(Snapshot& world)
 {
     world.rooms.resize(numsectors);
     hazardRegions.assign(numsectors, HazardRegion::Clear);
+    belts.assign(numsectors, {});
     warpShafts.assign(numsectors, false);
     pistons.clear();
     std::vector<int> controlTags, unlockTags;
@@ -6323,6 +6417,11 @@ void addRooms(Snapshot& world)
         }
         auto& effectRoom = world.rooms[effect.sectnum];
         auto const& effectSector = sector[effect.sectnum];
+        if (world.coop && DUKE && effect.lotag == SE_24_CONVEYOR && !actor[i].t_data[4])
+        {
+            belts[effect.sectnum].x += (effect.yvel * sintable[(effect.ang + 512) & 2047]) >> 15;
+            belts[effect.sectnum].y += (effect.yvel * sintable[effect.ang & 2047]) >> 15;
+        }
         if (world.coop && effect.lotag == SE_30_TWO_WAY_TRAIN)
         {
             effectRoom.train = i;
@@ -7598,11 +7697,30 @@ void observeHiding(BotState& bot)
 
 bool walkTo(DukePlayer_t const& p, vec3_t const& from, int fromSector, vec3_t& spot, int16_t& sectorNum);
 
+// Can bullets reach any part of someone standing over there? They spread, and a
+// body is a lot wider than an eye.
+bool inLineOfFire(vec3_t const& spot, int sectorNum, Threat const& enemy)
+{
+    constexpr double HalfWidth = 220.;
+    vec3_t const muzzle{ enemy.pos.x, enemy.pos.y, enemy.pos.z - (7 << 8) };
+    double const range = std::max(1., distance(spot, enemy.pos));
+    double const x = (double(enemy.pos.x) - spot.x) / range, y = (double(enemy.pos.y) - spot.y) / range;
+    for (double side : { 0., -HalfWidth, HalfWidth })
+    {
+        vec3_t const edge{ int(spot.x - y * side), int(spot.y + x * side), spot.z };
+        int16_t edgeSector = int16_t(sectorNum);
+        updatesector(edge.x, edge.y, &edgeSector);
+        if (edgeSector < 0) continue;
+        if (visible(edge, edgeSector, muzzle, enemy.sector) || visible({ edge.x, edge.y, edge.z + (16 << 8) }, edgeSector, muzzle, enemy.sector)) return true;
+    }
+    return false;
+}
+
 void observeDuel(Snapshot const& world, BotState& bot, int slot)
 {
     constexpr double Sight = 16000.;
     auto& duel = slotStates[slot].duel;
-    duel.active = duel.stepOut = duel.advance = false;
+    duel.active = duel.stepOut = duel.advance = duel.deeper = false;
     if (!bot.grounded || bot.underwater || bot.surfaceWater || bot.shrunk || bot.fuse || bot.thrown) return;
     std::vector<Threat const*> gunners;
     Threat const* nearest = nullptr;
@@ -7624,6 +7742,35 @@ void observeDuel(Snapshot const& world, BotState& bot, int slot)
         int const kind = enemy.miniboss ? soloWeapon(world, bot, enemy, distance(from, enemy.pos), false) : -1;
         if (kind != SHRINKER_WEAPON__STATIC && kind != RPG_WEAPON__STATIC && kind != DEVISTATOR_WEAPON__STATIC) return false;
         return bot.weapon != world.weaponIds[kind] || std::abs(p.weapon_pos) > 3;
+    };
+    // Where is the closest place which none of them can hit? A place which none
+    // of them can see is better than nothing.
+    auto const findCover = [&](Threat const& foe, double best) {
+        double closest = best;
+        bool found = false, sheltered = false;
+        for (int run : { 250, 450, 700, 1100, 1700, 2400 })
+        {
+            if (run >= best) break;
+            for (int i = 0; i < Directions; ++i)
+            {
+                int const angle = i * 2048 / Directions;
+                vec3_t spot{ bot.pos.x + mulscale14(run, sintable[(angle + 512) & 2047]), bot.pos.y + mulscale14(run, sintable[angle]), bot.pos.z };
+                int16_t sectorNum = int16_t(bot.sector);
+                if (!walkTo(p, bot.pos, bot.sector, spot, sectorNum) || !validSector(sectorNum) || world.rooms[sectorNum].damaging) continue;
+                if (std::any_of(gunners.begin(), gunners.end(), [&](Threat const* enemy) {
+                        return visible(spot, sectorNum, enemy->pos, enemy->sector); })) continue;
+                bool const safe = std::none_of(gunners.begin(), gunners.end(), [&](Threat const* enemy) { return inLineOfFire(spot, sectorNum, *enemy); });
+                // Of two equally close places take the one further away from them.
+                double const cost = run - .1 * (distance(spot, foe.pos) - distance(bot.pos, foe.pos));
+                if (safe < sheltered || (safe == sheltered && cost >= closest)) continue;
+                closest = cost;
+                sheltered = safe;
+                duel.cover = spot;
+                found = true;
+            }
+            if (sheltered || (found && run >= 1100)) break;
+        }
+        return found;
     };
     if (nearest)
     {
@@ -7655,28 +7802,7 @@ void observeDuel(Snapshot const& world, BotState& bot, int slot)
             return;
         }
         duel.steppedOutAt = 0;
-        // Where is the closest place which none of them can see?
-        double best = near ? 900. : 2600.;
-        for (int run : { 250, 450, 700, 1100, 1700, 2400 })
-        {
-            if (run >= best) break;
-            for (int i = 0; i < Directions; ++i)
-            {
-                int const angle = i * 2048 / Directions;
-                vec3_t spot{ bot.pos.x + mulscale14(run, sintable[(angle + 512) & 2047]), bot.pos.y + mulscale14(run, sintable[angle]), bot.pos.z };
-                int16_t sectorNum = int16_t(bot.sector);
-                if (!walkTo(p, bot.pos, bot.sector, spot, sectorNum) || !validSector(sectorNum) || world.rooms[sectorNum].damaging) continue;
-                if (std::any_of(gunners.begin(), gunners.end(), [&](Threat const* enemy) {
-                        return visible(spot, sectorNum, enemy->pos, enemy->sector); })) continue;
-                // Of two equally close places take the one further away from them.
-                double const cost = run - .1 * (distance(spot, nearest->pos) - distance(bot.pos, nearest->pos));
-                if (cost >= best) continue;
-                best = cost;
-                duel.cover = spot;
-                duel.active = true;
-            }
-            if (duel.active) break;
-        }
+        duel.active = findCover(*nearest, near ? 900. : 2600.);
         if (duel.active) bot.duel = duel;
         return;
     }
@@ -7700,7 +7826,68 @@ void observeDuel(Snapshot const& world, BotState& bot, int slot)
     duel.stepOut = near && !bot.reloading && !drawing(*first, duel.corner);
     duel.foe = first->id;
     if (duel.stepOut) duel.steppedOutAt = world.tick;
+    // Being out of sight doesn't mean being out of the way of the bullets.
+    else if (std::any_of(gunners.begin(), gunners.end(), [&](Threat const* enemy) { return inLineOfFire(bot.pos, bot.sector, *enemy); }))
+        duel.deeper = findCover(*first, 1200.);
     bot.duel = duel;
+}
+
+void observeAmbush(Snapshot const& world, BotState& bot, int slot)
+{
+    constexpr double Nearest = 1500., Farthest = 4500., Blast = 830.;
+    constexpr int Reserve = 2; // Cracked walls and tripmines need some as well.
+    auto& state = slotStates[slot];
+    bool const waiting = (bot.duel.active && bot.duel.hidden && !bot.duel.stepOut) || (bot.holdout.active && bot.holdout.reached);
+    if (!waiting || !bot.grounded || bot.shrunk || bot.thrown || bot.fuse || bot.mine.sprite >= 0 || bot.kickback
+        || bot.ammo[HANDBOMB_WEAPON] <= Reserve || int32_t(state.ambushRest - world.tick) > 0
+        || std::any_of(bot.threats.begin(), bot.threats.end(), [&](Threat const& t) {
+            // It takes a lot more than a pipebomb to stop a battlelord.
+            return !t.shrunk && t.health > 0 && (t.visible || (t.miniboss && distance(bot.pos, t.pos) < 6000.)); })) return;
+    vec3_t const corner = bot.duel.active ? bot.duel.corner : bot.holdout.opening;
+    double value = 0.;
+    for (auto const& enemy : bot.threats)
+        if (enemy.health >= 75 && !enemy.shrunk && !enemy.shrinking && !enemy.drone && !enemy.egg && !enemy.boss
+            && std::abs(int64_t(enemy.pos.z) - bot.pos.z) < LongDrop && distance(enemy.pos, corner) < 2600.)
+            value += enemy.enforcer ? 1. : .5;
+    if (value < 1.) return;
+    // It bounces back from whatever is close, and lands a little further on.
+    int const look = direction(bot.pos, corner);
+    hitdata_t hit{};
+    hitscan(&bot.pos, int16_t(bot.sector), sintable[(look + 512) & 2047], sintable[look & 2047], 0, &hit, CLIPMASK1);
+    double const open = hit.sect < 0 ? 0. : distance(bot.pos, { hit.x, hit.y, hit.z });
+    double const reach = std::min(distance(bot.pos, corner) + Blast, Farthest);
+    if (open < Nearest) return;
+    bot.ambush = { { bot.pos.x + mulscale14(2048, sintable[(look + 512) & 2047]), bot.pos.y + mulscale14(2048, sintable[look & 2047]), bot.pos.z },
+        true, std::min(reach, open) > 2500. };
+}
+
+// Let them come close to the bomb before setting it off.
+bool ambushReady(DukePlayer_t const& p, uint32_t waited)
+{
+    constexpr double Deadly = 830., Painful = 1600.;
+    if (waited > 4 * TickRate) return true;
+    bool seen = false;
+    for (int status : { STAT_ACTOR, STAT_ZOMBIEACTOR })
+        for (int i = headspritestat[status]; i >= 0; i = nextspritestat[i])
+        {
+            auto const& bomb = sprite[i];
+            if (bomb.picnum != HEAVYHBOMB || bomb.owner != p.i || !bomb.xrepeat || !validSector(bomb.sectnum)) continue;
+            int hurt = 0;
+            for (int j = headspritestat[STAT_ACTOR]; j >= 0; j = nextspritestat[j])
+            {
+                auto const& s = sprite[j];
+                if (!aliveEnemy(j) || !s.xrepeat || !A_CheckEnemySprite(&s) || s.extra <= 0 || !validSector(s.sectnum)) continue;
+                auto const at = spriteCenter(j);
+                seen |= distance(p.pos, at) < 9000. && visible(p.pos, p.cursectnum, at, s.sectnum);
+                double const gap = distance(at, bomb.xyz);
+                if (gap > Painful || !visible({ bomb.x, bomb.y, bomb.z - (12 << 8) }, bomb.sectnum, at, s.sectnum)) continue;
+                if (gap < Deadly) return true;
+                ++hurt;
+            }
+            if (hurt > 1) return true;
+        }
+    // Under fire, waiting any longer is worse than wasting a bomb.
+    return seen && waited > TickRate / 2;
 }
 
 // There is no cover in the air but the way the bot came. Raising a weapon takes
@@ -7818,6 +8005,7 @@ void observeHoldout(Snapshot const& world, BotState& bot, int slot)
     {
         auto const& crumb = trail[i];
         if (!validSector(crumb.second) || crumb.first.z < previous.z - StepUp
+            || againstBelt(crumb.second, double(crumb.first.x) - previous.x, double(crumb.first.y) - previous.y)
             || !visible(previous, previousSector, crumb.first, crumb.second)) break;
         walked += distance(previous, crumb.first);
         previous = crumb.first;
@@ -7860,6 +8048,8 @@ bool walkTo(DukePlayer_t const& p, vec3_t const& from, int fromSector, vec3_t& s
         int const floor = getflorzofslope(sectorNum, pos.x, pos.y);
         vec3_t const before = pos;
         int const dx = (spot.x - from.x) / steps, dy = (spot.y - from.y) / steps;
+        fits = !againstBelt(sectorNum, dx, dy);
+        if (!fits) break;
         clipmove(&pos, &sectorNum, dx * 16384, dy * 16384, 164, 4 << 8, p.autostep, CLIPMASK0);
         fits = validSector(sectorNum) && std::abs(pos.x - before.x - dx) < 32 && std::abs(pos.y - before.y - dy) < 32;
         if (!fits) break;
@@ -8366,6 +8556,7 @@ void observe(Snapshot& world, int slot)
     // Once the arm swings back, the bomb is as good as out.
     bot.windingUp = world.duke && world.coop && p.curr_weapon == HANDBOMB_WEAPON && p.kickback_pic > 0 && !ownBomb(p);
     bot.thrown = bot.windingUp || (ownBomb(p) && (p.gotweapon & BIT(HANDBOMB_WEAPON)) && currentTick - slotStates[slot].thrownAt < 20 * TickRate);
+    bot.farAmbush = slotStates[slot].plan.longThrow;
     bot.inFlight = bot.thrown && !bot.windingUp && currentTick - slotStates[slot].thrownAt < 3 * TickRate / 2;
     if (world.duke && world.coop && bot.thrown) findShelter(world, bot, p);
     bot.accessMask = p.got_access;
@@ -8604,13 +8795,19 @@ void observe(Snapshot& world, int slot)
                 bot.threats.push_back({ aim, velocity(s), i, s.sectnum, std::max<int>(1, s.extra), seen, false, attackUntil(i, false), false, boss, s.picnum == EGG,
                                         s.pal && (bossTile(s.picnum) || s.picnum == BOSS1STAYPUT), DUKE && s.picnum == DRONE,
                                         shrinkableEnemy(s), DUKE && (s.picnum == COMMANDER || s.picnum == COMMANDERSTAYPUT), shrunkEnemy(s),
-                                        shrinkingEnemy(i), DUKE && rayUnderway(p, i) });
+                                        shrinkingEnemy(i), DUKE && i == state.rayTarget && rayUnderway(p, i),
+                                        DUKE && (s.picnum == LIZMAN || s.picnum == LIZMANSTAYPUT || s.picnum == LIZMANSPITTING || s.picnum == LIZMANJUMP),
+                                        DUKE && (s.picnum == PIGCOP || s.picnum == PIGCOPSTAYPUT || s.picnum == PIGCOPDIVE),
+                                        DUKE && s.picnum >= GREENSLIME && s.picnum < GREENSLIME + 8 });
                 if (!bot.bossNearby && boss && seen && bot.unsupported && underFire)
                     observeCover(bot, aim, s.sectnum);
                 bot.bossNearby |= boss;
             }
         }
     }
+    bot.launchBlocked = int32_t(slotStates[slot].noLaunchUntil - world.tick) > 0;
+    if (bot.bossNearby) slotStates[slot].bossUntil = world.tick + 10 * TickRate;
+    bot.bossFight = world.bossEncounter && (!bot.unsupported || int32_t(slotStates[slot].bossUntil - world.tick) > 0);
     bool const nearExit = world.coop && bot.unsupported && std::any_of(world.objectives.begin(), world.objectives.end(),
         [&](Objective const& obj) {
             return obj.gate == GateUse::AwaitExit && distance(obj.pos, bot.pos) < 1200.
@@ -8623,7 +8820,7 @@ void observe(Snapshot& world, int slot)
         if (visible(bot.pos, bot.sector, aim, sprite[target].sectnum))
             for (auto& probe : bot.probes) probe.losesTarget = validSector(probe.sector) && !visible(probe.pos, probe.sector, aim, sprite[target].sectnum);
     }
-    if (world.duke && bot.unsupported && !world.bossEncounter)
+    if (world.duke && bot.unsupported && !bot.bossFight)
     {
         // Leave an enemy alone for a while if nothing comes of the fight.
         auto& futile = slotStates[slot].futile;
@@ -8648,7 +8845,7 @@ void observe(Snapshot& world, int slot)
                 if (enemy.id == futile.ignored) enemy.protectedTarget = true;
     }
     auto& peek = slotStates[slot].peek;
-    if (world.duke && bot.unsupported && !world.bossEncounter)
+    if (world.duke && bot.unsupported && !bot.bossFight)
     {
         // The shotgun and the rocket launcher need a while between two shots.
         int const launch = bot.weapon == SHOTGUN_WEAPON ? 5 : bot.weapon == RPG_WEAPON ? 5 : INT32_MAX;
@@ -8663,7 +8860,11 @@ void observe(Snapshot& world, int slot)
             peek.sector = bot.sector;
             peek.tick = world.tick;
             if (E_SpriteIsValid(slotStates[slot].plan.targetId)) peek.look = direction(bot.pos, sprite[slotStates[slot].plan.targetId].xyz);
-            if (bot.reloading) observeHiding(bot);
+            bool const enforcers = std::any_of(bot.threats.begin(), bot.threats.end(), [](Threat const& t) { return t.enforcer && t.visible && !t.shrunk; });
+            if (bot.reloading || enforcers) observeHiding(bot);
+            // Don't change weapons each time when passing a corner.
+            if (enforcers && !bot.canHide) slotStates[slot].inOpenUntil = world.tick + 2 * TickRate;
+            bot.noCover = int32_t(slotStates[slot].inOpenUntil - world.tick) > 0;
         }
         // Come back out once the weapon is ready.
         else if (slotStates[slot].plan.hiding && world.tick - peek.tick < 2 * TickRate && distance(bot.pos, peek.pos) > 128.) bot.peek = peek;
@@ -8708,9 +8909,18 @@ void observe(Snapshot& world, int slot)
         }
         bot.standGround = int32_t(state.standUntil - world.tick) > 0;
     }
-    if (world.duke && world.coop && bot.unsupported && !world.bossEncounter) observeDuel(world, bot, slot);
+    if (world.duke && world.coop && bot.unsupported && !bot.bossFight) observeDuel(world, bot, slot);
     if (world.duke && bot.unsupported && !world.bossEncounter) observeHoldout(world, bot, slot);
-    if (world.duke && world.coop && bot.unsupported && !world.bossEncounter) observeHover(world, bot, slot);
+    if (slotStates[slot].ambushAt && bot.thrown && !bot.windingUp && inOwnBlast(p, p.pos, p.cursectnum)
+        && std::any_of(bot.threats.begin(), bot.threats.end(), [](Threat const& t) { return t.visible && !t.shrunk && t.health > 0; }))
+    {
+        // Someone came around the corner too early. Forget about the bomb and
+        // fight instead of standing there with a detonator.
+        bot.thrown = bot.inFlight = false;
+        slotStates[slot].thrownAt = currentTick - 20 * TickRate;
+    }
+    if (world.duke && world.coop && bot.unsupported && !bot.bossFight) observeAmbush(world, bot, slot);
+    if (world.duke && world.coop && bot.unsupported && !bot.bossFight) observeHover(world, bot, slot);
     if (world.duke && bot.unsupported && bot.grounded && !world.bossEncounter) observeMines(world, bot, slot);
     if (world.duke && world.coop && bot.unsupported && bot.grounded && !world.bossEncounter && !bot.fuse) observeBarricade(world, bot, slot);
     bool const nearMiniboss = bot.unsupported && std::any_of(bot.threats.begin(), bot.threats.end(),
@@ -9315,6 +9525,20 @@ int16_t preciseMovement(int32_t position, int32_t target, int32_t velocity, bool
     double const limit = hurry ? 2048. : 1600.;
     double const wantedSpeed = clamp((double(target) - position) / 3., -maxSpeed, maxSpeed);
     return int16_t(clamp(wantedSpeed * 92. - (velocity / 16384.) * 64., -limit, limit));
+}
+
+// Run all the way and brake just in time. From full speed the bot stops within
+// a little more than its own width.
+void runTo(DukePlayer_t const& p, vec3_t const& target, double passingSpeed, input_t& command)
+{
+    constexpr double Fastest = 170., Braking = .5;
+    double const x = double(target.x) - p.pos.x, y = double(target.y) - p.pos.y, range = std::hypot(x, y);
+    double const wanted = range < 1. ? 0. : std::min({ Fastest, std::max(passingSpeed, range * Braking), range }) / range;
+    double const keep = std::max(.5, p.runspeed / 65536.);
+    double fvel = 64. * (x * wanted / keep - p.vel.x / 16384.), svel = 64. * (y * wanted / keep - p.vel.y / 16384.);
+    double const excess = std::max({ 1., std::abs(fvel) / BotRunInput, std::abs(svel) / BotRunInput });
+    command.fvel = int(fvel / excess) + p.fric.x;
+    command.svel = int(svel / excess) + p.fric.y;
 }
 
 DukePlayer_t const* stompOpponent(int slot, int id)
@@ -10531,6 +10755,12 @@ input_t input(int slot)
     }
     // One more throw sets off any bomb left behind earlier as well.
     if (!ownBomb(*p) || (p->curr_weapon == HANDBOMB_WEAPON && p->kickback_pic)) state.thrownAt = currentTick;
+    if (plan.ambush)
+    {
+        if (!state.ambushAt) state.ambushAt = currentTick;
+        if (p->kickback_pic || currentTick - state.ambushAt > 2 * TickRate) state.ambushRest = currentTick + 8 * TickRate;
+    }
+    else if (!plan.throwBomb) state.ambushAt = 0;
     int const underfoot = plan.throwBomb || plan.placeMine ? -1 : enemyUnderfoot(*p);
     if (underfoot >= 0)
     {
@@ -10567,6 +10797,10 @@ input_t input(int slot)
         bool const hurry = DUKE && rules::coop() && (sprite[p->i].xrepeat < 32 || plan.sprint);
         command.fvel = preciseMovement(p->pos.x, approach.x, p->vel.x, hurry) + p->fric.x;
         command.svel = preciseMovement(p->pos.y, approach.y, p->vel.y, hurry) + p->fric.y;
+        // Never walk where it is possible to run.
+        if (DUKE && rules::coop() && !closeStomp && sprite[p->i].xrepeat >= 32 && p->on_ground && !p->jetpack_on
+            && sector[p->cursectnum].lotag != ST_1_ABOVE_WATER && sector[p->cursectnum].lotag != ST_2_UNDERWATER)
+            runTo(*p, plan.approach, plan.followBend ? 60. : 0., command);
         // The way between the blades is only clear for someone running.
         double const x = double(approach.x) - p->pos.x, y = double(approach.y) - p->pos.y, longest = std::max(std::abs(x), std::abs(y));
         if (plan.sprint && !closeStomp && std::hypot(x, y) > 230.)
@@ -10675,14 +10909,17 @@ input_t input(int slot)
         if (live && p->curr_weapon == HANDREMOTE_WEAPON)
         {
             bool const covered = !plan.sprint || distance(p->pos, plan.approach) < 100.;
-            if ((covered && !inOwnBlast(*p, p->pos, p->cursectnum)) || currentTick - state.thrownAt > 6 * TickRate) command.bits |= BIT(SK_FIRE);
+            bool const ready = !state.ambushAt || ambushReady(*p, currentTick - state.thrownAt);
+            if ((covered && ready && !inOwnBlast(*p, p->pos, p->cursectnum)) || currentTick - state.thrownAt > 6 * TickRate) command.bits |= BIT(SK_FIRE);
         }
         else if (p->curr_weapon != HANDBOMB_WEAPON)
         {
             if (!p->interface_toggle_flag && !p->kickback_pic) command.bits |= uint32_t(HANDBOMB_WEAPON + 1) << SK_WEAPON_BITS;
         }
+        // The arm stays back for as long as the button is held at that point.
+        // Letting go for a moment still allows for a long throw.
         else if (live ? spare && p->kickback_pic < 5
-                 : p->kickback_pic < (plan.longThrow ? 12 : 5) && (p->kickback_pic || std::abs(turn) <= 24) && distance(p->pos, plan.approach) < 256.)
+                 : p->kickback_pic < (plan.longThrow ? 12 : 5) && p->kickback_pic != 6 && (p->kickback_pic || std::abs(turn) <= 24) && distance(p->pos, plan.approach) < 256.)
             command.bits |= BIT(SK_FIRE);
     }
     else if ((canAttack || clearBlocker || plan.placeMine || (plan.raise && !p->kickback_pic)) && plan.weapon >= 0 && plan.weapon != p->curr_weapon)
@@ -10734,9 +10971,11 @@ input_t input(int slot)
         bool spare = true;
         if (DUKE && rules::coop() && p->curr_weapon == SHRINKER_WEAPON)
         {
+            if (p->kickback_pic) state.rayTarget = plan.targetId;
             if (rayUnderway(*p, plan.targetId)) state.rayAt = currentTick;
-            // The effect only shows a moment after the hit.
-            spare = !shrinkingEnemy(plan.targetId) && currentTick - state.rayAt > 8;
+            // The effect only shows a moment after the hit. Someone else next
+            // to the target needs another one.
+            spare = !shrinkingEnemy(plan.targetId) && (plan.targetId != state.rayTarget || currentTick - state.rayAt > 8);
         }
         if ((aligned || canFinishAim) && spare && !delayExplosiveShot(*p, plan, splash)
             && visible(p->pos, p->cursectnum, target, targetSector)
@@ -10744,6 +10983,11 @@ input_t input(int slot)
             && (floorAim || (rocketClearance(*p, aim, look, splash)
                 && visible(p->pos, p->cursectnum, aim, projectedSector)))
             && !(splash && DUKE && rules::coop() && enemyAhead(*p, look, splash + 800.))) command.bits |= BIT(SK_FIRE);
+        if (splash && aligned && !p->kickback_pic && !p->weapon_pos && !(command.bits & BIT(SK_FIRE)))
+        {
+            if (++state.heldFire >= 6) state.noLaunchUntil = currentTick + 2 * TickRate;
+        }
+        else state.heldFire = 0;
         // Launch from the spot which has just been checked, but keep moving
         // while the weapon reloads.
         if (splash && (command.bits & BIT(SK_FIRE)) && (!DUKE || !rules::coop() || !p->kickback_pic)) command.fvel = command.svel = 0;
