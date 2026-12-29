@@ -795,6 +795,10 @@ void tick()
         bool any=false, allOut=true, anyHuman=false, allHumansOut=true, changed=false;
         for (int n=0;n<MAXPLAYERS;++n)
         {
+            // A body crushed out of the map has no valid sector, but its
+            // player must still be able to release Use and respawn.
+            if (validPlayer(n) && playing(n) && life[n].state==Dead
+                && !TEST_SYNC_KEY(g_player[n].inputBits->bits,SK_OPEN)) life[n].useWasDown=false;
             if (!usable(n)) continue;
             any=true; auto& l=life[n]; auto* p=g_player[n].ps;
             if (l.state!=Out) allOut=false;
@@ -830,7 +834,6 @@ void tick()
                 }
             }
             else if (l.state==Out) stopBody(n);
-            else if (l.state==Dead && !TEST_SYNC_KEY(g_player[n].inputBits->bits,SK_OPEN)) l.useWasDown=false;
         }
         // Restart when every human has run out of lives even if bots survive.
         if (any && (anyHuman ? allHumansOut : allOut)) { beginIntermission(true); return; }
