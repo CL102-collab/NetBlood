@@ -13,6 +13,8 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <memory>
+#include <numeric>
 #include <queue>
 #include <utility>
 #include <vector>
@@ -42,6 +44,8 @@ constexpr int WaterClimb = 40 << 8;
 // Bound a deliberate fall to a jetpack. Keep a health reserve for
 // landing damage and a short run across the floor to collect it.
 constexpr int JetpackDrop = 400 << 8;
+constexpr double LongestHole = 800.; // What a running player gets across without a jump.
+constexpr int AbyssFuel = 500; // What it takes to fly across an abyss and back.
 constexpr int MaxSlimeCrossing = 4096;
 constexpr uint32_t ControlRestTicks = 90 * TickRate;
 constexpr int CrawlUnder = 26 << 8; // The lowest beam to crawl under.
@@ -68,6 +72,15 @@ struct Pickup
     PickupKind kind;
     bool available, weaponStays;
     float value;
+    int guards = 0; // How strong the enemies around it are.
+};
+// Running water heals anyone who drinks it, and never runs dry. A burst toilet
+// or hydrant will do, so an intact one is as good as that.
+struct Spring
+{
+    vec3_t pos, aim; // Where to stand, and the water.
+    int sector, sprite;
+    bool running;
 };
 struct Portal
 {
@@ -82,16 +95,33 @@ struct Portal
     int walkway = -1; // Route across a winding bridge of sprites.
     bool needsPlatform = false, glass = false;
     bool crawl = false; // Too low to stand up on the way.
+    double wayOut = 0.; // Beyond this one, how far a shrunken player has to go until there is room to grow back.
+    double anyOut = 0.; // The same if nobody stood in front of the exits.
     bool hop = false; // Line up at pos, then walk straight over to arrival.
     vec3_t seam = pos;
     vec2_t span{}; // Half the extent of the wall, from the seam's middle.
+};
+// A shut door which the switch the bot is after opens.
+struct Doorstep
+{
+    int tag = 0, sector = -1;
+    vec3_t pos{};
 };
 struct Room
 {
     vec3_t center;
     std::vector<Portal> portals;
     bool damaging = false, severeHazard = false, mirror = false, externalOperator = false, moving = false;
+    bool low = false; // Whoever grows back in here gets crushed.
+    bool blade = false; // Sweeps the room around it.
+    double turn = 0.; // A floor which never stops turning, in radians per tick, and what it turns around.
+    vec2_t pivot{};
+    double hub = 0.; // Radius of what lies in the middle of a ring around the pivot.
     bool water = false, shallow = false, fallArrival = false, deepPit = false, jetpackPit = false, warpShaft = false;
+    bool trap = false; // Whoever sets foot in here lets battlelords in.
+    bool warpPad = false; // Stepping in here takes the player elsewhere.
+    int closing = INT32_MAX; // Ticks until the ceiling comes down on whoever is still in here.
+    bool shuts = false; // A door which closes again by itself.
     bool hazardRim = false, concave = false, activeForcefield = false;
     bool flatSlime = false, crawlspace = false, platform = false;
     int activatorTag = 0, lockTag = 0, rotatingPanel = -1, ringTag = 0;
@@ -100,7 +130,9 @@ struct Room
     int train = -1;
     bool swept = false, sweptNow = false; // Solid trains cross this room, now if they are moving.
     int layout = -1; // Set where a rotating sector can narrow the way.
+    bool track = false; // A train stands in this tunnel.
     int rim = -1; // Set where a walk along a drop comes to a dead end.
+    bool deadEnd = false; // Nobody gets out of here again after falling in.
     int32_t deck = INT32_MAX; // Height of a grating that covers the whole room.
     bool onDeck(vec3_t const& p, int height) const { return deck != INT32_MAX && int64_t(p.z) + height <= int64_t(deck) + (16 << 8); }
     vec2_t divider{}, axis{};
@@ -128,6 +160,7 @@ struct Objective
     int priority = 0;
     GateUse gate = GateUse::Ordinary;
     bool latching = false; // Using this control again would undo it.
+    bool shut = false; // What it opens has closed again by itself.
 };
 struct MovementObstacle
 {
@@ -159,6 +192,12 @@ struct Threat
     bool shrinkable = false, commander = false, shrunk = false;
     bool shrinking = false, marked = false; // Hit by a shrink ray, or about to be.
     bool enforcer = false, pigcop = false, slime = false;
+    bool firing = false; // A small battlelord or a commander with the gun raised.
+    bool stays = false;  // Never leaves its place.
+    vec3_t drift{}; // How a rocket should lead it.
+    int smallFor = 0; // Ticks until a shrunken one starts to grow back.
+    bool straight = false; // Nothing in the way of walking up to it.
+    bool dormant = false; // In sight, but still asleep, and out of harm's way until it wakes up.
 };
 struct Tripwire
 {
@@ -184,7 +223,8 @@ struct MineJob
 {
     int target = -1;
     vec3_t pos{}, stand{}, shelter{};
-    uint32_t hit = 0, searched = 0;
+    uint32_t hit = 0, searched = 0, firedAt = 0;
+    int stock = -1, shots = 0; // Explosives left, and spent on this one.
     bool dash = false, running = false, lift = false;
 };
 // Canisters or barrels which stand in the way. Shoot them from far away.
@@ -233,7 +273,8 @@ struct Carousel
     struct Blade { std::vector<vec2_t> outline; vec2_t pivot; int turn; }; // Angle per tick.
     int room = -1;
     std::vector<Blade> blades;
-    std::vector<std::pair<vec3_t, vec3_t>> walls; // What stands still.
+    struct Side { vec3_t first, second; int beyond; };
+    std::vector<Side> walls; // What stands still, and the room behind it.
 };
 struct Rim
 {
@@ -281,15 +322,30 @@ struct Peek
     int sector = -1, look = -1;
     uint32_t tick = 0;
 };
+// Someone who can be seen, but not hit from where the bot stands.
+struct Standoff
+{
+    vec3_t pos{};
+    uint32_t since = 0, seenAt = 0, until = 0;
+    int target = -1, futile = -1;
+    int tally = 0, health = 0;
+};
 // A battlelord or a commander hits hard at any distance. Only step out of
 // cover to shoot, and let the ones which are too far away come closer.
 struct Duel
 {
     vec3_t cover{}, corner{}; // Out of sight, and the last place in sight.
     int look = -1, foe = -1;
-    uint32_t seenAt = 0, waitingSince = 0, restUntil = 0, steppedOutAt = 0;
+    uint32_t seenAt = 0, inViewAt = 0, waitingSince = 0, restUntil = 0, steppedOutAt = 0;
+    uint32_t quietSince = 0, foughtAt = 0; // Nobody has fired or got hurt since then.
+    int tally = 0;
     bool active = false, hidden = false, stepOut = false, advance = false;
     bool deeper = false; // Out of sight, but not out of the line of fire yet.
+    // A place out of reach of its gun which still shows some of its body.
+    vec3_t stand{};
+    uint32_t standSearched = 0, standRest = 0;
+    uint32_t legsHidden = 0; // Until when a crystal is of no use there.
+    bool sniping = false;
 };
 // Fighting a small boss from the air. Get the weapon ready out of sight.
 struct Hover
@@ -299,12 +355,30 @@ struct Hover
     int weapon = -1;
     bool active = false, exposed = false;
 };
+// Back and forth at a corner in front of a small battlelord. It takes a moment
+// from catching sight of a player to its first bullets.
+struct Strike
+{
+    struct Step { vec3_t pos; int16_t sector; uint32_t tick; };
+    std::vector<Step> hidden; // Where the player has just been, out of its sight.
+    int foe = -1, health = 0, idle = 0; // How often nothing has come of it.
+    uint32_t seenAt = 0, goneAt = 0, restUntil = 0;
+};
+// On the run from a battlelord which is far too close.
+struct Evasion
+{
+    vec3_t spot{};
+    int16_t sector = -1;
+    int foe = -1, spent = 0;
+    uint32_t until = 0, restUntil = 0;
+};
 // A place to fall back to on the way the bot came, out of sight of the enemies.
 // They have to come through the opening one by one.
 struct Holdout
 {
     vec3_t pos{}, opening{}, next{};
     bool active = false, reached = false;
+    bool distant = false; // Get away from a battlelord which comes too close.
 };
 // Enemies are about to follow the bot around a corner. Greet them with a bomb.
 struct Ambush
@@ -314,6 +388,8 @@ struct Ambush
 };
 struct BotState : Layout
 {
+    struct Barrier { vec3_t a, b; int room; bool open = false; };
+    std::vector<Barrier> beyond; // Walls in the adjoining rooms.
     Ambush ambush;
     Holdout holdout;
     Duel duel;
@@ -323,6 +399,8 @@ struct BotState : Layout
     Peek peek;
     bool reloading = false, canHide = false, noCover = false, farAmbush = false;
     bool launchBlocked = false; // There is no safe way to fire a rocket from here.
+    int rayFutile = -1; // And no crystal has got through to this one for quite a while.
+    int boltBlocked = -1; // Ice bolts and shrink rays meant for this enemy get caught by something on the way.
     CornerTurn turn;
     vec3_t pos;
     vec3_t drift{}; // Movement during the last tick.
@@ -338,11 +416,15 @@ struct BotState : Layout
     std::array<int, MaxFailedPortals> avoidPortals{{ -1, -1, -1, -1, -1, -1, -1, -1 }};
     std::vector<int> avoidObjectives, avoidPickups;
     std::vector<int> discovered;
+    std::vector<int> dryWells; // Water which didn't do the bot any good lately.
     int known = 0, furthest = 0;
     uint32_t restocking = 0; // Time since it began to collect supplies for the next level.
     uint32_t age = 0; // Time since the bot came back to life.
+    uint32_t gainedAt = 0; // The last time it got further along the way of the previous life.
     uint32_t lostWay = 0; // Time since the bot last knew where to go from here.
     std::vector<std::pair<int, uint32_t>> usedControls; // Tags with the tick of their latest use.
+    std::vector<std::pair<int, int>> controlUses; // Tags with the number of times they have been used.
+    Doorstep doorstep;
     std::array<int, MAX_WEAPONS> ammo{}, maxAmmo{};
     std::array<int, GET_MAX> inventory{};
     std::vector<Threat> threats;
@@ -355,30 +437,49 @@ struct BotState : Layout
     int air = 0; // Ticks left to hold the breath underwater.
     int trapMount = -1, armedMines = 0, accessMask = 0;
     int shore = -1;
-    int enteredFrom = -1, jumpTo = -1, jumpSpeed = 0, surfaceSpeed = 0, cornerPortal = -1, turningTo = -1, shrunkFor = -1, crossing = -1, patrol = -1, dashTo = -1, headingFor = -1, fetching = -1;
+    int runTo = -1; // Way out from under a ceiling coming down.
+    int cure = -1; // What to heal with after breaking off a fight.
+    int spring = -1; // On the way there for a drink.
+    bool leaving = false;
+    bool retreating = false;
+    int enteredFrom = -1, jumpTo = -1, jumpSpeed = 0, surfaceSpeed = 0, cornerPortal = -1, turningTo = -1, shrunkFor = -1, crossing = -1, patrol = -1, dashTo = -1, headingFor = -1, fetching = -1, lastObjective = -1;
+    int boarding = -1; // The next room on the way.
+    bool warped = false; // Still standing where a transporter has put the bot.
     bool trainDue = false;
     vec3_t landing{}, corner{};
-    int pendingControl = -1, engagedTarget = -1;
+    int pendingControl = -1, engagedTarget = -1, drawn = -1;
     int lastTrain = -1;
+    bool alighting = false; // The train has only just stopped, and the doors of the station still have to open.
     std::vector<std::pair<int, uint32_t>> rides; // Train tags with the tick they were last ridden, since the last progress.
     FirstLife firstLife = FirstLife::Active;
     bool lastLife = false, blockedLanding = false;
     bool scavengeForBoss = false, bossNearby = false, seekCover = false;
     bool bossFight = false; // The boss is in sight or was a moment ago.
+    bool cornered = false; // Nowhere to fall back to from a small battlelord.
     bool grounded = false, standingClearance = false;
+    bool footing = false; // On the ground, or just hopping or going down a step.
+    int innerDoor = -1; // A door the bot has started to open.
     bool unsupported = false;
+    bool thirsty = false; // Has begun to drink, and isn't done yet.
+    std::vector<vec3_t> lords; // Small battlelords which the bot has met, and which are still up.
+    bool poor = false; // Hardly more than a pistol to face them with.
     bool cautious = false;
     bool riding = false;
     bool hasTrapPosition = false;
     uint32_t crossingUntil = 0;
     bool idle = false; // Nothing left to do for a few seconds.
+    std::vector<int> spared; // Enemies which the bot could not get at.
+    int exitIn = 0; // Ticks until the level ends.
     bool outOfIdeas = false, shrunk = false, jetpack = false, underwater = false, surfaceWater = false;
     bool down = false, out = false, shielded = false, exiting = false, thrown = false;
     bool windingUp = false, inFlight = false, underFire = false; // About to throw a pipebomb.
     bool desperate = false; // Take any way out, even a deadly drop.
+    bool resigned = false; // Nothing new for so long that it is worth a life.
     bool fleeing = false; // Already on the run from a boss.
     vec3_t bossRefuge{};
     bool standGround = false; // Running from the boss has led nowhere.
+    int depths = -1; // Water from which to fight the boss.
+    vec3_t depthsPos{};
     bool fuse = false; // Canisters around the bot are about to blow up.
     vec3_t fuseEscape{};
     uint16_t blastWays = 0; // Directions which lead into an explosion to come.
@@ -395,6 +496,39 @@ struct InnerDoor
 };
 // A spot next to a room swept by solid trains, out of their way.
 struct Refuge { vec3_t pos; int room, host, wallNum; };
+// A pipebomb thrown out of the water.
+struct WaterThrow
+{
+    int angle = 0, horizon = 100, hold = 0;
+    double closest = Unreachable;
+};
+
+// Where could a boss cut off somebody just by standing in the right place? A hall
+// with a wide entrance is a trap as well if nobody gets past the boss in there.
+constexpr std::array<int, 4> Across{ { 1, 0, -1, 0 } }, Along{ { 0, 1, 0, -1 } };
+
+struct BossGround
+{
+    static constexpr int Cell = 384;
+    int level = -1, x = 0, y = 0, width = 0, height = 0, size = 0;
+    std::vector<int> exits; // How far it is from each cell to where there is always a way round, or -1.
+    std::vector<uint8_t> ways; // Which of its four neighbors can be reached.
+
+    int at(vec3_t const& pos) const
+    {
+        if (exits.empty()) return -1;
+        int const column = (pos.x - x) / Cell, row = (pos.y - y) / Cell;
+        if (pos.x < x || pos.y < y || column >= width || row >= height) return -1;
+        if (exits[row * width + column] >= 0) return exits[row * width + column];
+        // Too close to a wall for a cell of its own.
+        int nearest = -1;
+        for (int j = std::max(0, row - 1); j <= std::min(height - 1, row + 1); ++j)
+            for (int i = std::max(0, column - 1); i <= std::min(width - 1, column + 1); ++i)
+                if (int const way = exits[j * width + i]; way >= 0 && (nearest < 0 || way < nearest)) nearest = way;
+        return nearest;
+    }
+};
+
 struct Snapshot
 {
     std::vector<Room> rooms;
@@ -405,11 +539,13 @@ struct Snapshot
     std::vector<Refuge> refuges;
     std::vector<std::pair<int, vec3_t>> openSpots; // Room to run from a boss.
     std::vector<bool> circuits; // Rooms with a way round, where nobody can be cornered.
+    std::shared_ptr<BossGround const> ground;
     std::vector<std::vector<vec3_t>> walkways;
     std::vector<InnerDoor> innerDoors;
     std::vector<DoorControl> controls;
     std::vector<Objective> objectives;
     std::vector<Pickup> pickups;
+    std::vector<Spring> springs;
     std::vector<Tripwire> mines;
     std::array<BotState, MAXPLAYERS> players{};
     std::array<int, MAX_WEAPONS> weaponIds{};
@@ -418,6 +554,8 @@ struct Snapshot
     int body = 46 << 8; // Height of a player, as far as a beam is concerned.
     bool duke = false, coop = false, guardedExit = false, bossEncounter = false;
     int miniBosses = 0; // Those still around which a shrink ray works on.
+    std::vector<vec3_t> ambushes; // Where more of them are going to appear.
+    int cracks = 0; // Closed walls on the way which only explosives open, two at most.
 };
 struct Plan
 {
@@ -428,14 +566,23 @@ struct Plan
     int targetId = -1, weaponKind = -1, pickup = -1, pickupSprite = -1;
     int stompTarget = -1;
     int portal = -1, doorSector = -1, controlSprite = -1, controlTag = 0, blocker = -1;
+    int innerDoor = -1; // The leaf of a door within a room the bot is about to open.
     int walkFrom = -1, walkTo = -1;
     int jumpTo = -1, patrol = -1, dashTo = -1;
+    int hunting = -1; // An enemy to look for around the corner.
     bool catchingUp = false;
     bool restocking = false; // Collecting supplies before leaving the level.
+    Doorstep doorstep;
+    int spring = -1; // The water, or the fixture which holds it, on the way to a drink.
+    bool drinking = false;
     int reached = -1; // Close enough to a room on the way of the previous life.
     int headingFor = -1; // The destination, from before stepping onto a harmful floor.
+    int exploring = -1; // A room which the bot has not been in yet.
+    bool nearGoal = false;
     int objective = -1, demolitionTarget = -1;
     bool lastResort = false, supply = false;
+    int swimDepth = INT32_MAX; // Height at which a swimmer fits through a low opening.
+    bool leaving = false; // Making for the exit in spite of the enemies.
     int crossing = -1; // Landing at the far end of a narrow walkway.
     uint32_t crossingUntil = 0;
     int pool = -1, shore = -1, jetpackLanding = -1;
@@ -444,6 +591,7 @@ struct Plan
     ObstacleDetour detour;
     DuctRoute duct;
     bool respawn = false, open = false, jump = false, crouch = false, useMedkit = false;
+    bool dodging = false; // Trading shots in the open.
     bool fleeing = false; // From a boss.
     vec3_t refuge{}; // Where it runs to.
     bool takeFall = false; // No way around a deadly drop.
@@ -453,10 +601,13 @@ struct Plan
     int mineEscape = -1; // Where to run once the tripmine has been hit.
     bool longThrow = false, ambush = false;
     bool raise = false; // Get the weapon ready before there is a target.
+    std::array<vec3_t, 4> way{}; // The next doorways on the route.
+    int wayLength = 0;
     vec3_t minePos{};
     bool dash = false; // Don't slow down for the beams of tripmines.
     bool rideShot = false; // Hold fire until a lift is about to hide the bot.
     bool hiding = false; // Behind cover while the weapon reloads.
+    bool retreating = false; // On the way to something to heal with.
     bool directAim = false, throwBomb = false, roundingCorner = false, followBend = false, sprint = false, waitingForTransport = false, awaitRay = false;
 };
 using Decisions = std::array<Plan, MAXPLAYERS>;
@@ -475,14 +626,41 @@ struct SlotState
     int nearbyPickup = -1;
     double pickupRange = 0.;
     uint32_t pickupProgress = 0;
-    unsigned immediateReturns = 0;
+    unsigned immediateReturns = 0, pacing = 0;
     uint32_t lastObjectiveAt = 0;
     int lastSector = -1, enteredFrom = -1, enteredBy = -1, entryPickup = -1;
     int wireJump = -1; // Direction of a jump over the beam of a tripmine.
+    int leapAngle = -1, leapDelay = -1; // Across a hole, at a run or with a jump after that many ticks.
+    uint32_t leapAt = 0;
+    uint32_t asideUntil = 0;
+    int aside = 0; // The side to step to in front of a switch.
+    bool leapAloft = false;
     uint32_t wireJumpAt = 0, flyingAt = 0;
-    uint32_t standUntil = 0, desperateUntil = 0, rayAt = 0, inOpenUntil = 0;
+    uint32_t groundAt = 0;
+    struct Depths
+    {
+        int link = -1; // The surface of the water to dive through.
+        int boss = -1, tries = 0, failures = 0;
+        bool hasStand = false;
+        vec3_t stand{};
+        WaterThrow best;
+        double nearest = Unreachable;
+        uint32_t since = 0, standAt = 0, restUntil = 0, metAt = 0, restsAt = 0;
+    } depths;
+    std::vector<int> spared; // Enemies which the bot could not get at.
+    int hunting = -1;
+    uint32_t huntingSince = 0;
+    int growAngle = -1; // The way out while something comes after a shrunken player who is about to grow.
+    uint32_t growAt = 0;
+    vec3_t hoverPos{}; // In flight, something has been in the way since then.
+    uint32_t hoverAt = 0, flyOverUntil = 0;
+    vec2d_t flyOver{};
+    uint32_t standUntil = 0, desperateUntil = 0, idleUntil = 0, rayAt = 0, inOpenUntil = 0, drawnAt = 0;
+    int drawn = -1;
     int rayTarget = -1; // Who the last crystal was meant for.
+    int launchTarget = -1; // Who the rocket is meant for.
     struct { int angle = -1; uint32_t until = 0; } dodge; // Where to run from a rocket.
+    struct { int angle = -1; uint32_t tick = 0; } strafe; // Where to run from bullets.
     Duel duel;
     int fled = 0, fledFrom = 0; // Time spent running from a boss, and its health.
     bool flying = false, overDrop = false; // Using the jetpack to get down.
@@ -497,32 +675,61 @@ struct SlotState
     int lastTrain = -1, trainAccess = 0, ridesAccess = 0;
     std::vector<std::pair<int, uint32_t>> rides;
     uint32_t trainTick = 0;
-    uint32_t activeUntil = 0, hitscanFireUntil = 0, thrownAt = 0;
-    uint32_t ambushAt = 0, ambushRest = 0, bossUntil = 0, noLaunchUntil = 0;
-    int heldFire = 0;
+    uint32_t activeUntil = 0, hitscanFireUntil = 0, thrownAt = 0, hoppedAt = 0, innerDoorAt = 0;
+    uint32_t ambushAt = 0, ambushRest = 0, bossUntil = 0, noLaunchUntil = 0, noBoltUntil = 0;
+    Standoff standoff;
+    Strike strike;
+    Evasion evasion;
+    bool alone = false; // Nobody else around to fight.
+    int heldFire = 0, caughtBolts = 0, noBoltTarget = -1;
+    struct { int target = -1, ticks = 0; uint32_t until = 0; } blockedRay; // Crystals held back because of an obstacle.
+    int crystals = 0, wakeShots = 0, steady = 0; // For shrinking a battlelord which is still asleep.
+    std::vector<std::pair<int, uint32_t>> dryWells; // Springs, and until when to leave them alone.
+    int sipHealth = 0;
+    uint32_t sipAt = 0;
     Peek peek;
     std::vector<std::pair<int, int>> mineTime; // Ticks spent on a tripmine.
+    int ledge = -1, ledgePit = -1; // Last seen standing on the edge of the former.
+    std::vector<int> exploreTime; // Ticks spent on the way to an unseen room.
     MineJob mineJob;
     Barricade barricade;
     std::vector<std::pair<int, int>> propTime; // Ticks spent in front of a prop.
     std::vector<std::pair<vec3_t, int16_t>> trail; // Where the bot has walked lately.
     std::vector<vec3_t> airTrail; // The same with the jetpack.
     struct { int id = -1, health = 0, ignored = -1; uint32_t ticks = 0, seenAt = 0, until = 0; } futile; // An enemy which the bot aims at, but never hits.
+    struct Vain { int id, health; uint32_t ticks, seenAt, until; };
+    std::vector<Vain> vain; // Those which the bot shoots at without any effect.
     uint32_t hoverSince = 0;
     Holdout holdout;
-    uint32_t holdStarted = 0, holdSeen = 0, holdRest = 0;
+    uint32_t holdStarted = 0, holdSeen = 0, holdReachedAt = 0, holdRest = 0;
+    vec3_t holdFailed{}; // Where waiting for them was in vain.
+    int nearLord = -1; // The battlelord seen last from up close, and when.
+    std::vector<int> metLords;
+    vec3_t shelter{}; // From the blast of the pipebomb thrown at that time.
+    int shelterSector = -1;
+    uint32_t shelterThrow = 0;
+    int facedControl = -1; // A control right in front of the bot, which hasn't managed to use it yet.
+    uint32_t facedSince = 0, facedAt = 0;
+    int windUp = -1; // The shrinker is about to go off, for this battlelord behind the next corner.
+    uint32_t windUpRest = 0;
+    uint32_t nearLordAt = 0, distantRest = 0;
     int holdAttempts = 0, holdKills = 0;
     int hitscanAttacker = -1;
     FirstLife firstLife = FirstLife::Active;
     bool checkLoadout = false, cautious = false, shortOnAmmo = false;
     std::vector<Failure> failedObjectives, failedPickups;
     std::vector<std::pair<int, uint32_t>> usedControls;
+    std::vector<std::pair<int, int>> controlUses;
     uint32_t knewWayAt = 0, advancedAt = 0, revivedAt = 0;
+    uint32_t newsAt = 0; // The last time the bot got any further.
+    uint32_t gainedAt = 0; // The same along the way of the previous life.
     uint32_t restockedFrom = 0;
     bool restocked = false;
+    bool thirsty = false;
     std::vector<int> discovered; // Order in which the sectors were first visited.
     int discoveries = 0; // By previous lives: how many, and the latest one visited again since.
     int known = 0, furthest = 0;
+    struct { int from = -1, to = -1, returns = 0, pickup = -1; uint32_t at = 0; } warp; // The latest teleport.
     struct { int sprite = -1, picture = 0, tag = 0, tries = 0; uint32_t at = 0; } pressed;
     vec3_t lastPos{}, progressPos{};
     int stuck = 0, health = 0, lastUsedControl = -1;
@@ -542,6 +749,7 @@ bool againstBelt(int sectorNum, double dx, double dy)
 }
 std::vector<std::pair<int, int>> pistons; // Sector and effector of each stamping ceiling.
 std::vector<bool> warpShafts; // A transporter catches anyone falling in here.
+std::vector<bool> deadEnds; // Nobody gets out of here again after falling in.
 uint32_t currentTick = 0, currentMask = 0, nextSnapshot = 0;
 
 bool validSector(int s) { return static_cast<unsigned>(s) < static_cast<unsigned>(numsectors); }
@@ -584,6 +792,12 @@ int projectileSplashRadius(int staticWeapon, int radius)
     return 0;
 }
 
+// How far away from a tripmine to launch a rocket at it.
+double mineLaunchRange(int staticWeapon, int radius)
+{
+    return projectileSplashRadius(staticWeapon, radius) + (staticWeapon == RPG_WEAPON__STATIC ? 500. : 200.);
+}
+
 bool armed(BotState const& bot, int weapon)
 {
     return weapon >= 0 && weapon < MAX_WEAPONS && (bot.ownedWeapons & BIT(weapon)) && bot.ammo[weapon] > 0;
@@ -600,6 +814,17 @@ int clearingWeapon(Snapshot const& world, BotState const& bot)
         if (armed(bot, world.weaponIds[kind])) return world.weaponIds[kind];
     // A kick breaks a grate as well as a bullet does.
     return world.duke && world.coop ? world.weaponIds[KNEE_WEAPON__STATIC] : -1;
+}
+
+// Anything that flies breaks a grate. With a small boss behind it, there is no
+// time to change weapons afterwards.
+int grateWeapon(Snapshot const& world, BotState const& bot)
+{
+    int const shrinker = world.weaponIds[SHRINKER_WEAPON__STATIC];
+    if (world.duke && bot.unsupported && armed(bot, shrinker) && bot.ammo[shrinker] >= 3)
+        for (auto const& enemy : bot.threats)
+            if (enemy.miniboss && enemy.health > 0 && !enemy.shrunk && !enemy.shrinking && distance(bot.pos, enemy.pos) < 5000.) return shrinker;
+    return clearingWeapon(world, bot);
 }
 
 int combatWeapon(Snapshot const& world, BotState const& bot, double range)
@@ -632,6 +857,11 @@ struct Route
     bool crossesSlime = false;
     Portal const* recessedEntry = nullptr;
     int ductEntry = -1; // First sector of the current run of low ceilings.
+    int previous = -1; // The sector before this one.
+    int injury = 0; // Damage taken from high drops along the way.
+    double reluctance = 0.; // The part of the cost which does not take any time.
+    double walked = 0.; // The bare distance covered on foot, and the time spent waiting.
+    bool warped = false; // Arrives on a transporter, which only takes the player back after leaving it.
 };
 struct AvailableControl
 {
@@ -747,30 +977,132 @@ int fallDamage(int height)
     return ticks > 62 ? 100000 : ticks > 9 ? ticks : 0; // More than anyone survives.
 }
 
+// From within a low passage, how far is it to where a shrunken player can grow back?
+constexpr double ShrunkPace = 32.;
+double escapeRange(Snapshot const& world, BotState const& bot, Portal const** exit = nullptr, bool* guarded = nullptr)
+{
+    auto const& room = world.rooms[bot.sector];
+    if (!room.low || !bot.unsupported || !bot.shrunk) return 0.;
+    double least = Unreachable;
+    // If there is no time to get to an open exit, try the next best one.
+    for (bool const any : { false, true })
+    {
+        for (auto const& portal : room.portals)
+        {
+            double const way = distance(bot.pos, portal.pos) + (any ? portal.anyOut : portal.wayOut);
+            if (portal.rise > 0 || way >= least) continue;
+            least = way;
+            if (exit) *exit = &portal;
+        }
+        if (guarded) *guarded = any;
+        if (!any && least > bot.shrunkFor * ShrunkPace) least = Unreachable;
+        if (least < Unreachable) break;
+    }
+    return least;
+}
+
+// The way from one place to another in a ring, around what lies in the middle of it.
+double ringDistance(double ax, double ay, double bx, double by, double hub)
+{
+    double const dx = bx - ax, dy = by - ay, range = std::sqrt(dx * dx + dy * dy);
+    if (hub <= 0. || range < 1.) return range;
+    double const at = clamp(-(ax * dx + ay * dy) / (range * range), 0., 1.);
+    double const px = ax + dx * at, py = ay + dy * at;
+    if (px * px + py * py >= hub * hub * .96) return range;
+    double const ra = std::max(hub, std::hypot(ax, ay)), rb = std::max(hub, std::hypot(bx, by));
+    double const angle = std::acos(clamp((ax * bx + ay * by) / std::max(1., std::hypot(ax, ay) * std::hypot(bx, by)), -1., 1.));
+    double const arc = angle - std::acos(hub / ra) - std::acos(hub / rb);
+    return std::max(range, std::sqrt(ra * ra - hub * hub) + std::sqrt(rb * rb - hub * hub) + hub * std::max(0., arc));
+}
+
+// How long is the way from one place to another in this room? A turning floor takes
+// whoever stands on it along, and it can be nearly as fast as a running player.
+// To get there, head for the place which arrives at the destination with the player.
+double legCost(Room const& room, vec3_t const& from, vec3_t const& to, vec3_t* heading = nullptr)
+{
+    if (heading) *heading = to;
+    if (room.turn == 0. && room.hub <= 0.) return distance(from, to);
+    double const range = ringDistance(double(from.x) - room.pivot.x, double(from.y) - room.pivot.y, double(to.x) - room.pivot.x, double(to.y) - room.pivot.y, room.hub);
+    if (room.turn == 0.) return range;
+    constexpr double Pace = 150., Step = 12.;
+    double const c = std::cos(room.turn * Step), s = std::sin(room.turn * Step);
+    double x = double(from.x) - room.pivot.x, y = double(from.y) - room.pivot.y;
+    double const tx = double(to.x) - room.pivot.x, ty = double(to.y) - room.pivot.y;
+    double const longest = 2. * std::acos(-1.) / std::abs(room.turn);
+    double gap = range;
+    for (double t = 0.; t < longest; t += Step)
+    {
+        double const nx = x * c - y * s, ny = x * s + y * c;
+        double const next = ringDistance(nx, ny, tx, ty, room.hub), before = gap - Pace * t, after = next - Pace * (t + Step);
+        if (after <= 0.)
+        {
+            double const time = t + Step * before / std::max(1., before - after);
+            if (heading)
+            {
+                double const cb = std::cos(-room.turn * time), sb = std::sin(-room.turn * time);
+                heading->x = room.pivot.x + int(tx * cb - ty * sb);
+                heading->y = room.pivot.y + int(tx * sb + ty * cb);
+            }
+            return Pace * time;
+        }
+        gap = next;
+        x = nx;
+        y = ny;
+    }
+    return Pace * longest;
+}
+
+// Which way to run in a ring, or on a floor which turns?
+int ringCourse(Room const& room, vec3_t const& from, vec3_t const& to)
+{
+    vec3_t aim;
+    legCost(room, from, to, &aim);
+    double const ax = double(from.x) - room.pivot.x, ay = double(from.y) - room.pivot.y;
+    double const bx = double(aim.x) - room.pivot.x, by = double(aim.y) - room.pivot.y;
+    if (room.hub > 0. && ringDistance(ax, ay, bx, by, room.hub) > std::hypot(bx - ax, by - ay) + 1.)
+    {
+        // Keep to the ring, a little outside the edge of its hub.
+        double const angle = std::atan2(ay, ax) + (ax * by - ay * bx > 0. ? .12 : -.12), radius = std::max(std::hypot(ax, ay), room.hub + 500.);
+        aim.x = room.pivot.x + int(radius * std::cos(angle));
+        aim.y = room.pivot.y + int(radius * std::sin(angle));
+    }
+    return direction(from, aim);
+}
+
 // Find the first portal on the cheapest path to every reachable sector. Travel
 // through closed doors, jumps and damaging floors has an added cost.
 // In co-op, keep every useful entrance of a large or winding room. The nearest
 // one may only lead straight back out on the way to a distant exit.
-std::vector<Route> routes(Snapshot const& world, BotState const& bot, bool escaping, std::vector<AvailableControl> const& controls = {})
+using Entrances = std::vector<std::vector<Route>>; // Every useful way into each room.
+std::vector<Route> routes(Snapshot const& world, BotState const& bot, bool escaping, std::vector<AvailableControl> const& controls = {},
+                          Entrances* ways = nullptr)
 {
     std::vector<Route> result(world.rooms.size());
     std::vector<Route> labels;
     std::vector<int> rooms; // Room of each label.
     std::vector<std::vector<int>> entrances(world.rooms.size());
-    constexpr size_t MaxEntrances = 24;
+    constexpr int MaxEntrances = 24;
+    std::vector<int> settled(world.rooms.size());
     // Is it no farther to walk over from another entrance of this room?
     auto const dominated = [&](Route const& route, int index, int self) {
         auto const& room = world.rooms[index];
         return std::any_of(entrances[index].begin(), entrances[index].end(), [&](int i) {
             auto const& other = labels[i];
             if (i == self || (other.activation && other.activation != route.activation)) return false;
+            if (room.warpPad && other.warped != route.warped) return false;
             if (room.divided() && room.side(other.arrival) != room.side(route.arrival)) return false;
             if (room.rim >= 0 && !world.rims[room.rim].connected(other.arrival, route.arrival)) return false;
             if (room.onDeck(other.arrival, world.height) != room.onDeck(route.arrival, world.height)) return false;
-            double const cost = other.cost + (world.coop ? distance(other.arrival, route.arrival) : 0.);
+            // Riding along can't make it more than about three times as fast.
+            double const least = world.coop ? distance(other.arrival, route.arrival) * (room.turn != 0. ? .3 : 1.) : 0.;
+            if (other.cost + least > route.cost) return false;
+            double const cost = other.cost + (room.turn != 0. || room.hub > 0. ? legCost(room, other.arrival, route.arrival) : least);
             return self < 0 ? cost <= route.cost : cost < route.cost;
         });
     };
+    auto const nearLord = [&](vec3_t const& pos) {
+        return std::any_of(bot.lords.begin(), bot.lords.end(), [&](vec3_t const& lord) {
+            return std::abs(int64_t(pos.z) - lord.z) < 2 * LongDrop && distance(pos, lord) < 3000.; }); };
     using Node = std::pair<double, int>;
     std::priority_queue<Node, std::vector<Node>, std::greater<Node>> open;
     result[bot.sector] = { 0, nullptr, bot.pos };
@@ -778,7 +1110,12 @@ std::vector<Route> routes(Snapshot const& world, BotState const& bot, bool escap
     rooms.push_back(bot.sector);
     entrances[bot.sector].push_back(0);
     open.emplace(0, 0);
+    // Small as it is, how far can the bot go, and how far does it have to?
+    bool blocked = false;
+    double const small = bot.shrunkFor < 0 ? double(Unreachable) : std::max(bot.shrunkFor * ShrunkPace, escapeRange(world, bot, nullptr, &blocked) + 64.);
     bool const canFly = world.duke && (bot.jetpack || bot.inventory[GET_JETPACK] > 0);
+    // Running dry over an abyss is the end.
+    bool const canCross = canFly && (bot.jetpack || bot.outOfIdeas || bot.inventory[GET_JETPACK] > AbyssFuel);
     while (!open.empty())
     {
         auto const entry = open.top();
@@ -786,7 +1123,8 @@ std::vector<Route> routes(Snapshot const& world, BotState const& bot, bool escap
         int const index = rooms[entry.second];
         auto const& room = world.rooms[index];
         Route const from = labels[entry.second];
-        if (dominated(from, index, entry.second)) continue;
+        // There can be dozens of them around a ring. The cheapest ones will do.
+        if (dominated(from, index, entry.second) || ++settled[index] > (world.rooms[index].hub > 0. ? 8 : MaxEntrances)) continue;
         // Don't plan a shortcut through a pit before collecting the jetpack.
         if (room.jetpackPit && !canFly && from.first) continue;
         for (Portal const& portal : room.portals)
@@ -794,14 +1132,24 @@ std::vector<Route> routes(Snapshot const& world, BotState const& bot, bool escap
             if (room.divided() && room.side(from.arrival) != room.side(portal.pos)) continue;
             if (room.rim >= 0 && !world.rims[room.rim].connected(from.arrival, portal.pos)) continue;
             if (portal.escapeOnly && !escaping) continue;
+            // Nobody walks across a transporter.
+            if (room.warpPad && from.first && world.duke && world.coop && !canFly
+                && from.warped == (portal.passage == Passage::Transport)) continue;
             if (portal.passage == Passage::Shrunk && !bot.shrunk) continue;
-            // Do not get caught in a low passage when growing back.
-            if (portal.passage == Passage::Shrunk && bot.shrunkFor >= 0
-                && from.cost + distance(from.arrival, portal.pos) > bot.shrunkFor * 40.) continue;
+            // Do not get caught in a low passage when growing back. Set out with
+            // time to spare, but don't turn round halfway while it is enough.
+            if (bot.unsupported && bot.shrunk && (room.low || world.rooms[portal.destination].low)
+                && from.walked + distance(from.arrival, portal.pos) + (blocked ? portal.anyOut : portal.wayOut) > small) continue;
+            bool const underway = bot.unsupported && bot.shrunkFor < 230;
+            if (portal.passage == Passage::Shrunk && bot.shrunkFor >= 0 && !bot.unsupported
+                && from.cost - from.reluctance + distance(from.arrival, portal.pos) > (bot.shrunkFor - 10) * 40.) continue;
             // Only run past a train right behind it, and never into its way.
             if (!from.first && (portal.passage == Passage::Dash ? portal.moving
                 : !room.swept && world.rooms[portal.destination].sweptNow)) continue;
             if (from.first && portal.passage == Passage::Dash && !portal.controlTag) continue;
+            // Don't run into a trap which is about to shut.
+            if (world.rooms[portal.destination].closing != INT32_MAX
+                && (from.cost + distance(from.arrival, portal.pos)) / 130. + 12. > world.rooms[portal.destination].closing) continue;
             // A distant ledge still indicates which way to explore. On
             // approach, route via the lift or its control before jumping.
             if (portal.needsPlatform && bot.unsupported && !canFly && from.cost < 6000.) continue;
@@ -829,7 +1177,7 @@ std::vector<Route> routes(Snapshot const& world, BotState const& bot, bool escap
             if (rise > HighestJump && (portal.passage == Passage::Walk || plainDoor) && bot.unsupported && !canFly
                 && !world.rooms[portal.destination].water) continue;
             if (avoiding(bot, portal.id)) continue;
-            if (room.layout >= 0 && portal.passage == Passage::Walk
+            if (room.layout >= 0 && portal.passage == Passage::Walk && (!room.track || distance(from.arrival, portal.pos) > 1024.)
                 && !connected(world.layouts[room.layout], from.arrival, portal.pos)) continue;
             if (portal.passage == Passage::CrossSlime && (portal.destination == index || avoiding(bot, portal.shore)))
                 continue;
@@ -837,6 +1185,9 @@ std::vector<Route> routes(Snapshot const& world, BotState const& bot, bool escap
             bool const door = portal.passage == Passage::Door;
             auto const* activation = from.activation;
             double controlCost = 0.;
+            // Jumps out of the water are cut short, whatever the waves do.
+            if (room.shallow && from.first && bot.unsupported && portal.passage == Passage::Walk && portal.rise > WaterClimb + (24 << 8)
+                && !canFly && !above && !destination.water) continue;
             if (portal.controlTag)
             {
                 if (activation && activation->tag != portal.controlTag) continue;
@@ -853,23 +1204,37 @@ std::vector<Route> routes(Snapshot const& world, BotState const& bot, bool escap
             if (!above && portal.rise > (!world.coop ? JumpRise : destination.crawlspace ? DuctRise : (96 << 8))
                 && !destination.water && !canFly && !door && portal.passage != Passage::LedgeJump) continue;
             // A shrunken player moves too low to step up even a small curb.
-            if (world.duke && bot.shrunk && !bot.jetpack && !door && portal.rise > 0 && (!world.coop || !from.first)) continue;
+            // The bot can wait in front of it until it has grown back.
+            double growing = 0.;
+            if (world.duke && bot.shrunk && !bot.jetpack && !door && portal.rise > 0)
+            {
+                if (bot.unsupported && room.low) continue;
+                if (bot.unsupported && bot.shrunkFor >= 0)
+                    growing = std::max(0., bot.shrunkFor * 32. - (from.cost - from.reluctance) - distance(from.arrival, portal.pos));
+                else if (!world.coop || !from.first) continue;
+            }
             if (portal.blocker >= 0 && (bot.shrunk || clearingWeapon(world, bot) < 0)) continue;
             // A pit or an active crusher can kill a bot before its next planned move.
             bool const landing = destination.jetpackPit && portal.passage == Passage::Walk
                 && bot.health > 40 && portal.rise >= -JetpackDrop && !bot.shrunk;
             if (destination.severeHazard && !room.severeHazard && !landing) continue;
+            if (destination.blade && !room.blade && bot.unsupported) continue;
             if (destination.damaging && portal.rise < -DangerousDrop && !canFly
                 && (!world.coop || destination.severeHazard) && !landing) continue;
-            if (world.duke && bot.unsupported && !bot.desperate && !canFly && !ontoDeck && !destination.water && !destination.warpShaft && portal.rise < -LongDrop
-                && (portal.passage == Passage::Walk || portal.passage == Passage::Leap)
-                && fallDamage(-portal.rise + (portal.passage == Passage::Leap ? JumpRise : 0)) >= (from.first ? bot.maxHealth - 5 : bot.health)) continue;
-            double cost = from.cost + distance(from.arrival, portal.pos) + 128 + controlCost;
+            bool const hardLanding = world.duke && bot.unsupported && !canCross && !ontoDeck && !destination.water && !destination.warpShaft
+                && portal.rise < -LongDrop && (portal.passage == Passage::Walk || portal.passage == Passage::Leap);
+            int const injury = hardLanding ? fallDamage(-portal.rise + (portal.passage == Passage::Leap ? JumpRise : 0)) : 0;
+            if (hardLanding && destination.deadEnd && injury >= 20) continue;
+            if (hardLanding && !bot.desperate && injury >= (from.first ? bot.maxHealth - 5 : bot.health)) continue;
+            double cost = from.cost + legCost(room, from.arrival, portal.pos) + 128 + controlCost + growing;
             // The bot may find a medkit on the way to a high drop. But if it
             // doesn't, it only turns back at the edge. Prefer any other way.
-            if (world.duke && bot.unsupported && (from.first || bot.desperate) && !canFly && !ontoDeck && !destination.water && !destination.warpShaft
-                && portal.rise < -LongDrop && (portal.passage == Passage::Walk || portal.passage == Passage::Leap)
-                && fallDamage(-portal.rise + (portal.passage == Passage::Leap ? JumpRise : 0)) >= bot.health) cost += 30000.;
+            double reluctance = hardLanding && (from.first || bot.desperate) && injury >= bot.health ? 30000. : 0.;
+            // With a pistol, keep away from a battlelord as long as there is another way.
+            if (bot.poor && nearLord(portal.arrival) && !nearLord(from.arrival)) reluctance += 30000.;
+            // Nor is anything short of the way on worth letting one in.
+            if (bot.unsupported && destination.trap && !room.trap) reluctance += 20000.;
+            cost += reluctance;
             if (door) cost += 1200;
             if (portal.passage == Passage::Dive || portal.passage == Passage::Surface) cost += 700;
             if (room.shallow && bot.unsupported && portal.passage == Passage::Walk && portal.rise > WaterClimb && !canFly && !destination.water && (from.first || bot.surfaceSpeed > -1024)) cost += 8000.;
@@ -897,13 +1262,19 @@ std::vector<Route> routes(Snapshot const& world, BotState const& bot, bool escap
             to.arrival = portal.arrival;
             if (ontoDeck) to.arrival.z = beyond.deck - world.height;
             to.activation = activation;
-            if (entrances[next].size() < MaxEntrances && !dominated(to, next, -1))
+            to.warped = portal.passage == Passage::Transport;
+            if (settled[next] < MaxEntrances && !dominated(to, next, -1))
             {
                 to = { cost, from.first ? from.first : &portal, to.arrival, activation,
                        from.crossesSlime || portal.passage == Passage::CrossSlime };
                 // Player collision can stop us before a shallow door jamb.
                 // Keep the usable wall on the route through that recess.
                 to.recessedEntry = from.recessedEntry;
+                to.previous = index;
+                to.warped = portal.passage == Passage::Transport;
+                to.injury = from.injury + injury;
+                to.reluctance = from.reluctance + reluctance;
+                to.walked = from.walked + distance(from.arrival, portal.pos) + growing + (door ? 1200. : 0.);
                 bool const duct = destination.crawlspace && portal.passage == Passage::Walk && portal.blocker < 0;
                 bool const directDoor = door && (destination.warpLift || (!destination.lift && portal.operatorSector == portal.destination)
                     || portal.operatorSector < 0);
@@ -919,7 +1290,28 @@ std::vector<Route> routes(Snapshot const& world, BotState const& bot, bool escap
             }
         }
     }
+    if (ways)
+    {
+        ways->assign(world.rooms.size(), {});
+        for (size_t i = 0; i < labels.size(); ++i) (*ways)[rooms[i]].push_back(labels[i]);
+    }
     return result;
+}
+
+// The nearest entrance of a large room may be on the wrong side of it. Take the
+// one with the shortest way to the goal.
+Route const& bestWay(Route const& nearest, std::vector<Route> const& ways, vec3_t const& goal)
+{
+    Route const* best = &nearest;
+    double least = nearest.cost + distance(nearest.arrival, goal);
+    for (auto const& way : ways)
+    {
+        double const cost = way.cost + distance(way.arrival, goal);
+        if (!way.first || way.activation || cost >= least) continue;
+        least = cost;
+        best = &way;
+    }
+    return *best;
 }
 
 double travel(std::vector<Route> const& paths, int sectorNum, vec3_t const& pos)
@@ -1033,6 +1425,24 @@ bool approachingWire(Snapshot const& world, BotState const& bot, int angle, doub
     return false;
 }
 
+// How far is it to get out of a place where a boss can corner the player?
+int confinement(Snapshot const& world, int sectorNum, vec3_t const& pos)
+{
+    int const way = world.ground ? world.ground->at(pos) : -1;
+    if (way >= 0) return way;
+    return world.circuits.empty() || !validSector(sectorNum) || world.circuits[sectorNum] ? 0 : 3000;
+}
+
+// Would the boss be at the entrance before the player is out of there again?
+bool cutOff(Snapshot const& world, BotState const& bot, int sectorNum, vec3_t const& pos, double trip)
+{
+    if (!world.ground || !bot.unsupported) return false;
+    int const way = confinement(world, sectorNum, pos);
+    if (way < 1000) return false;
+    return std::any_of(bot.threats.begin(), bot.threats.end(), [&](Threat const& enemy) {
+        return enemy.boss && distance(enemy.pos, pos) < 2600. + .5 * (trip + way); });
+}
+
 int movement(Snapshot const& world, BotState const& bot, int desired, bool leavingDanger, int pool, bool seekCover = false, bool fleeing = false,
              bool stayOpen = false)
 {
@@ -1059,8 +1469,8 @@ int movement(Snapshot const& world, BotState const& bot, int desired, bool leavi
         {
             auto const& next = world.rooms[probe.sector];
             if (next.mirror) score -= 4000.;
-            // Don't back into a dead end.
-            if (stayOpen && !world.circuits.empty() && world.circuits[bot.sector] && !world.circuits[probe.sector]) score -= 1800.;
+            // Walk around a transporter which is not on the way.
+            if (next.warpPad && world.duke && world.coop && bot.unsupported && probe.sector != bot.sector && probe.sector != bot.boarding) score -= 1800.;
             if (next.severeHazard && !world.rooms[bot.sector].severeHazard) score -= 4000.;
             if (next.damaging && !bot.jetpack)
             {
@@ -1068,6 +1478,7 @@ int movement(Snapshot const& world, BotState const& bot, int desired, bool leavi
                 else if (bot.inventory[GET_BOOTS] <= 0) score -= seekCover || stayOpen ? 1800. : leavingDanger ? 600. : 120.;
             }
         }
+        if (stayOpen && moved > 64. && confinement(world, probe.sector, pos) > confinement(world, bot.sector, bot.pos) + 100) score -= 1800.;
         if (bot.unsupported)
             for (auto const& enemy : bot.threats)
             {
@@ -1338,6 +1749,28 @@ bool bossTile(int pic)
     return pic == BOSS1 || pic == BOSS2 || pic == BOSS3 || pic == BOSS4;
 }
 
+// Rooms which let small battlelords in as soon as a player sets foot in them.
+std::vector<int> trapRooms()
+{
+    std::vector<int> rooms;
+    if (!DUKE) return rooms;
+    for (int i = headspritestat[STAT_STANDABLE]; i >= 0; i = nextspritestat[i])
+    {
+        auto const& plate = sprite[i];
+        if (plate.picnum != TOUCHPLATE || !validSector(plate.sectnum) || plate.ang == 512 || actor[i].t_data[0] || actor[i].t_data[1]
+            || actor[i].t_data[5] == 1) continue;
+        bool trap = false, useful = false;
+        for (int j = headspritestat[STAT_FX]; j >= 0; j = nextspritestat[j])
+            trap |= sprite[j].picnum == RESPAWN && sprite[j].lotag == plate.lotag && sprite[j].pal && bossTile(sprite[j].hitag) && sprite[j].extra <= 66 - 13;
+        if (!trap) continue;
+        for (int j = headspritestat[STAT_ACTIVATOR]; j >= 0; j = nextspritestat[j]) useful |= sprite[j].lotag == plate.lotag;
+        for (int j = headspritestat[STAT_STANDABLE]; j >= 0; j = nextspritestat[j])
+            useful |= sprite[j].picnum == MASTERSWITCH && sprite[j].lotag == plate.lotag;
+        if (!useful) rooms.push_back(plate.sectnum);
+    }
+    return rooms;
+}
+
 // A lone player with no healing needs to reduce the number of attackers.
 // After losing the first life without armor, keep finishing wounded enemies
 // even when the replacement loadout has little health or ammunition.
@@ -1383,15 +1816,90 @@ bool lordAround(BotState const& bot, Threat const& enemy)
 // One crystal takes care of a commander or a small battlelord. Rockets are for
 // tough enemies and groups at a distance, the shotgun is for everything else.
 bool hasBullets(Snapshot const& world, BotState const& bot);
+// From here on a rocket can be launched at someone without getting hurt. The
+// small ones of the devastator hardly scratch.
+double launchRange(Snapshot const& world, int kind)
+{
+    return projectileSplashRadius(kind, world.splashRadius) + (kind == DEVISTATOR_WEAPON__STATIC ? 500. : 950.);
+}
+
+// Enemies jump back and forth across that line. A launcher which is ready can
+// do with less, or the bot would change weapons all the time instead of firing.
+double leastLaunchRange(Snapshot const& world, int kind)
+{
+    return launchRange(world, kind) - (kind == DEVISTATOR_WEAPON__STATIC ? 300. : 500.);
+}
+
+// The best gun for whoever shows up next. Stay with the one at hand if it is one.
+int goodGun(Snapshot const& world, BotState const& bot)
+{
+    int best = -1;
+    for (int kind : { SHOTGUN_WEAPON__STATIC, CHAINGUN_WEAPON__STATIC })
+    {
+        int const id = world.weaponIds[kind];
+        if (!armed(bot, id) || bot.ammo[id] < (kind == SHOTGUN_WEAPON__STATIC ? 3 : 20)) continue;
+        // The shotgun does more harm before the enemy can strike back.
+        if (best < 0 || (bot.weapon == id && bot.ammo[world.weaponIds[SHOTGUN_WEAPON__STATIC]] < 8)) best = kind;
+    }
+    return best;
+}
+
+// Bullets are as good against the weak ones. Keep the shells for enforcers.
+bool sparingShells(Snapshot const& world, BotState const& bot, int least)
+{
+    int const shells = world.weaponIds[SHOTGUN_WEAPON__STATIC], chaingun = world.weaponIds[CHAINGUN_WEAPON__STATIC];
+    return armed(bot, chaingun) && bot.ammo[chaingun] >= least && bot.ammo[shells] * 10 < bot.maxAmmo[shells] * 7;
+}
+
+// Cracked walls don't open without explosives. Don't waste the last ones on
+// somebody who can be shot.
+bool savedForCracks(Snapshot const& world, BotState const& bot, int kind)
+{
+    if (kind != RPG_WEAPON__STATIC && kind != DEVISTATOR_WEAPON__STATIC) return false;
+    int const needed = world.cracks - bot.ammo[world.weaponIds[HANDBOMB_WEAPON__STATIC]];
+    return needed > 0 && bot.ammo[world.weaponIds[kind]] <= needed && hasBullets(world, bot);
+}
+
 int soloWeapon(Snapshot const& world, BotState const& bot, Threat const& enemy, double range, bool emergency)
 {
-    auto const loaded = [&](int kind) { return armed(bot, world.weaponIds[kind]); };
+    auto const loaded = [&](int kind) {
+        if (savedForCracks(world, bot, kind)) return false;
+        // Under water rockets are slow, and burst close to someone swimming after them.
+        if (bot.underwater && range < 4000. && (kind == RPG_WEAPON__STATIC || kind == DEVISTATOR_WEAPON__STATIC)) return false;
+        if (kind == SHRINKER_WEAPON__STATIC && bot.rayFutile == enemy.id) return false;
+        return armed(bot, world.weaponIds[kind]) && !(bot.boltBlocked == enemy.id && (kind == FREEZE_WEAPON__STATIC || kind == SHRINKER_WEAPON__STATIC)); };
     // One which hasn't noticed the bot yet cannot be missed.
     bool const still = !enemy.velocity.x && !enemy.velocity.y;
-    // A small boss takes three times as much as a commander. Save some for them.
+    // Nothing else stops a small boss that well, and a crystal can miss. Save
+    // enough of them.
     bool const spare = bot.ammo[world.weaponIds[SHRINKER_WEAPON__STATIC]] > 2 * world.miniBosses;
-    if ((enemy.miniboss || (enemy.commander && spare)) && enemy.shrinkable && range > 600. && range < (still ? 12000. : 7000.) && loaded(SHRINKER_WEAPON__STATIC))
-        return SHRINKER_WEAPON__STATIC;
+    // Rockets are of no use to a dead player. Keep only a few of them back from
+    // those who hit the hardest, and only if there is another good gun.
+    bool const guns = goodGun(world, bot) >= 0;
+    auto const plenty = [&](int kind) {
+        int const id = world.weaponIds[kind];
+        return loaded(kind) && !world.bossEncounter && (!guns || bot.ammo[id] > (kind == RPG_WEAPON__STATIC ? 3 : 10));
+    };
+    bool const brute = (enemy.enforcer || enemy.commander) && !enemy.shrunk && !enemy.shrinking;
+    // Whatever catches a crystal catches a rocket as well. In front of a small
+    // boss there is no time to change weapons because of that. But behind a low
+    // wall it can't be shrunk at all, and then a rocket at its chest does better.
+    bool const drawn = enemy.miniboss && bot.rayFutile != enemy.id && bot.weapon == world.weaponIds[SHRINKER_WEAPON__STATIC] && armed(bot, bot.weapon);
+    if ((enemy.miniboss || (enemy.commander && spare)) && enemy.shrinkable && range > (enemy.commander ? 250. : 600.) && range < (still ? 12000. : drawn ? 10000. : enemy.miniboss ? 8000. : 7000.)
+        && (drawn || loaded(SHRINKER_WEAPON__STATIC))) return SHRINKER_WEAPON__STATIC;
+    // A drone is here before another weapon is ready. Shoot it with whatever is at
+    // hand, and otherwise with something which still works from up close.
+    if (enemy.drone)
+    {
+        constexpr double Closing = 126.; // Units per tick
+        for (int kind : { SHOTGUN_WEAPON__STATIC, CHAINGUN_WEAPON__STATIC, RPG_WEAPON__STATIC, DEVISTATOR_WEAPON__STATIC, PISTOL_WEAPON__STATIC })
+        {
+            if (bot.weapon != world.weaponIds[kind] || !loaded(kind)) continue;
+            bool const blast = kind == RPG_WEAPON__STATIC || kind == DEVISTATOR_WEAPON__STATIC;
+            if (blast ? !bot.launchBlocked && range > launchRange(world, kind) + 3. * Closing : kind != PISTOL_WEAPON__STATIC || !guns || range < 1600. + 22. * Closing) return kind;
+        }
+        if (guns) return goodGun(world, bot);
+    }
     // Don't put away the weapon meant for a battlelord which is about to show up
     // to deal with someone else. Changing back and forth is what gets the bot killed.
     if (!enemy.miniboss && range > 600.)
@@ -1405,8 +1913,55 @@ int soloWeapon(Snapshot const& world, BotState const& bot, Threat const& enemy, 
                 if (bot.weapon == world.weaponIds[kind] && loaded(kind) && !bot.launchBlocked
                     && range > projectileSplashRadius(kind, world.splashRadius) + 900.) return kind;
         }
-    // Raising another weapon takes most of a second, and they don't wait. Stick
-    // to the one at hand as long as it does the job.
+    // Enforcers wear a player down from afar, where pellets and bullets take ages.
+    // One rocket is the end of them, and of whoever stands next to them. Closer up
+    // the guns are quicker than changing weapons.
+    if (brute && enemy.enforcer)
+    {
+        bool const salvo = plenty(DEVISTATOR_WEAPON__STATIC) && !bot.launchBlocked
+            && range > (bot.weapon == world.weaponIds[DEVISTATOR_WEAPON__STATIC] ? leastLaunchRange(world, DEVISTATOR_WEAPON__STATIC) : launchRange(world, DEVISTATOR_WEAPON__STATIC));
+        bool const rocket = plenty(RPG_WEAPON__STATIC) && !bot.launchBlocked
+            && range > (bot.weapon == world.weaponIds[RPG_WEAPON__STATIC] ? leastLaunchRange(world, RPG_WEAPON__STATIC) : launchRange(world, RPG_WEAPON__STATIC));
+        auto const ready = [&](int kind, int least) { return bot.weapon == world.weaponIds[kind] && loaded(kind) && bot.ammo[bot.weapon] >= least && range < (rocket ? 3800. : 4500.); };
+        // One crystal does as well, if the shrinker is at hand because of a commander.
+        if (enemy.shrinkable && spare && ready(SHRINKER_WEAPON__STATIC, 6) && range > 600. && range < 3000.
+            && std::any_of(bot.threats.begin(), bot.threats.end(), [&](Threat const& other) {
+                return other.commander && other.health > 0 && !other.shrunk && !other.shrinking && distance(bot.pos, other.pos) < 7000.; })) return SHRINKER_WEAPON__STATIC;
+        // One is harmless as soon as a crystal has caught it. The battlelords come first, though.
+        bool const crystal = enemy.shrinkable && loaded(SHRINKER_WEAPON__STATIC) && bot.ammo[world.weaponIds[SHRINKER_WEAPON__STATIC]] > 2 * world.miniBosses + 3
+            && range > 600. && range < 3000.;
+        if (rocket && (range > (!enemy.visible ? 2500. : ready(SHOTGUN_WEAPON__STATIC, 3) ? 3500. : 0.) || bot.weapon == world.weaponIds[RPG_WEAPON__STATIC])) return RPG_WEAPON__STATIC;
+        if (ready(SHOTGUN_WEAPON__STATIC, 1)) return SHOTGUN_WEAPON__STATIC;
+        if (crystal && bot.weapon == world.weaponIds[SHRINKER_WEAPON__STATIC]) return SHRINKER_WEAPON__STATIC;
+        if (salvo && bot.weapon == world.weaponIds[DEVISTATOR_WEAPON__STATIC]) return DEVISTATOR_WEAPON__STATIC;
+        // It is no use to change weapons for one or two shells.
+        if (range < 4500. && loaded(SHOTGUN_WEAPON__STATIC) && bot.ammo[world.weaponIds[SHOTGUN_WEAPON__STATIC]] >= 3) return SHOTGUN_WEAPON__STATIC;
+        // Bullets keep the bot in plain sight for a lot longer than anything else.
+        // They cost more than twice as much health as whatever is left here.
+        if (crystal) return SHRINKER_WEAPON__STATIC;
+        if (salvo && range < 6000.) return DEVISTATOR_WEAPON__STATIC;
+        if (rocket) return RPG_WEAPON__STATIC;
+        if (enemy.visible && range < 2300. && ready(CHAINGUN_WEAPON__STATIC, 15)) return CHAINGUN_WEAPON__STATIC;
+        if (range < 7000. && loaded(CHAINGUN_WEAPON__STATIC) && bot.ammo[world.weaponIds[CHAINGUN_WEAPON__STATIC]] >= 15) return CHAINGUN_WEAPON__STATIC;
+        if (salvo) return DEVISTATOR_WEAPON__STATIC;
+        if (range < 5500. && loaded(CHAINGUN_WEAPON__STATIC)) return CHAINGUN_WEAPON__STATIC;
+    }
+    // They jump back and forth, and don't wait while another weapon comes up.
+    // That takes longer than a few shots with the one at hand. Stick to it as
+    // long as it can do the job at all. A commander takes a lot more than that.
+    if (brute)
+        for (int kind : { RPG_WEAPON__STATIC, DEVISTATOR_WEAPON__STATIC, SHOTGUN_WEAPON__STATIC, CHAINGUN_WEAPON__STATIC, FREEZE_WEAPON__STATIC })
+        {
+            if (bot.weapon != world.weaponIds[kind] || !loaded(kind)) continue;
+            bool const blast = kind == RPG_WEAPON__STATIC || kind == DEVISTATOR_WEAPON__STATIC;
+            if (blast ? plenty(kind) && !bot.launchBlocked && range > leastLaunchRange(world, kind)
+                      : range < (enemy.commander ? 3000. : kind == FREEZE_WEAPON__STATIC ? 4000. : 5500.)
+                          && (kind != FREEZE_WEAPON__STATIC || range > 700.)) return kind;
+        }
+    if (brute && !bot.launchBlocked)
+        for (int kind : { bot.ammo[world.weaponIds[DEVISTATOR_WEAPON__STATIC]] >= 20 ? DEVISTATOR_WEAPON__STATIC : RPG_WEAPON__STATIC,
+                          RPG_WEAPON__STATIC, DEVISTATOR_WEAPON__STATIC })
+            if (plenty(kind) && range > launchRange(world, kind)) return kind;
     if (range < 4500. && !enemy.miniboss && !enemy.commander && enemy.health <= 200)
     {
         double const effective = enemy.enforcer && bot.noCover ? 2600. : 3500.;
@@ -1437,6 +1992,7 @@ int soloWeapon(Snapshot const& world, BotState const& bot, Threat const& enemy, 
         if (tough || (enemy.health >= 75 && range > 4500. && bot.ammo[id] * 4 >= bot.maxAmmo[id])) return kind;
     }
     bool const shotgun = loaded(SHOTGUN_WEAPON__STATIC);
+    if (sparingShells(world, bot, bot.weapon == world.weaponIds[CHAINGUN_WEAPON__STATIC] ? 15 : 40) && !tough) return CHAINGUN_WEAPON__STATIC;
     if (shotgun && range < (bot.weapon == world.weaponIds[SHOTGUN_WEAPON__STATIC] ? 6000. : 5000.)) return SHOTGUN_WEAPON__STATIC;
     if (loaded(CHAINGUN_WEAPON__STATIC)) return CHAINGUN_WEAPON__STATIC;
     // Better than a pistol, as long as there is plenty left.
@@ -1445,10 +2001,62 @@ int soloWeapon(Snapshot const& world, BotState const& bot, Threat const& enemy, 
             && range > projectileSplashRadius(kind, world.splashRadius) + 1200.) return kind;
     if (loaded(PISTOL_WEAPON__STATIC)) return PISTOL_WEAPON__STATIC;
     if (shotgun) return SHOTGUN_WEAPON__STATIC;
-    if (range > 600. && enemy.shrinkable && loaded(SHRINKER_WEAPON__STATIC)) return SHRINKER_WEAPON__STATIC;
+    // Out of bullets. Whatever still goes off is better than a kick.
+    for (int kind : { DEVISTATOR_WEAPON__STATIC, RPG_WEAPON__STATIC })
+        if (loaded(kind) && !bot.launchBlocked && range > launchRange(world, kind)) return kind;
+    // But nobody else is worth a crystal which a battlelord still needs.
+    bool const enough = bot.ammo[world.weaponIds[SHRINKER_WEAPON__STATIC]] > world.miniBosses + 2;
+    if (range > 600. && enemy.shrinkable && loaded(SHRINKER_WEAPON__STATIC)
+        && (spare || enemy.miniboss || (enough && range < (enemy.health > 50 ? 3000. : 1500.)))) return SHRINKER_WEAPON__STATIC;
     if (range < 700.) return KNEE_WEAPON__STATIC;
     // Its bolts bounce back from walls.
     return range > 1500. && loaded(FREEZE_WEAPON__STATIC) ? FREEZE_WEAPON__STATIC : -1;
+}
+
+// Nothing gets fired while the weapons change. Let the one which is coming up go
+// off at least once, as long as it does any harm to whoever is the target now.
+int keepDrawn(Snapshot const& world, BotState const& bot, Threat const& enemy, double range, int kind)
+{
+    if (bot.drawn < 0 || kind < 0 || !armed(bot, bot.drawn)) return kind;
+    bool const crystal = kind == SHRINKER_WEAPON__STATIC;
+    // Against a battlelord only the best weapon will do.
+    if (std::any_of(bot.threats.begin(), bot.threats.end(), [&](Threat const& lord) { return lordAround(bot, lord); })) return kind;
+    for (int last : { SHOTGUN_WEAPON__STATIC, CHAINGUN_WEAPON__STATIC, SHRINKER_WEAPON__STATIC, FREEZE_WEAPON__STATIC,
+                      RPG_WEAPON__STATIC, DEVISTATOR_WEAPON__STATIC })
+    {
+        if (world.weaponIds[last] != bot.drawn) continue;
+        bool useful = false;
+        if (last == SHOTGUN_WEAPON__STATIC) useful = !crystal && range < 4500.;
+        else if (last == CHAINGUN_WEAPON__STATIC) useful = !crystal && range < 7000.;
+        else if (last == SHRINKER_WEAPON__STATIC)
+            useful = enemy.shrinkable && enemy.health >= 50 && bot.boltBlocked != enemy.id && range > (enemy.commander ? 250. : 600.) && range < 5000.
+                && bot.ammo[bot.drawn] > 2 * world.miniBosses;
+        else if (last == FREEZE_WEAPON__STATIC) useful = !crystal && bot.boltBlocked != enemy.id && range > 900. && range < 3500.;
+        else useful = enemy.health >= 50 && !bot.launchBlocked && range > leastLaunchRange(world, last);
+        return useful ? last : kind;
+    }
+    return kind;
+}
+
+// A shrunken battlelord is dead as soon as someone steps on it. That's worth more
+// than another crystal, unless others would shoot the bot on its way.
+Threat const* easyPrey(Snapshot const& world, BotState const& bot)
+{
+    if (!world.coop || !bot.unsupported || bot.shrunk || bot.underwater) return nullptr;
+    bool const crystals = armed(bot, world.weaponIds[SHRINKER_WEAPON__STATIC]);
+    Threat const* prey = nullptr;
+    for (auto const& enemy : bot.threats)
+    {
+        double const range = distance(bot.pos, enemy.pos);
+        if (!enemy.miniboss || (!enemy.shrunk && !enemy.shrinking) || enemy.health <= 0 || range / 130. + 15. > enemy.smallFor
+            || (prey && range >= distance(bot.pos, prey->pos))) continue;
+        bool const guarded = range > 1000. && crystals && std::any_of(bot.threats.begin(), bot.threats.end(), [&](Threat const& other) {
+            if (!other.miniboss || !other.shrinkable || other.health <= 0 || other.shrunk || other.shrinking) return false;
+            double const between = distance(enemy.pos, other.pos);
+            return between < 3000. || ((bot.health < 60 || range > 4500.) && (other.visible || between < 7000.)); });
+        if (!guarded) prey = &enemy;
+    }
+    return prey;
 }
 
 void coopCombat(Snapshot const& world, BotState const& bot, Plan& plan)
@@ -1490,6 +2098,13 @@ void coopCombat(Snapshot const& world, BotState const& bot, Plan& plan)
         // Slimes and eggs can wait while there is a battlelord around.
         if (soloFight && (enemy.slime || enemy.egg) && range > 700.
             && std::any_of(bot.threats.begin(), bot.threats.end(), [&](Threat const& lord) { return lordAround(bot, lord); })) continue;
+        // A turret can't follow. Don't face the lord behind the next corner with the wrong weapon because of one.
+        if (soloFight && enemy.health <= 1 && range > 700. && bot.weapon == world.weaponIds[SHRINKER_WEAPON__STATIC] && armed(bot, bot.weapon)
+            && std::any_of(bot.threats.begin(), bot.threats.end(), [&](Threat const& lord) {
+                return lord.miniboss && lord.health > 0 && !lord.shrunk && !lord.shrinking && distance(bot.pos, lord.pos) < 9000.; })) continue;
+        // Neither are the weak ones worth putting away the crystal meant for it.
+        if (soloFight && bot.duel.active && !enemy.miniboss && enemy.health <= 50 && range > 700.
+            && bot.weapon == world.weaponIds[SHRINKER_WEAPON__STATIC] && armed(bot, bot.weapon)) continue;
         // A ceiling gun can be visible far above the maximum weapon pitch.
         // Do not stop or empty a magazine into the wall below it.
         double const pitch = 8. * (double(bot.pos.z) - enemy.pos.z) / std::max(1., range);
@@ -1517,17 +2132,22 @@ void coopCombat(Snapshot const& world, BotState const& bot, Plan& plan)
         if (preferShotgun && range < (bot.weapon == shotgun ? 3800. : 3000.)) kind = SHOTGUN_WEAPON__STATIC;
         bool const useSplash = allowSplash && enemy.health >= 75 && (emergency || (needBurst && clustered(world, bot, enemy)));
         // Leave extra room for movement. The input tick checks the actual ray.
+        // Nothing takes a boss down as fast as the Devastator, and one which is hit all the time hardly shoots back.
+        bool const soloBoss = world.duke && world.coop && enemy.boss && bot.unsupported;
         if ((enemy.boss ? bot.unsupported : enemy.health >= 250) || gun < 0 || useSplash)
-            for (int rocket : { RPG_WEAPON__STATIC, DEVISTATOR_WEAPON__STATIC })
-                if (armed(bot, world.weaponIds[rocket]) && range > projectileSplashRadius(rocket, world.splashRadius) + 1200.)
+            for (int rocket : { soloBoss ? DEVISTATOR_WEAPON__STATIC : RPG_WEAPON__STATIC, soloBoss ? RPG_WEAPON__STATIC : DEVISTATOR_WEAPON__STATIC })
+                if (armed(bot, world.weaponIds[rocket])
+                    && range > projectileSplashRadius(rocket, world.splashRadius) + (soloBoss && rocket == DEVISTATOR_WEAPON__STATIC ? 800. : 1200.))
                 {
                     kind = rocket;
                     break;
                 }
         if (world.duke && soloFight) kind = soloWeapon(world, bot, enemy, range, emergency);
         if (kind < 0 && range < 700.) kind = KNEE_WEAPON__STATIC;
-        if (kind < 0 && armed(bot, world.weaponIds[FREEZE_WEAPON__STATIC])) kind = FREEZE_WEAPON__STATIC;
-        if (kind < 0 && range > 1200. && armed(bot, world.weaponIds[SHRINKER_WEAPON__STATIC])) kind = SHRINKER_WEAPON__STATIC;
+        if (kind < 0 && bot.boltBlocked != enemy.id && armed(bot, world.weaponIds[FREEZE_WEAPON__STATIC])) kind = FREEZE_WEAPON__STATIC;
+        // It does nothing to a real boss.
+        if (kind < 0 && range > 1200. && !soloFight && !(enemy.boss && bot.unsupported) && armed(bot, world.weaponIds[SHRINKER_WEAPON__STATIC])) kind = SHRINKER_WEAPON__STATIC;
+        if (world.duke && soloFight) kind = keepDrawn(world, bot, enemy, range, kind);
         if (kind < 0) continue;
 
         best = cost;
@@ -1544,7 +2164,7 @@ void coopCombat(Snapshot const& world, BotState const& bot, Plan& plan)
         // A large target turning in place can report full running velocity.
         // A direct shot is more reliable than leading it into a wall.
         plan.directAim = enemy.boss && bot.unsupported;
-        plan.leadOffset = plan.directAim ? vec3_t{} : leadOffset(bot.pos, enemy.pos, enemy.velocity, speed);
+        plan.leadOffset = plan.directAim ? vec3_t{} : leadOffset(bot.pos, enemy.pos, enemy.drift, speed);
     }
 }
 
@@ -1574,9 +2194,36 @@ vec3_t returnPoint(BotState const& bot, Room const& room)
     return b;
 }
 
-bool nextBend(BotState const& bot, Portal const* edge, vec3_t goal, vec3_t& waypoint, CornerTurn& turn)
+bool nextBend(BotState const& bot, Portal const* edge, vec3_t goal, vec3_t& waypoint, CornerTurn& turn, bool inFront = false)
 {
     if (bot.bends.empty()) return false;
+    auto const passable = [&](vec3_t const& a, vec3_t const& b) {
+        if (!clearWalk(bot, a, b, !bot.cliff)) return false;
+        double const dx = double(b.x) - a.x, dy = double(b.y) - a.y;
+        for (auto const& line : bot.beyond)
+        {
+            if (edge && line.room == edge->destination) continue;
+            double const x = double(line.a.x) - a.x, y = double(line.a.y) - a.y;
+            double const u = double(line.b.x) - line.a.x, v = double(line.b.y) - line.a.y;
+            double const cross = dx*y - dy*x, d = dx*v - dy*u, t = x*v - y*u;
+            if (cross * (cross+d) > 0. || t * (t-d) >= 0.) continue;
+            if (!line.open) return false;
+            // Cutting across the corner of a third room is fine. What looks like a
+            // straight way through several of them most likely isn't one.
+            double const leaves = t / d;
+            double back = 2.;
+            for (auto const& wall : bot.outline)
+            {
+                if (wall.blocking) continue;
+                double const x = double(wall.a.x) - a.x, y = double(wall.a.y) - a.y;
+                double const u = double(wall.b.x) - wall.a.x, v = double(wall.b.y) - wall.a.y;
+                double const cross = dx*y - dy*x, d = dx*v - dy*u, t = x*v - y*u;
+                if (cross * (cross+d) <= 0. && t * (t-d) < 0. && t / d > leaves) back = std::min(back, t / d);
+            }
+            if (back <= 1. && (back - leaves) * std::hypot(dx, dy) > 1024.) return false;
+        }
+        return true;
+    };
     if (edge && edge->passage != Passage::Leap)
     {
         if (edge->passage != Passage::Walk && edge->passage != Passage::Door) return false;
@@ -1593,10 +2240,10 @@ bool nextBend(BotState const& bot, Portal const* edge, vec3_t goal, vec3_t& wayp
         // Standing in front of the opening already, only crossing it is left.
         if (bot.cliff && distance(bot.pos, { (a.x + b.x) / 2, (a.y + b.y) / 2, 0 }) < 280.) return false;
     }
-    if (clearWalk(bot, bot.pos, goal, !bot.cliff))
+    if (passable(bot.pos, goal))
     {
         waypoint = goal;
-        return bot.cliff;
+        return bot.cliff || (inFront && distance(bot.pos, goal) > 128.);
     }
     // Search a visibility graph over the inset corners of this sector.
     auto points = bot.bends;
@@ -1659,7 +2306,7 @@ bool nextBend(BotState const& bot, Portal const* edge, vec3_t goal, vec3_t& wayp
         for (int j = 0; j < start; ++j)
         {
             double const candidate = cost[i] + distance(points[i], points[j]);
-            if (candidate >= cost[j] || !clearWalk(bot, points[i], points[j], !bot.cliff)) continue;
+            if (candidate >= cost[j] || !passable(points[i], points[j])) continue;
             cost[j] = candidate;
             first[j] = i == start ? j : first[i];
             second[j] = i == start ? -1 : first[i] == i ? j : second[i];
@@ -1685,6 +2332,18 @@ int crackRocket(Snapshot const& world, BotState const& bot, double range)
 bool hasExplosives(Snapshot const& world, BotState const& bot)
 {
     return bot.thrown || bot.ammo[world.weaponIds[HANDBOMB_WEAPON__STATIC]] || crackRocket(world, bot, 4096.) >= 0;
+}
+
+// Without them, a cracked wall can be the end of the way. Whatever else needs
+// blowing up gets what is left.
+bool spareExplosives(Snapshot const& world, BotState const& bot)
+{
+    if (!hasExplosives(world, bot)) return false;
+    if (!bot.unsupported || !world.cracks || bot.thrown || bot.outOfIdeas) return true;
+    int stock = bot.ammo[world.weaponIds[HANDBOMB_WEAPON__STATIC]];
+    for (int kind : { RPG_WEAPON__STATIC, DEVISTATOR_WEAPON__STATIC })
+        if (armed(bot, world.weaponIds[kind])) stock += bot.ammo[world.weaponIds[kind]];
+    return stock > world.cracks;
 }
 
 bool hasBullets(Snapshot const& world, BotState const& bot)
@@ -1729,9 +2388,12 @@ int restock(Snapshot const& world, BotState const& bot, Objective const& exit, s
             case PickupKind::Weapon:
             case PickupKind::Ammo:
             {
-                if (kind != SHOTGUN_WEAPON__STATIC && kind != CHAINGUN_WEAPON__STATIC && kind != RPG_WEAPON__STATIC
-                    && kind != DEVISTATOR_WEAPON__STATIC && kind != SHRINKER_WEAPON__STATIC) return false;
                 int const weapon = world.weaponIds[kind];
+                // Without any other bullets, even those of the pistol are worth the way.
+                if (kind == PISTOL_WEAPON__STATIC && goodGun(world, bot) < 0) return bot.ammo[weapon] < 24;
+                if (kind != SHOTGUN_WEAPON__STATIC && kind != CHAINGUN_WEAPON__STATIC && kind != RPG_WEAPON__STATIC
+                    && kind != DEVISTATOR_WEAPON__STATIC && kind != SHRINKER_WEAPON__STATIC
+                    && (kind != HANDBOMB_WEAPON__STATIC || bot.ammo[weapon] >= 8)) return false;
                 bool const owned = bot.ownedWeapons & BIT(weapon);
                 return owned ? !item.weaponStays && bot.ammo[weapon] < bot.maxAmmo[weapon] * 2 / 3 : item.kind == PickupKind::Weapon;
             }
@@ -1739,29 +2401,74 @@ int restock(Snapshot const& world, BotState const& bot, Objective const& exit, s
         }
     };
     double const onward = paths[exit.sector].cost;
-    bool const rearming = !leaving && bot.firstLife != FirstLife::Active;
+    // There is little to win with a pistol. Better arms are worth any way as
+    // long as it doesn't lead past a battlelord.
+    // Some arrive on a level with no more than that.
+    bool const poor = bot.poor && (bot.firstLife != FirstLife::Active || !bot.lords.empty() || firepower(world, bot) < 400.);
+    auto const pastLord = [&](Pickup const& item) {
+        return std::any_of(bot.lords.begin(), bot.lords.end(), [&](vec3_t const& lord) {
+            bool past = distance(item.pos, lord) < 2500.;
+            for (int at = item.sector, steps = 0; !past && at != bot.sector && at >= 0 && steps < 128; at = paths[at].previous, ++steps)
+                past = std::abs(int64_t(paths[at].arrival.z) - lord.z) < 2 * LongDrop && distance(paths[at].arrival, lord) < 2500.;
+            return past;
+        });
+    };
+    bool const rearming = poor || (!leaving && bot.firstLife != FirstLife::Active);
     int const strength = (bot.health + bot.inventory[GET_SHIELD] / 2 + bot.inventory[GET_FIRSTAID]) * 100 / std::max(1, bot.maxHealth);
-    bool const hurt = strength < 70;
+    // A high drop costs health as well, and leads away from what was left behind.
+    int const injury = paths[exit.sector].injury;
+    bool const hurt = strength < 70 || (injury && bot.health - injury < 40);
     // The worse the bot is off, the further back it goes.
-    double const mendingRange = clamp(30000. + (70 - strength) * 2000., 30000., 90000.);
+    double const mendingRange = clamp(30000. + (70 - strength) * 2000., 30000., leaving ? 120000. : 90000.);
     std::vector<std::pair<double, int>> trips;
+    bool const outgunned = rearming && !armed(bot, world.weaponIds[RPG_WEAPON__STATIC]) && !armed(bot, world.weaponIds[DEVISTATOR_WEAPON__STATIC])
+        && !armed(bot, world.weaponIds[SHRINKER_WEAPON__STATIC])
+        && std::any_of(bot.threats.begin(), bot.threats.end(), [](Threat const& enemy) { return enemy.miniboss && enemy.health > 0 && !enemy.shrunk; });
+    std::vector<int> ahead; // Arms which may lie along the way, however far it is.
     for (size_t i = 0; i < world.pickups.size(); ++i)
     {
         auto const& item = world.pickups[i];
         if (!item.available || avoidingPickup(bot, item.sprite) || !lacking(item)
             || paths[item.sector].cost == Unreachable) continue;
-        double const trip = travel(paths, item.sector, item.pos);
+        if (poor && pastLord(item)) continue;
+        // Finish a trip which has begun, even if it turns out to be a bit longer.
+        double const trip = travel(paths, item.sector, item.pos) * (item.sprite == bot.fetching ? .7 : 1.);
         bool const shrinker = item.kind == PickupKind::Weapon && item.kindIndex == SHRINKER_WEAPON__STATIC;
-        bool const arms = rearming && bot.discovered[item.sector]
+        // Better armed enemies ask for more than what lies around in familiar places.
+        bool const gun = poor && item.kind == PickupKind::Weapon;
+        bool const arms = rearming && (bot.discovered[item.sector] || gun
+                || (outgunned && item.kind == PickupKind::Weapon && item.kindIndex != SHOTGUN_WEAPON__STATIC))
             && (item.kind == PickupKind::Weapon || item.kind == PickupKind::Ammo || item.kind == PickupKind::Armor || recoveryPickup(item));
         // A bot which is badly hurt won't survive the next fight.
-        bool const mending = !leaving && hurt && (recoveryPickup(item) || item.kind == PickupKind::Armor);
+        // Nor will it get far on the next level, which it enters as it leaves this one.
+        bool const mending = (leaving ? strength < 80 || bot.health * 10 < bot.maxHealth * 9 : hurt) && (recoveryPickup(item) || item.kind == PickupKind::Armor);
+        // What raises it far above the usual limit helps before there is any need.
+        bool const boost = item.kind == PickupKind::Health && item.value >= 50.f && item.guards <= (leaving ? 4 : 2);
         bool const crystals = !leaving && item.kind == PickupKind::Ammo && item.kindIndex == SHRINKER_WEAPON__STATIC;
+        if (rearming && item.kind == PickupKind::Weapon && trip < onward + 10000. && onward != Unreachable) ahead.push_back(int(i));
+        if (boost && trip < (bot.discovered[item.sector] ? leaving ? 70000. : 25000. : leaving ? 35000. : 12000.))
+        {
+            trips.emplace_back(trip, int(i));
+            continue;
+        }
         if (!leaving && !shrinker && !arms && !mending && !crystals) continue;
-        // Rooms which are new to the bot can hold more enemies.
-        if (trip < (arms ? 50000. : mending && bot.discovered[item.sector] ? mendingRange : !leaving ? 14000. : shrinker ? 45000. : bot.discovered[item.sector] ? 30000. : 18000.)) trips.emplace_back(trip, int(i));
+        // Rooms which are new to the bot can hold more enemies. So can those on the
+        // way to the objective, and it won't get past any of them half dead.
+        if (trip < (gun ? 120000. : arms ? 50000. : mending ? (bot.discovered[item.sector] ? mendingRange : clamp(14000. + (75 - strength) * 1000., 14000., 50000.) * (item.value >= 50 ? 1.5 : 1.)) : !leaving ? (shrinker || (crystals && bot.ammo[world.weaponIds[SHRINKER_WEAPON__STATIC]] <= 10) ? 24000. : 14000.) : shrinker ? 45000. : bot.discovered[item.sector] ? 30000. : 18000.)) trips.emplace_back(trip, int(i));
     }
     std::sort(trips.begin(), trips.end());
+    if (trips.empty() && !ahead.empty())
+    {
+        auto const cost = [&](int item) { return travel(paths, world.pickups[item].sector, world.pickups[item].pos); };
+        std::sort(ahead.begin(), ahead.end(), [&](int a, int b) { return cost(a) < cost(b); });
+        for (size_t n = 0; n < ahead.size() && n < 3; ++n)
+        {
+            BotState there = bot;
+            there.sector = world.pickups[ahead[n]].sector;
+            there.pos = world.pickups[ahead[n]].pos;
+            if (cost(ahead[n]) + routes(world, there, false)[exit.sector].cost < onward + 15000.) return ahead[n];
+        }
+    }
     // Never go where there is no way back from.
     for (size_t n = 0; n < trips.size() && n < 3; ++n)
     {
@@ -1771,17 +2478,292 @@ int restock(Snapshot const& world, BotState const& bot, Objective const& exit, s
         there.sector = item.sector;
         there.pos = item.pos;
         auto const back = routes(world, there, false);
-        if (back[exit.sector].cost < (leaving ? 60000. : onward + 10000.)) return trips[n].second;
-        if ((rearming || (!leaving && hurt)) && back[bot.sector].cost < std::max(60000., 1.5 * trips[n].first)) return trips[n].second;
+        double const extra = item.sprite == bot.fetching ? 10000. : 0.;
+        double const detour = item.kind == PickupKind::Health && item.value >= 50.f ? 25000. : 10000.;
+        if (back[exit.sector].cost < extra + (leaving ? std::max(60000., onward + 15000.) : onward + detour)) return trips[n].second;
+        bool const mending = hurt && (!leaving || recoveryPickup(item) || item.kind == PickupKind::Armor);
+        if ((rearming || mending) && back[exit.sector].cost != Unreachable && (poor || back[bot.sector].cost < std::max(60000., 1.5 * trips[n].first))) return trips[n].second;
     }
     return -1;
+}
+
+// The wounds of a boss don't heal, and it is of no use to keep an empty gun
+// pointed at it. Where are the best arms to go on with? They are also worth a trip
+// before a fight which can't be won with what is at hand.
+int bossArms(Snapshot const& world, BotState const& bot, std::vector<Route> const& paths)
+{
+    if (!world.duke || !world.coop || !bot.unsupported || !world.bossEncounter || bot.shrunk || bot.shielded || bot.jetpack) return -1;
+    auto const target = std::find_if(world.objectives.begin(), world.objectives.end(), [](Objective const& obj) { return obj.task == Task::Boss; });
+    if (target == world.objectives.end()) return -1;
+    double health = 4500.;
+    bool seen = false;
+    for (auto const& enemy : bot.threats)
+        if (enemy.id == target->sprite)
+        {
+            if (enemy.health > 0) health = enemy.health;
+            seen = enemy.visible;
+        }
+        else if (enemy.visible && enemy.miniboss) return -1;
+    auto const& boss = target->pos;
+    double const power = firepower(world, bot);
+    if (power >= (bot.bossFight || seen ? 150. : std::min(.8 * health, bot.fetching >= 0 ? 2500. : 2000.))) return -1;
+    double const range = distance(bot.pos, boss);
+    auto const exposed = [&](Pickup const& item) {
+        bool past = distance(item.pos, boss) < 2600.;
+        for (int at = item.sector, steps = 0; !past && at != bot.sector && at >= 0 && steps < 128; at = paths[at].previous, ++steps)
+            past = distance(paths[at].arrival, boss) < std::min(range, 2400.);
+        return past;
+    };
+    double best = 0.;
+    int choice = -1;
+    for (size_t i = 0; i < world.pickups.size(); ++i)
+    {
+        auto const& item = world.pickups[i];
+        if (!item.available || avoidingPickup(bot, item.sprite) || paths[item.sector].cost == Unreachable) continue;
+        if (item.kind != PickupKind::Weapon && item.kind != PickupKind::Ammo) continue;
+        int const kind = item.kindIndex, weapon = kind >= 0 && kind < int(world.weaponIds.size()) ? world.weaponIds[kind] : -1;
+        double shot = 0., box = 0.;
+        switch (kind)
+        {
+            case PISTOL_WEAPON__STATIC: shot = 5., box = 60.; break;
+            case SHOTGUN_WEAPON__STATIC: shot = 40., box = 400.; break;
+            case CHAINGUN_WEAPON__STATIC: shot = 6., box = 300.; break;
+            case RPG_WEAPON__STATIC: shot = 120., box = 600.; break;
+            case DEVISTATOR_WEAPON__STATIC: shot = 30., box = 450.; break;
+        }
+        if (weapon < 0 || shot <= 0. || bot.ammo[weapon] >= bot.maxAmmo[weapon] * (power < 150. ? 1. : .75)) continue;
+        bool const owned = bot.ownedWeapons & BIT(weapon);
+        if (item.kind == PickupKind::Weapon ? owned && item.weaponStays : !owned) continue;
+        // Ammunition collected earlier makes a gun all the more valuable.
+        double const gain = std::min(box + (owned ? 0. : shot * bot.ammo[weapon]), 2. * health);
+        double const trip = travel(paths, item.sector, item.pos);
+        if (trip > 120000. || exposed(item)) continue;
+        double const score = gain / (4000. + trip) * (item.sprite == bot.fetching ? 1.5 : 1.);
+        if (score <= best) continue;
+        best = score;
+        choice = int(i);
+    }
+    if (choice < 0) return -1;
+    // Never go where there is no way back from.
+    BotState there = bot;
+    there.sector = world.pickups[choice].sector;
+    there.pos = world.pickups[choice].pos;
+    return routes(world, there, false)[target->sector].cost != Unreachable ? choice : -1;
+}
+
+// With nothing better to heal with around, have a drink before the next fight,
+// or before going on to the next level.
+int chooseSpring(Snapshot const& world, BotState const& bot, int exit, std::vector<Route> const& paths, bool leaving)
+{
+    if (!world.duke || !bot.unsupported || bot.shrunk || world.springs.empty() || bot.discovered.size() != world.rooms.size()) return -1;
+    int const lacking = bot.maxHealth - bot.health;
+    if (lacking <= 0 || (!bot.thirsty && lacking < (leaving ? 15 : 40))) return -1;
+    double const range = leaving ? 40000. + lacking * 800. : bot.thirsty ? 30000. : lacking * 700.;
+    double nearest = range;
+    int best = -1;
+    for (size_t i = 0; i < world.springs.size(); ++i)
+    {
+        auto const& spring = world.springs[i];
+        if (std::find(bot.dryWells.begin(), bot.dryWells.end(), spring.sprite) != bot.dryWells.end()) continue;
+        if (paths[spring.sector].cost == Unreachable || (!bot.discovered[spring.sector] && !leaving && paths[spring.sector].cost > 14000.)) continue;
+        double const trip = travel(paths, spring.sector, spring.pos) + (spring.running ? 0. : 300.);
+        if (trip >= nearest) continue;
+        nearest = trip;
+        best = int(i);
+    }
+    if (best < 0 || nearest < 3000.) return best;
+    BotState there = bot;
+    there.sector = world.springs[best].sector;
+    there.pos = world.springs[best].pos;
+    auto const back = routes(world, there, false);
+    return back[exit].cost < 120000. && back[bot.sector].cost != Unreachable ? best : -1;
+}
+
+// A single crystal takes a battlelord out of the fight. If the shrinker lies
+// behind a door which a switch nearby opens, use that switch first.
+// Such doors often close again soon. Once the switch has been used, wait right in front of the door.
+Objective const* supplyLock(Snapshot const& world, BotState const& bot, Objective const* goal, std::vector<Route> const& paths, Doorstep& door, bool& hurry)
+{
+    constexpr double Detour = 20000.;
+    int const shrinker = world.weaponIds[SHRINKER_WEAPON__STATIC];
+    if (!world.duke || !bot.unsupported || bot.shrunk || world.bossEncounter || bot.health < 40
+        || (armed(bot, shrinker) && bot.ammo[shrinker] > 10)) return nullptr;
+    bool const owned = bot.ownedWeapons & BIT(shrinker);
+    // Without one, the next level is a lot harder. There is no hurry to get there.
+    bool const leaving = goal && (goal->task == Task::Exit || goal->task == Task::Button);
+    int const goalSector = goal ? goal->sector : bot.sector;
+    auto const usedAt = [&](int tag) {
+        return std::find_if(bot.usedControls.begin(), bot.usedControls.end(), [&](auto const& entry) { return entry.first == tag; }); };
+    if (bot.doorstep.tag)
+    {
+        door = bot.doorstep;
+        auto const lately = usedAt(door.tag);
+        hurry = lately != bot.usedControls.end() && world.tick - lately->second < 5 * TickRate && paths[door.sector].cost < Detour
+            && std::none_of(world.pickups.begin(), world.pickups.end(), [&](Pickup const& item) {
+                return item.available && item.kindIndex == SHRINKER_WEAPON__STATIC && item.kind == (owned ? PickupKind::Ammo : PickupKind::Weapon)
+                    && paths[item.sector].cost < Detour; });
+        if (hurry) return nullptr;
+    }
+    for (auto const& item : world.pickups)
+    {
+        if (!item.available || item.kindIndex != SHRINKER_WEAPON__STATIC || item.kind != (owned ? PickupKind::Ammo : PickupKind::Weapon)
+            || paths[item.sector].cost != Unreachable || avoidingPickup(bot, item.sprite)) continue;
+        // Look for the way out of the closet, with at most one lock on it.
+        std::vector<int> inside{ item.sector };
+        int lock = 0, outside = -1;
+        bool shuts = false, tangled = false;
+        Portal const* entrance = nullptr;
+        for (size_t n = 0; n < inside.size() && inside.size() < 12 && outside < 0; ++n)
+            for (auto const& portal : world.rooms[inside[n]].portals)
+            {
+                auto const& next = world.rooms[portal.destination];
+                if (portal.rise > bot.step || portal.blocker >= 0 || std::find(inside.begin(), inside.end(), portal.destination) != inside.end()) continue;
+                if (next.damaging || next.severeHazard || next.deepPit) continue;
+                if (portal.controlTag)
+                {
+                    tangled |= lock && lock != portal.controlTag;
+                    lock = portal.controlTag;
+                    shuts |= next.shuts;
+                }
+                if (paths[portal.destination].cost != Unreachable)
+                {
+                    outside = portal.destination;
+                    entrance = &portal;
+                    break;
+                }
+                inside.push_back(portal.destination);
+            }
+        if (outside < 0 || !lock || tangled) continue;
+        auto const lately = usedAt(lock);
+        if (lately != bot.usedControls.end())
+        {
+            auto const uses = std::find_if(bot.controlUses.begin(), bot.controlUses.end(), [&](auto const& entry) { return entry.first == lock; });
+            uint32_t const age = world.tick - lately->second;
+            // Try again if it had shut before the bot got there, but not forever.
+            if (age < (uses != bot.controlUses.end() && uses->second < 4 ? 8 * TickRate : 2 * ControlRestTicks)) continue;
+        }
+        // Don't get locked in.
+        auto const opens = [&](Objective const& control) { return control.tag == lock && (control.task == Task::Switch || control.task == Task::Trigger); };
+        if (shuts && std::none_of(world.objectives.begin(), world.objectives.end(), [&](Objective const& control) {
+                return opens(control) && std::find(inside.begin(), inside.end(), control.sector) != inside.end(); })) continue;
+        Objective const* nearest = nullptr;
+        double least = owned ? Detour : leaving ? 3. * Detour : 1.5 * Detour;
+        for (auto const& control : world.objectives)
+        {
+            if (!opens(control) || (control.access & ~bot.accessMask)
+                || std::find(bot.avoidObjectives.begin(), bot.avoidObjectives.end(), control.sprite) != bot.avoidObjectives.end()) continue;
+            double const trip = travel(paths, control.sector, control.pos);
+            if (trip < least) least = trip, nearest = &control;
+        }
+        if (!nearest || (goal && nearest->sprite == goal->sprite)) continue;
+        BotState there = bot;
+        there.sector = nearest->sector;
+        there.pos = nearest->aim;
+        auto const onward = routes(world, there, false);
+        if (onward[outside].cost < Detour && onward[goalSector].cost < paths[goalSector].cost + (owned ? 2. : 4.) * Detour)
+        {
+            door = { lock, outside, entrance->arrival };
+            return nearest;
+        }
+    }
+    return nullptr;
+}
+
+// The nearest room within reach which the bot has not been in yet. Without
+// teammates, nobody else is going to find the way on.
+int unseenRoom(Snapshot const& world, BotState const& bot, std::vector<Route> const& paths)
+{
+    if (!world.duke || !world.coop || !bot.unsupported || bot.shrunk || bot.discovered.size() != world.rooms.size()) return -1;
+    int nearest = -1;
+    double least = Unreachable;
+    for (size_t i = 0; i < world.rooms.size(); ++i)
+    {
+        auto const& room = world.rooms[i];
+        auto const& path = paths[i];
+        if (bot.discovered[i] || int(i) == bot.sector || !path.first || path.activation || path.crossesSlime || path.injury
+            || room.damaging || room.severeHazard || room.deepPit || room.moving) continue;
+        double const cost = path.cost * (int(i) == bot.headingFor ? .7 : 1.);
+        if (cost >= least) continue;
+        least = cost;
+        nearest = int(i);
+    }
+    return nearest;
+}
+
+// Every station has a switch to call the train, which tells where a ride ends.
+// What is there to do at that end, or further along on other trains?
+struct Outlook
+{
+    int known = -1; // How far along the way of the previous lives it leads.
+    int rides = 0;
+    bool news = false; // A room to see or a control to use for the first time.
+};
+
+Outlook rideOutlook(Snapshot const& world, BotState const& bot, Objective const& ride)
+{
+    struct Leg
+    {
+        int tag;
+        vec3_t from;
+        int rides;
+    };
+    Outlook outlook;
+    std::vector<Leg> legs{ { ride.tag, ride.aim, 1 } };
+    auto const boards = [](Objective const& obj) {
+        return obj.gate == GateUse::CallTrain || obj.gate == GateUse::AwaitTrain || obj.gate == GateUse::Disembark; };
+    for (size_t i = 0; i < legs.size() && i < 6; ++i)
+    {
+        auto const leg = legs[i];
+        auto const station = std::find_if(world.objectives.begin(), world.objectives.end(), [&](Objective const& obj) {
+            return obj.tag == leg.tag && boards(obj) && world.rooms[obj.sector].train < 0 && distance(obj.aim, leg.from) > 4500.; });
+        if (station == world.objectives.end()) continue;
+        BotState there = bot;
+        there.sector = station->sector;
+        there.pos = station->pos;
+        auto const paths = routes(world, there, false);
+        if (int const room = knownWayOn(world, there, paths); room >= 0 && bot.discovered[room] > outlook.known)
+        {
+            outlook.known = bot.discovered[room];
+            outlook.rides = leg.rides;
+        }
+        for (auto const& obj : world.objectives)
+        {
+            if (paths[obj.sector].cost == Unreachable) continue;
+            if (boards(obj))
+            {
+                if (std::none_of(legs.begin(), legs.end(), [&](Leg const& other) { return other.tag == obj.tag; }))
+                    legs.push_back({ obj.tag, obj.aim, leg.rides + 1 });
+                continue;
+            }
+            if (outlook.news || obj.priority == RecallPlatform
+                || std::find(bot.avoidObjectives.begin(), bot.avoidObjectives.end(), obj.sprite) != bot.avoidObjectives.end()) continue;
+            outlook.news = obj.task == Task::Exit || obj.task == Task::Button || obj.task == Task::Boss
+                || (obj.task == Task::Card && !(obj.access & bot.accessMask))
+                || (obj.task == Task::Switch && !(obj.access & ~bot.accessMask) && obj.gate != GateUse::RideTrain
+                    && std::none_of(bot.usedControls.begin(), bot.usedControls.end(), [&](auto const& entry) { return entry.first == obj.tag; }));
+        }
+        outlook.news |= unseenRoom(world, there, paths) >= 0;
+    }
+    return outlook;
 }
 
 Objective const* chooseObjective(Snapshot const& world, BotState const& bot, std::vector<Route> const& paths)
 {
     Objective const* best = nullptr;
     double bestCost = Unreachable;
-    bool checkedTunnels = false, needShrinker = false;
+    bool checkedTunnels = false, needShrinker = false, revisit = false;
+    bool const unseen = unseenRoom(world, bot, paths) >= 0;
+    // While small, do what a grown player cannot do. The rest can wait.
+    std::vector<Route> grown;
+    if (bot.unsupported && bot.shrunk && bot.shrunkFor > 0)
+    {
+        BotState tall = bot;
+        tall.shrunk = false;
+        tall.shrunkFor = -1;
+        grown = routes(world, tall, false);
+        int const known = knownWayOn(world, bot, paths);
+        revisit = known >= 0 && grown[known].cost == Unreachable;
+    }
     // Leave the controls which have done their job until the bot has caught up.
     bool const retracing = knownWayOn(world, bot, paths) >= 0 || (bot.furthest < bot.known && bot.lostWay < 20 * TickRate
         && std::any_of(bot.avoidPortals.begin(), bot.avoidPortals.end(), [](int portal) { return portal >= 0; }));
@@ -1815,11 +2797,20 @@ Objective const* chooseObjective(Snapshot const& world, BotState const& bot, std
                 auto const age = world.tick - used->second;
                 // What was opened in an earlier life may have closed since.
                 bool const undone = bot.unsupported && !retracing && bot.furthest < bot.known && age > bot.age;
-                // A lift sent the wrong way has to be called again.
-                bool const lift = bot.unsupported && bot.idle && age > 8 * TickRate
-                    && std::any_of(world.rooms.begin(), world.rooms.end(), [&](Room const& room) {
-                        return room.activatorTag == obj.tag && !room.moving && std::abs(room.floorTravel) > JumpRise; });
-                if (retracing || (age < ControlRestTicks && !undone && !lift)) continue;
+                // A lift sent the wrong way has to be called again. One within
+                // reach may be what the bot stands on, like a flight of steps.
+                bool lift = false, away = false;
+                if (bot.unsupported && bot.idle && age > 8 * TickRate)
+                    for (size_t i = 0; i < world.rooms.size(); ++i)
+                    {
+                        auto const& room = world.rooms[i];
+                        if (room.activatorTag != obj.tag || room.moving || std::abs(room.floorTravel) <= JumpRise) continue;
+                        lift = true;
+                        away |= paths[i].cost == Unreachable;
+                    }
+                if (lift && !away) cost += 30000.;
+                if (retracing || (age < (obj.shut && bot.unsupported ? 10 * TickRate : ControlRestTicks) && !undone && !lift)) continue;
+                if (!undone && !lift && unseen) continue;
                 if (age < 4 * ControlRestTicks && !undone) cost += 40000.;
             }
         }
@@ -1843,7 +2834,9 @@ Objective const* chooseObjective(Snapshot const& world, BotState const& bot, std
         if (obj.gate == GateUse::LeaveTurntable && (world.guardedExit || world.rooms[obj.sector].activatorTag != obj.tag
             || paths[obj.sector].cost > 7200.)) continue;
         if (obj.gate == GateUse::AwaitExit && cost > 6000.) continue;
-        if (obj.gate == GateUse::RideTrain && obj.tag == bot.lastTrain) continue;
+        bool const train = obj.gate == GateUse::RideTrain || obj.gate == GateUse::CallTrain;
+        Outlook const outlook = train && bot.unsupported && cost != Unreachable ? rideOutlook(world, bot, obj) : Outlook{};
+        if (obj.gate == GateUse::RideTrain && obj.tag == bot.lastTrain && (outlook.known < 0 || bot.alighting)) continue;
         if (obj.gate == GateUse::Disembark && (obj.tag != bot.lastTrain || world.rooms[bot.sector].train < 0)) continue;
         if (obj.task == Task::Jetpack)
         {
@@ -1857,9 +2850,15 @@ Objective const* chooseObjective(Snapshot const& world, BotState const& bot, std
         }
         // A ride which has not led to anything new is a last resort, and then
         // the train which was taken longest ago comes first.
-        if (obj.gate == GateUse::RideTrain || obj.gate == GateUse::CallTrain)
+        // Go straight back to where the previous life has ended.
+        // But if it hasn't got any further since the last ride there, that isn't the way.
+        bool const vain = std::any_of(bot.rides.begin(), bot.rides.end(), [&](auto const& ride) {
+            return ride.first == obj.tag && int32_t(ride.second - bot.gainedAt) > 0; });
+        if (outlook.known >= 0 && !vain) cost -= 60000. * outlook.known / std::max(1, bot.known) / outlook.rides;
+        else if (train)
             for (auto const& ride : bot.rides)
-                if (ride.first == obj.tag) cost += 60000. + 100000. * TickRate / (TickRate + double(world.tick - ride.second));
+                if (ride.first == obj.tag)
+                    cost += (outlook.news ? .5 : 1.) * (60000. + 100000. * TickRate / (TickRate + double(world.tick - ride.second)));
         cost -= obj.priority;
         if (obj.task == Task::Exit || obj.task == Task::Button || obj.task == Task::Boss) cost -= 100000.;
         else if (obj.task == Task::Switch && obj.access) cost -= 80000.;
@@ -1867,7 +2866,12 @@ Objective const* chooseObjective(Snapshot const& world, BotState const& bot, std
         else if (obj.task == Task::Supply)
         {
             double const range = obj.priority == CrackSupply ? 32000. : obj.priority == ChargeSupply ? 60000. : 18000.;
-            if (!bot.unsupported || bot.shrunk || cost + obj.priority > range) continue;
+            // Go a long way for them if there is a cracked wall to open.
+            bool const far = obj.priority == CrackSupply && cost != Unreachable && cost + obj.priority > range
+                && std::any_of(world.objectives.begin(), world.objectives.end(), [&](Objective const& next) {
+                    return next.task == Task::Crack && next.priority && paths[next.sector].cost != Unreachable; });
+            if (!bot.unsupported || bot.shrunk || (cost + obj.priority > range && !far)) continue;
+            if (far) cost += obj.priority;
             int const weapon = world.weaponIds[obj.tag];
             if (obj.priority == ChargeSupply)
             {
@@ -1923,6 +2927,11 @@ Objective const* chooseObjective(Snapshot const& world, BotState const& bot, std
         else if (obj.task == Task::Charge)
         {
             if (cost == Unreachable || bot.shrunk || !hasBullets(world, bot)) continue;
+            // This is no time to meet a small boss with a pistol in hand.
+            if (bot.unsupported && armed(bot, world.weaponIds[SHRINKER_WEAPON__STATIC])
+                && std::any_of(bot.threats.begin(), bot.threats.end(), [&](Threat const& enemy) {
+                    return enemy.miniboss && enemy.health > 0 && !enemy.shrunk && !enemy.shrinking && distance(enemy.pos, obj.pos) < 4000.; }))
+                cost += 30000.;
         }
         else if (obj.task == Task::Shrinker)
         {
@@ -1935,25 +2944,32 @@ Objective const* chooseObjective(Snapshot const& world, BotState const& bot, std
                 auto const tunnels = routes(world, small, false);
                 needShrinker = std::any_of(world.objectives.begin(), world.objectives.end(), [&](Objective const& next) {
                     return next.task != Task::Shrinker && paths[next.sector].cost == Unreachable && tunnels[next.sector].cost != Unreachable;
-                }) || (!retracing && knownWayOn(world, bot, tunnels) >= 0);
+                });
+                // Look everywhere else before going back to a known place.
+                revisit = !needShrinker && !retracing && (!bot.unsupported || !unseen) && knownWayOn(world, bot, tunnels) >= 0;
                 checkedTunnels = true;
             }
-            if (!needShrinker) continue;
+            if (!needShrinker && !revisit) continue;
             // Catch the ray near the entrance to the low passage. Crossing
             // the room after shrinking can use up most of the effect.
             double approach = Unreachable;
             for (auto const& edge : world.rooms[obj.sector].portals)
                 if (edge.passage == Passage::Shrunk)
                     approach = std::min(approach, distance(edge.pos, obj.pos));
-            cost += 2. * std::min(approach, 4096.) - 45000.;
+            cost += 2. * std::min(approach, 4096.) + (needShrinker || !bot.unsupported ? -45000. : 30000.);
         }
         else if (obj.task == Task::Trigger) cost -= 16000.;
+        // Two of them can be about as far away. Don't go back and forth.
+        // While small, there is no time at all for that.
+        if (bot.unsupported && obj.sprite >= 0 && obj.sprite == bot.lastObjective) cost -= bot.shrunk ? 60000. : 5000.;
+        if (!grown.empty() && cost != Unreachable && unsigned(obj.sector) < grown.size() && grown[obj.sector].cost == Unreachable) cost -= 45000.;
         if (cost < bestCost)
         {
             best = &obj;
             bestCost = cost;
         }
     }
+    if (revisit && best && !grown.empty() && unsigned(best->sector) < grown.size() && grown[best->sector].cost != Unreachable) return nullptr;
     return best;
 }
 
@@ -2010,6 +3026,11 @@ bool followWalkway(Snapshot const& world, BotState const& bot, Portal const& edg
     return true;
 }
 
+bool dangerNearby(BotState const& bot, Threat const& enemy)
+{
+    return enemy.health > 0 && !enemy.dormant && !enemy.shrunk && !enemy.egg && (enemy.visible || distance(bot.pos, enemy.pos) < 7000.);
+}
+
 // A boss kills anyone within its reach. Backing away from it ends in a corner,
 // so run for the place furthest from it which the bot can get to first. If the
 // boss has cut off every way out, slip past it at the widest berth. It stops to
@@ -2020,8 +3041,8 @@ bool fleeFrom(Snapshot const& world, BotState const& bot, Threat const& boss, st
     double const range = distance(bot.pos, boss.pos);
     // Leave a dead end well before the boss gets to its entrance.
     if (world.circuits.empty()) return false;
-    bool const cornered = !world.circuits[bot.sector];
-    if (range > (cornered ? 9000. : 5500.)) return false;
+    bool const cornered = confinement(world, bot.sector, bot.pos) > 1000;
+    if (range > (cornered ? world.ground ? 13000. : 9000. : 5500.)) return false;
     double best = -Unreachable;
     for (auto const& spot : world.openSpots)
     {
@@ -2039,9 +3060,10 @@ bool fleeFrom(Snapshot const& world, BotState const& bot, Threat const& boss, st
         double const passing = std::hypot(bot.pos.x + dx * at - boss.pos.x, bot.pos.y + dy * at - boss.pos.y);
         bool const clear = trip < gap && passing >= std::min(range * .85, 2600.);
         if (passing < std::min(range, StompReach)) continue;
-        if (range > 5500. && (!clear || !world.circuits[spot.first])) continue;
+        int const way = confinement(world, spot.first, pos);
+        if (range > 5500. && (!clear || way)) continue;
         double const score = !clear ? passing - 100000.
-            : std::min(gap, 14000.) - .4 * trip - (world.circuits[spot.first] ? 0. : 20000.)
+            : std::min(gap, 14000.) - .4 * trip - (way > 1000 ? 20000. : way ? 4000. : 0.)
                 // Changing course all the time gets the bot nowhere.
                 + (bot.fleeing && distance(pos, bot.bossRefuge) < 1. ? 4000. : 0.);
         if (score <= best) continue;
@@ -2050,6 +3072,82 @@ bool fleeFrom(Snapshot const& world, BotState const& bot, Threat const& boss, st
         goalSector = spot.first;
     }
     return best > -Unreachable;
+}
+
+// Which way to run from a boss which comes after the player all the time? Look for
+// the route which keeps the greatest distance to it on the whole way, also past it
+// along a wall, and ends far from it. Returns -1 if there is none.
+int evade(Snapshot const& world, BotState const& bot, Threat const& boss, vec3_t& goal)
+{
+    constexpr double Pace = 145., BossPace = 100., Deadly = 1500., Wide = 2800., Longest = 14000.;
+    if (!world.ground || world.ground->ways.empty()) return -1;
+    auto const& ground = *world.ground;
+    int const cells = ground.width * ground.height;
+    auto const middle = [&](int cell) {
+        return vec3_t{ ground.x + (cell % ground.width) * BossGround::Cell + BossGround::Cell / 2, ground.y + (cell / ground.width) * BossGround::Cell + BossGround::Cell / 2, bot.pos.z }; };
+    int start = -1;
+    double nearest = 700.;
+    for (int j = -1; j <= 1; ++j)
+        for (int i = -1; i <= 1; ++i)
+        {
+            int const column = (bot.pos.x - ground.x) / BossGround::Cell + i, row = (bot.pos.y - ground.y) / BossGround::Cell + j;
+            if (column < 0 || row < 0 || column >= ground.width || row >= ground.height || ground.exits[row * ground.width + column] < 0) continue;
+            double const range = distance(middle(row * ground.width + column), bot.pos);
+            if (range < nearest) nearest = range, start = row * ground.width + column;
+        }
+    if (start < 0) return -1;
+    struct Label { double room, length, x, y; int from; };
+    std::vector<Label> labels(cells, { -1., 0., 0., 0., -1 });
+    std::vector<bool> done(cells);
+    std::priority_queue<std::pair<double, int>> queue;
+    labels[start] = { std::min(Wide, distance(bot.pos, boss.pos)), 0., double(boss.pos.x), double(boss.pos.y), -1 };
+    queue.push({ labels[start].room, start });
+    double best = -Unreachable;
+    int end = -1;
+    while (!queue.empty())
+    {
+        int const cell = queue.top().second;
+        queue.pop();
+        if (done[cell]) continue;
+        done[cell] = true;
+        auto const here = labels[cell];
+        vec3_t const pos = middle(cell);
+        double const gap = std::hypot(here.x - pos.x, here.y - pos.y);
+        if (here.length > 1500.)
+        {
+            double const score = 4. * here.room + std::min(gap, 9000.) - .15 * here.length - (ground.exits[cell] > 1000 ? 5000. : ground.exits[cell] ? 1500. : 0.)
+                + (bot.fleeing && distance(pos, bot.bossRefuge) < 1200. ? 1500. : 0.);
+            if (score > best) best = score, end = cell;
+        }
+        if (here.length > Longest) continue;
+        for (int d = 0; d < 4; ++d)
+        {
+            if (!(ground.ways[cell] & (1 << d))) continue;
+            int const next = cell + Along[d] * ground.width + Across[d];
+            if (done[next]) continue;
+            vec3_t const to = middle(next);
+            // The boss follows wherever the player goes.
+            Label label = here;
+            label.length += BossGround::Cell;
+            label.from = cell;
+            double const range = std::max(1., std::hypot(to.x - here.x, to.y - here.y)), step = std::min(range, BossPace * BossGround::Cell / Pace);
+            label.x += (to.x - here.x) / range * step;
+            label.y += (to.y - here.y) / range * step;
+            label.room = std::min(here.room, range - step);
+            // Getting away from it is all right, no matter how close it is right now.
+            if (label.room < Deadly && std::hypot(to.x - boss.pos.x, to.y - boss.pos.y) < distance(bot.pos, boss.pos) + 100.) continue;
+            if (label.room <= labels[next].room + (label.length < labels[next].length ? -1. : 1.)) continue;
+            labels[next] = label;
+            queue.push({ label.room - .01 * label.length, next });
+        }
+    }
+    if (end < 0) return -1;
+    goal = middle(end);
+    // Head for a point a little further along the way.
+    std::vector<int> way;
+    for (int cell = end; cell >= 0; cell = labels[cell].from) way.push_back(cell);
+    int const ahead = std::max(0, int(way.size()) - 1 - 3);
+    return direction(bot.pos, middle(way[ahead]));
 }
 
 // A boss shoots where the player has just been, so run across its line of fire
@@ -2073,7 +3171,7 @@ int laneFromBoss(Snapshot const& world, BotState const& bot, Threat const& boss,
         double score = across + .8 * (std::min(gap, standOff) - std::min(range, standOff)) - .5 * std::max(0., gap - standOff - 2000.);
         if (drift > 24.) score += 5. * ((double(end.x) - bot.pos.x) * bot.drift.x + (double(end.y) - bot.pos.y) * bot.drift.y) / run;
         int const sect = bot.laneEnds[i];
-        if (!world.circuits.empty() && world.circuits[bot.sector] && validSector(sect) && !world.circuits[sect]) score -= 2500.;
+        if (confinement(world, sect, end) > confinement(world, bot.sector, bot.pos) + 800) score -= 2500.;
         if (validSector(sect) && world.rooms[sect].damaging) score -= 3000.;
         else if (world.rooms[bot.sector].damaging) score += 3000. - run; // The shortest way off it.
         if (score > best) best = score, chosen = i * 2048 / Directions;
@@ -2083,12 +3181,12 @@ int laneFromBoss(Snapshot const& world, BotState const& bot, Threat const& boss,
 
 // Would a player starting to run now get from one point to another without
 // being touched by the blades? Staying put for a while is a run to nowhere.
-bool betweenBlades(Carousel const& carousel, vec3_t from, vec3_t const& to, vec3_t const& drift, int ticks, double clearance = 235.)
+bool betweenBlades(Carousel const& carousel, vec3_t from, vec3_t const& to, vec3_t const& drift, int ticks, double clearance = 235., int start = 0)
 {
     constexpr double Friction = .8123, RunSpeed = 150.;
     double const length = distance(from, to);
     double const x = length > 1. ? (double(to.x) - from.x) / length : 0., y = length > 1. ? (double(to.y) - from.y) / length : 0.;
-    if (length > 1. && std::any_of(carousel.walls.begin(), carousel.walls.end(), [&](std::pair<vec3_t, vec3_t> const& line) {
+    if (length > 1. && std::any_of(carousel.walls.begin(), carousel.walls.end(), [&](Carousel::Side const& line) {
             // Either end may be next to a wall, but not the way in between.
             for (double along = 200.; along < length - 200.; along += 100.)
                 if (segmentDistance(line.first, line.second, from.x + x * along, from.y + y * along) < 170.) return true;
@@ -2101,7 +3199,7 @@ bool betweenBlades(Carousel const& carousel, vec3_t from, vec3_t const& to, vec3
         for (auto const& blade : carousel.blades)
         {
             // Turn the player the other way instead of the whole blade.
-            int const back = normalizeAngle(-blade.turn * tick);
+            int const back = normalizeAngle(-blade.turn * (tick + start));
             double const c = sintable[(back + 512) & 2047] / 16384., d = sintable[back & 2047] / 16384.;
             double const u = double(pos.x) - blade.pivot.x, v = double(pos.y) - blade.pivot.y;
             double const px = blade.pivot.x + u * c - v * d, py = blade.pivot.y + v * c + u * d;
@@ -2219,6 +3317,10 @@ bool passCarousel(Snapshot const& world, BotState const& bot, Portal const& edge
         for (auto const& portal : portals)
             if (beside(portal) && distance(portal.seam, middle) < nearest) nearest = distance(portal.seam, middle), exit = &portal;
     }
+    // The edge of a pedestal is no wall to someone who gets down from there, or up.
+    Carousel open = *carousel;
+    open.walls.erase(std::remove_if(open.walls.begin(), open.walls.end(), [&](Carousel::Side const& side) {
+        return side.beyond >= 0 && (side.beyond == bot.sector || side.beyond == exit->destination); }), open.walls.end());
     // Line up with the way in, a step back from where the blades reach.
     vec3_t back = bot.pos;
     double shortest = Unreachable;
@@ -2299,10 +3401,50 @@ bool passCarousel(Snapshot const& world, BotState const& bot, Portal const& edge
         plan.move = direction(bot.pos, stand);
         return true;
     }
+    // The blades come round again and again. What doesn't work from one place
+    // during a whole turn never will. Find out where and when it does.
+    double tight = 235.;
+    if (!inside && !betweenBlades(open, bot.pos, exit->arrival, bot.drift, 0))
+    {
+        constexpr int Longest = 512, Step = 4;
+        std::vector<vec3_t> spots{ back };
+        for (auto const& entry : world.rooms[bot.sector].portals)
+        {
+            if (entry.passage != Passage::Walk || entry.destination != edge.destination) continue;
+            double const width = std::hypot(double(entry.span.x), double(entry.span.y));
+            for (double along : { -1., -.5, 0., .5, 1. })
+            {
+                double const reach = along * std::max(0., width - 170.) / std::max(1., width);
+                vec3_t const pos{ entry.seam.x + int(entry.span.x * reach), entry.seam.y + int(entry.span.y * reach), bot.pos.z };
+                double const trip = std::max(1., distance(pos, exit->arrival));
+                spots.push_back({ pos.x + int((double(pos.x) - exit->arrival.x) * 260. / trip), pos.y + int((double(pos.y) - exit->arrival.y) * 260. / trip), pos.z });
+            }
+        }
+        int soonest = INT32_MAX;
+        for (double clearance : { 235., 205., 180. })
+        {
+            for (auto const& spot : spots)
+            {
+                double const walk = distance(bot.pos, spot);
+                for (int start = (walk < 40. ? 0 : 6 + int(walk / 90.)); start < std::min(soonest, Longest); start += Step)
+                {
+                    if (!betweenBlades(open, spot, exit->arrival, {}, 0, clearance, start)) continue;
+                    soonest = start;
+                    back = spot;
+                    tight = clearance;
+                    break;
+                }
+            }
+            if (soonest != INT32_MAX) break;
+        }
+        // Whoever starts there won't stand on that spot exactly.
+        if (soonest != INT32_MAX) tight = std::max(172., tight - 10.);
+    }
     // Being caught in the middle is worse than taking a small risk.
-    if ((inside || distance(bot.pos, back) < 160.) && betweenBlades(*carousel, bot.pos, exit->arrival, bot.drift, 0))
+    if ((inside || distance(bot.pos, back) < 160.) && betweenBlades(open, bot.pos, exit->arrival, bot.drift, 0, tight))
     {
         plan.approach = exit->arrival;
+        plan.jump = inside && exit->rise > bot.step && bot.grounded && distance(bot.pos, exit->arrival) < 700.;
         plan.sprint = true;
         plan.move = plan.look = direction(bot.pos, plan.approach);
         return true;
@@ -2343,12 +3485,46 @@ bool passCarousel(Snapshot const& world, BotState const& bot, Portal const& edge
     return false;
 }
 
+// The middle of a wide opening can be far out of the way. Cross it where the
+// straight line to the next stop does.
+vec3_t straightThrough(Snapshot const& world, BotState const& bot, Portal const& edge, vec3_t const& next)
+{
+    constexpr double Margin = 300.;
+    auto const& beyond = world.rooms[edge.destination];
+    double const sx = edge.span.x, sy = edge.span.y, half = std::hypot(sx, sy);
+    if (half < 500. || edge.passage != Passage::Walk || std::abs(edge.rise) > bot.step || edge.blocker >= 0 || edge.controlTag || edge.narrow || edge.moving
+        || edge.walkway >= 0 || edge.hop || edge.crawl || edge.lowEntry || edge.pool >= 0 || bot.stuck >= 3 || !bot.grounded || bot.surfaceWater || bot.underwater
+        || beyond.damaging || beyond.severeHazard || beyond.moving || beyond.hazardRim || beyond.deepPit || world.rooms[bot.sector].damaging
+        || world.rooms[bot.sector].hazardRim) return edge.pos;
+    double const dx = double(next.x) - bot.pos.x, dy = double(next.y) - bot.pos.y;
+    double const x = double(edge.pos.x) - bot.pos.x, y = double(edge.pos.y) - bot.pos.y, slope = dx * sy - dy * sx;
+    // Next to the opening, on the far side of it, or along it?
+    double const at = std::abs(slope) < 1. ? 0. : clamp((x * dy - y * dx) / slope, -1. + Margin / half, 1. - Margin / half);
+    vec3_t const spot{ edge.pos.x + int(sx * at), edge.pos.y + int(sy * at), edge.pos.z };
+    return clearWalk(bot, bot.pos, spot, true) ? spot : edge.pos;
+}
+
+// The next few doorways on the way to a room.
+void lookAhead(std::vector<Route> const& paths, BotState const& bot, int goalSector, Plan& plan)
+{
+    std::vector<vec3_t> legs;
+    for (int room = goalSector; size_t(room) < paths.size() && room != bot.sector && paths[room].first && legs.size() < paths.size(); room = paths[room].previous)
+        legs.push_back(paths[room].arrival);
+    plan.wayLength = 0;
+    while (!legs.empty() && plan.wayLength < int(plan.way.size()))
+    {
+        plan.way[plan.wayLength++] = legs.back();
+        legs.pop_back();
+    }
+}
+
 Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimedPickups)
 {
     auto const& bot = world.players[slot];
     Plan plan;
     plan.token = bot.token;
     plan.tick = world.tick;
+    plan.doorstep = bot.doorstep;
     if (bot.health <= 0 || bot.down || bot.out)
     {
         plan.respawn = !bot.out;
@@ -2429,14 +3605,19 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
         }
     }
     // Loot or a fight must not lead over the edge of a narrow walkway.
-    if (bot.crossing >= 0 && int32_t(bot.crossingUntil - world.tick) > 0)
+    // But don't walk into the fire of a battlelord on it either.
+    bool const underPressure = world.coop && ((bot.holdout.active && !bot.holdout.reached) || (bot.duel.active && !bot.duel.stepOut));
+    if (bot.crossing >= 0 && int32_t(bot.crossingUntil - world.tick) > 0 && !underPressure)
         for (auto const& edge : room.portals)
             if (edge.walkway >= 0 && edge.destination == bot.crossing && followWalkway(world, bot, edge, plan))
             {
                 plan.crossingUntil = bot.crossingUntil;
                 return plan;
             }
-    if (bot.exiting)
+    // The time runs out wherever the players are, so don't stay with those who shoot.
+    bool const outlasting = bot.unsupported && bot.exitIn > 40 && !bot.shrunk && !bot.underwater
+        && std::any_of(bot.threats.begin(), bot.threats.end(), [&](Threat const& enemy) { return dangerNearby(bot, enemy); });
+    if (bot.exiting && !outlasting)
     {
         // Stay under cover during a timed exit. Dying can cancel it.
         plan.move = plan.look = bot.angle;
@@ -2473,7 +3654,8 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
     bool const needRockets = soloBoss && bot.ammo[world.weaponIds[RPG_WEAPON__STATIC]] < 20;
     // When the exit or its platform control is within a short run, keep
     // advancing under fire instead of stopping to clear every enemy.
-    auto const directPaths = routes(world, bot, escaping);
+    Entrances ways;
+    auto const directPaths = routes(world, bot, escaping, {}, world.duke && world.coop && bot.unsupported ? &ways : nullptr);
     auto const finishing = [&](Objective const& obj) {
         return (obj.gate == GateUse::RaiseExit || obj.gate == GateUse::AwaitExit
                 || (obj.task == Task::Button && world.rooms[obj.sector].floorTravel))
@@ -2481,6 +3663,30 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
     };
     vec3_t refuge{};
     int refugeSector = -1; // Where to run from a boss closing in.
+    if (outlasting)
+    {
+        double best = -Unreachable;
+        for (size_t n = 0; n < directPaths.size(); ++n)
+        {
+            auto const& path = directPaths[n];
+            if (!path.first || path.cost > 14000. || path.activation || path.crossesSlime || path.injury || world.rooms[n].damaging || world.rooms[n].severeHazard
+                || world.rooms[n].water || path.first->passage == Passage::Door) continue;
+            double gap = 9000., passing = 3000.;
+            for (auto const& enemy : bot.threats)
+            {
+                if (!dangerNearby(bot, enemy)) continue;
+                gap = std::min(gap, distance(enemy.pos, path.arrival));
+                if (distance(bot.pos, path.first->pos) > 100.) passing = std::min(passing, segmentDistance(bot.pos, path.first->pos, enemy.pos.x, enemy.pos.y));
+            }
+            double const score = gap + passing - .2 * path.cost + (bot.fleeing && distance(path.arrival, bot.bossRefuge) < 1. ? 2500. : 0.);
+            if (score <= best) continue;
+            best = score;
+            refuge = path.arrival;
+            refugeSector = int(n);
+        }
+        plan.fleeing = refugeSector >= 0;
+        plan.refuge = refuge;
+    }
     int const pipebomb = world.weaponIds[HANDBOMB_WEAPON__STATIC];
     bool const urgent = bot.fuse && !leavingDanger;
     if (bot.unsupported && bot.inFlight && !urgent && bot.mine.sprite >= 0 && bot.mine.planned && !bot.mine.dash && !bot.mine.lift)
@@ -2505,6 +3711,12 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             plan.look = plan.move = bot.angle;
             plan.precise = true;
             plan.approach = bot.pos;
+            // Come down first. There is nowhere to run to while flying.
+            if (bot.jetpack && !bot.windingUp && !room.severeHazard)
+            {
+                plan.climb = 0;
+                plan.toggleJetpack = true;
+            }
             if (room.lift)
             {
                 plan.open = !room.moving;
@@ -2580,7 +3792,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             return plan;
         }
     }
-    if (bot.barricade.sprite >= 0 && !leavingDanger && bot.grounded && !bot.shrunk && std::none_of(bot.threats.begin(), bot.threats.end(),
+    if (bot.barricade.sprite >= 0 && !leavingDanger && bot.grounded && !bot.shrunk && !bot.holdout.active && !bot.duel.active && std::none_of(bot.threats.begin(), bot.threats.end(),
             [&](Threat const& t) { return t.visible && !t.shrunk && distance(bot.pos, t.pos) < 9000.; }))
     {
         auto const& job = bot.barricade;
@@ -2609,19 +3821,29 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
     }
     // Getting off a hot floor must not lead right up to the boss.
     bool const hotFloor = bot.unsupported && bot.bossNearby && leavingDanger && !room.severeHazard;
-    if (world.coop && (!leavingDanger || hotFloor) && !bot.shrunk && !bot.shielded)
+    int const arms = soloBoss && !leavingDanger ? bossArms(world, bot, directPaths) : -1;
+    // A battlelord does a lot more harm than a few steps through slime.
+    bool const retreating = bot.holdout.active && bot.holdout.distant && !bot.holdout.reached && !room.severeHazard;
+    bool const diving = bot.depths >= 0 && directPaths[bot.depths].cost != Unreachable && !room.severeHazard;
+    if (diving)
+    {
+        refuge = bot.depthsPos;
+        refugeSector = bot.depths;
+    }
+    if (world.coop && (!leavingDanger || hotFloor || retreating) && !bot.shrunk && !bot.shielded)
     {
         for (auto const& enemy : bot.threats)
         {
-            if (!enemy.boss) continue;
-            if (needRockets && !enemy.visible) break;
+            if (!enemy.boss || diving) continue;
+            if (arms >= 0 || (needRockets && !enemy.visible)) break;
             // Wait for a boss which is on its way up. One standing below or
             // behind a ledge has to be reached first.
             if (bot.unsupported && !enemy.visible && !world.rooms[enemy.sector].moving) break;
             // Nobody else can win this fight. Break off to recover in time.
             if (bot.unsupported && bot.health < 45 && std::any_of(world.pickups.begin(), world.pickups.end(), [&](Pickup const& pickup) {
+                    double const trip = travel(directPaths, pickup.sector, pickup.pos);
                     return pickup.available && !avoidingPickup(bot, pickup.sprite) && recoveryPickup(pickup)
-                        && travel(directPaths, pickup.sector, pickup.pos) < 12000.;
+                        && trip < 12000. && !cutOff(world, bot, pickup.sector, pickup.pos, trip);
                 })) break;
             // Keep moving across the boss's line of fire. Give splash weapons
             // room to work and close back in before losing sight of it.
@@ -2629,6 +3851,19 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             double const range = distance(bot.pos, enemy.pos);
             double const standOff = bot.unsupported ? 9000. : 10000.;
             int const strafe = range < standOff ? 736 : range > standOff + 3000. ? 320 : 512;
+            if (bot.unsupported && world.duke && world.ground && range < (confinement(world, bot.sector, bot.pos) > 1000 ? 9000. : 5000.))
+            {
+                int const way = evade(world, bot, enemy, refuge);
+                if (way >= 0)
+                {
+                    plan.fleeing = true;
+                    plan.refuge = refuge;
+                    plan.look = direction(bot.pos, enemy.pos);
+                    plan.move = movement(world, bot, way, false, -1, false, true);
+                    coopCombat(world, bot, plan);
+                    return plan;
+                }
+            }
             if (bot.unsupported && !bot.standGround && fleeFrom(world, bot, enemy, directPaths, refuge, refugeSector))
             {
                 plan.fleeing = true;
@@ -2650,7 +3885,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
         }
         // With no covering fire, deal with a visible threat before running
         // through its position into another room full of enemies.
-        bool const clearPath = !bot.bossFight || (bot.scavengeForBoss && !bot.bossNearby);
+        bool const clearPath = !(outlasting && refugeSector >= 0) && (!bot.bossFight || (bot.scavengeForBoss && !bot.bossNearby));
         if (bot.unsupported && clearPath && bot.grounded && !bot.underwater && !bot.surfaceWater && !room.crawlspace)
         {
             plan.prioritizeActiveThreats = std::any_of(world.objectives.begin(), world.objectives.end(), finishing);
@@ -2662,12 +3897,13 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             auto const guarded = [&](Threat const& victim) {
                 return crystals && std::any_of(bot.threats.begin(), bot.threats.end(), [&](Threat const& enemy) {
                     return enemy.miniboss && enemy.shrinkable && enemy.health > 0 && !enemy.shrunk && !enemy.shrinking
-                        && (enemy.visible || (bot.duel.active && distance(victim.pos, enemy.pos) < 9000.)); });
+                        && (enemy.visible || distance(victim.pos, enemy.pos) < (bot.duel.active ? 9000. : 7000.)); });
             };
-            Threat const* prey = nullptr;
+            Threat const* prey = easyPrey(world, bot);
+            if (prey && !prey->straight) prey = nullptr;
             for (auto const& enemy : bot.threats)
-                if ((enemy.shrunk || enemy.shrinking) && (distance(bot.pos, enemy.pos) < 1000. || !guarded(enemy)) && enemy.visible && std::abs(int64_t(enemy.pos.z) - bot.pos.z) < LongDrop
-                    && distance(bot.pos, enemy.pos) < (enemy.miniboss ? 9000. : 6000.)
+                if (!enemy.miniboss && (enemy.shrunk || enemy.shrinking) && (distance(bot.pos, enemy.pos) < 1000. || !guarded(enemy)) && enemy.visible && std::abs(int64_t(enemy.pos.z) - bot.pos.z) < LongDrop
+                    && distance(bot.pos, enemy.pos) < 6000.
                     && (!prey || distance(bot.pos, enemy.pos) < distance(bot.pos, prey->pos))) prey = &enemy;
             if (prey)
             {
@@ -2686,19 +3922,45 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
                 fight.portal = fight.objective = fight.pickupSprite = -1;
                 return fight;
             }
-            if (bot.duel.active && !std::any_of(world.objectives.begin(), world.objectives.end(), finishing))
+            // A pistol won't stop someone who takes dozens of bullets. Shoot on the
+            // run to a better weapon instead of trading shots.
+            bool const hopeless = world.duke && !armed(bot, world.weaponIds[SHOTGUN_WEAPON__STATIC]) && !armed(bot, world.weaponIds[CHAINGUN_WEAPON__STATIC])
+                && !armed(bot, world.weaponIds[RPG_WEAPON__STATIC]) && !armed(bot, world.weaponIds[DEVISTATOR_WEAPON__STATIC])
+                && !armed(bot, world.weaponIds[SHRINKER_WEAPON__STATIC]) && !armed(bot, world.weaponIds[FREEZE_WEAPON__STATIC])
+                && std::any_of(bot.threats.begin(), bot.threats.end(), [&](Threat const& enemy) {
+                    return (enemy.miniboss || enemy.commander) && enemy.visible && enemy.health > 100 && !enemy.shrunk && !enemy.shrinking; })
+                && std::any_of(world.pickups.begin(), world.pickups.end(), [&](Pickup const& pickup) {
+                    return pickup.available && pickup.kind == PickupKind::Weapon && pickup.kindIndex != PISTOL_WEAPON__STATIC
+                        && !avoidingPickup(bot, pickup.sprite) && travel(directPaths, pickup.sector, pickup.pos) < 25000.
+                        // Not if the way there leads past them.
+                        && std::none_of(bot.threats.begin(), bot.threats.end(), [&](Threat const& enemy) {
+                            return enemy.miniboss && enemy.visible && !enemy.shrunk
+                                && distance(enemy.pos, pickup.pos) < travel(directPaths, pickup.sector, pickup.pos) + 1500.; }); });
+            // Out of their sight is the time to look after the wounds.
+            Objective const here{ bot.pos, bot.pos, bot.sector, -1, 0, 0, Task::Exit };
+            bool const mend = bot.health < 50 && (bot.duel.active ? bot.duel.hidden : bot.holdout.active)
+                // But stay in cover as long as a battlelord fires at it.
+                && std::none_of(bot.threats.begin(), bot.threats.end(), [&](Threat const& enemy) {
+                    return enemy.visible || ((enemy.miniboss || enemy.commander) && enemy.firing && distance(bot.pos, enemy.pos) < 16000.); })
+                && restock(world, bot, here, directPaths, false) >= 0;
+            if (bot.duel.active && (bot.duel.sniping || (!hopeless && !mend)) && !std::any_of(world.objectives.begin(), world.objectives.end(), finishing))
             {
                 auto const& duel = bot.duel;
                 fight.hiding = true;
                 if (fight.look < 0) fight.look = duel.hidden && duel.look >= 0 ? direction(bot.pos, duel.corner) : duel.look;
                 if (duel.hidden && duel.look >= 0 && distance(bot.pos, duel.corner) < 600.) fight.look = duel.look;
                 fight.approach = duel.advance ? duel.corner : !duel.hidden || duel.deeper ? duel.cover : duel.stepOut ? duel.corner : bot.pos;
-                fight.precise = duel.advance ? false : duel.hidden && !duel.deeper ? !duel.stepOut : distance(bot.pos, duel.cover) < 200.;
+                if (duel.sniping)
+                {
+                    fight.look = duel.look;
+                    fight.approach = duel.stand;
+                }
+                fight.precise = duel.sniping ? true : duel.advance ? false : duel.hidden && !duel.deeper ? !duel.stepOut : distance(bot.pos, duel.cover) < 200.;
                 fight.move = direction(bot.pos, fight.approach);
                 fight.portal = fight.objective = fight.pickupSprite = -1;
                 return fight;
             }
-            if (bot.holdout.active && !std::any_of(world.objectives.begin(), world.objectives.end(), finishing))
+            if (bot.holdout.active && !hopeless && !mend && !std::any_of(world.objectives.begin(), world.objectives.end(), finishing))
             {
                 auto const& hold = bot.holdout;
                 bool const away = !hold.reached || distance(bot.pos, hold.pos) > 500.;
@@ -2713,7 +3975,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
                 fight.portal = fight.objective = fight.pickupSprite = -1;
                 return fight;
             }
-            if (bot.peek.sector >= 0)
+            if (bot.peek.sector >= 0 && !mend)
             {
                 // Stay out of sight until the next shot is ready.
                 fight.hiding = true;
@@ -2725,18 +3987,18 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             }
             // Against several enemies a pistol cannot clear the room in time.
             // Keep shooting while moving towards a better weapon instead.
-            bool const outgunned = fight.weaponKind == PISTOL_WEAPON__STATIC
+            bool const outgunned = hopeless || (fight.weaponKind == PISTOL_WEAPON__STATIC
                 && std::count_if(bot.threats.begin(), bot.threats.end(), [](Threat const& threat) {
                     return threat.visible && threat.health > 75;
                 }) >= 2 && std::any_of(world.pickups.begin(), world.pickups.end(), [&](Pickup const& pickup) {
                     return pickup.available && pickup.kind == PickupKind::Weapon && pickup.kindIndex != PISTOL_WEAPON__STATIC
                         && std::abs(int64_t(pickup.pos.z) - bot.pos.z) < LongDrop && distance(bot.pos, pickup.pos) < 7500.;
-                });
+                }));
             bool const nearExit = std::any_of(world.objectives.begin(), world.objectives.end(), [&](Objective const& obj) {
                 return finishing(obj) || (obj.task == Task::Button && directPaths[obj.sector].cost != Unreachable
                     && std::abs(int64_t(obj.pos.z) - bot.pos.z) < LongDrop && distance(bot.pos, obj.pos) < 4200.);
             });
-            if (!nearExit && !outgunned && fight.weapon >= 0 && fight.weaponKind != KNEE_WEAPON__STATIC)
+            if (!nearExit && !outgunned && !mend && fight.weapon >= 0 && fight.weaponKind != KNEE_WEAPON__STATIC)
             {
                 for (auto const& enemy : bot.threats)
                 {
@@ -2752,14 +4014,32 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
                     int const side = dodgeSide(world, bot, fight.look, slot);
                     double const standOff = enemy.miniboss ? 6800.
                         : accurate ? 5500. : bot.cautious ? 4000. : 3200.;
-                    int const strafe = range < standOff ? 768 : 512;
+                    // A drone is slower than a player who runs away from it.
+                    int const strafe = enemy.drone && range < 4500. ? 1024 : range < standOff ? 768 : 512;
                     bool const hide = bot.reloading && bot.canHide && range > 1500.;
                     fight.hiding = hide;
+                    fight.dodging = !hide;
                     fight.move = movement(world, bot, normalizeAngle(fight.look + side * strafe), false, -1, hide);
                     if (!hide && bot.probes[fight.move * Directions / 2048].losesTarget)
                     {
-                        fight.precise = true;
-                        fight.approach = bot.pos;
+                        // Something next to the bot is in the way of its rockets.
+                        // They can only be used from elsewhere.
+                        if (enemy.miniboss && bot.launchBlocked && explosiveSpeed(fight.weaponKind))
+                        {
+                            fight.move = -1;
+                            for (int turn : { 512, 768, 256, 1024, 0 })
+                                for (int way : { side, -side })
+                                {
+                                    int const move = movement(world, bot, normalizeAngle(fight.look + way * turn), false, -1);
+                                    if (fight.move < 0 && !bot.probes[move * Directions / 2048].losesTarget) fight.move = move;
+                                }
+                            if (fight.move < 0) break;
+                        }
+                        else
+                        {
+                            fight.precise = true;
+                            fight.approach = bot.pos;
+                        }
                     }
                     fight.jump = approachingWire(world, bot, fight.move, 0.);
                     return fight;
@@ -2769,7 +4049,10 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
     }
     // An inset corner can lie across a coplanar sector seam. Follow the
     // turn through that seam instead of immediately aiming back at its midpoint.
-    if (bot.turn.sector >= 0 && !escaping)
+    // In a fight, a long way around the corner is just more time as a target.
+    bool const watched = bot.unsupported && std::any_of(bot.threats.begin(), bot.threats.end(), [](Threat const& enemy) {
+        return enemy.visible && enemy.health > 0 && !enemy.shrunk; });
+    if (bot.turn.sector >= 0 && !escaping && !(watched && !bot.turn.rounded && distance(bot.pos, bot.turn.first) >= 2 * ProbeDistance))
     {
         plan.turn = bot.turn;
         plan.approach = bot.turn.first;
@@ -2919,6 +4202,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
         if (!recoveryPickup(pickup) && (bot.duct.retreat || (first && first->destination == bot.enteredFrom
             && world.rooms[first->destination].crawlspace && world.tick - bot.enteredAt < 2 * TickRate))) continue;
         double const trip = travel(paths, pickup.sector, pickup.pos);
+        if (soloBoss && cutOff(world, bot, pickup.sector, pickup.pos, trip)) continue;
         double score = value / (1. + trip / 2600.) * (claimedPickups[i] && trip > 1200. ? .6 : 1.);
         if (bot.unsupported && bot.health < 50 && recoveryPickup(pickup)) score *= 2.;
         // Stock up before a boss fight or when fighting without support.
@@ -2947,7 +4231,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             // The worse the injury, the longer the way back to a known medkit
             // is worth it. Nobody else can win the next fight.
             double const injury = bot.unsupported && pickup.kind != PickupKind::Armor ? std::max(0, 70 - bot.health) * 400. : 0.;
-            double const recoveryRange = (bot.unsupported && !soloBoss ? 3800. : 2800.) + injury;
+            double const recoveryRange = pickup.sprite == bot.cure ? Unreachable : (bot.unsupported && !soloBoss ? 3800. : 2800.) + injury;
             if ((gun && trip < gunRange) || ((recoveryPickup(pickup) || pickup.kind == PickupKind::Armor) && trip < recoveryRange))
             {
                 supplyScore = score;
@@ -3004,13 +4288,24 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
     hasGoal = stompTarget || refugeSector >= 0 || best > 0;
     Portal const* ductExit = nullptr;
     Objective const* objective = nullptr;
+    bool hurry = false; // Before the door shuts again.
     bool catchingUp = false;
     if (world.coop && !approachAlly && !stompTarget && refugeSector < 0 && (!room.severeHazard || canEscapePit))
     {
         objective = chooseObjective(world, bot, directPaths);
+        if (auto const* key = supplyLock(world, bot, objective, directPaths, plan.doorstep, hurry)) objective = key;
+        if (arms >= 0 && !hurry) supply = arms;
+        // Nothing lying around is worth getting stranded for.
+        else if (world.duke && bot.unsupported && objective && supply >= 0 && world.pickups[supply].sector != bot.sector)
+        {
+            BotState there = bot;
+            there.sector = world.pickups[supply].sector;
+            there.pos = world.pickups[supply].pos;
+            if (routes(world, there, false)[objective->sector].cost == Unreachable) supply = -1;
+        }
         // A boss may still be below the floor as the fight starts. Use
         // this window to collect rockets before circling it.
-        if (needRockets && objective && objective->task == Task::Boss && distance(bot.pos, objective->pos) < 19000.)
+        if (needRockets && arms < 0 && objective && objective->task == Task::Boss && distance(bot.pos, objective->pos) < 19000.)
         {
             double nearest = 14000.;
             int ammo = -1;
@@ -3046,18 +4341,19 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
                 || (objective->gate == GateUse::EnterTurntable && objective->sector == bot.sector)
                 || (objective->task == Task::Exit && bot.health >= 75 && distance(bot.pos, objective->pos) < 7500.));
         // Don't turn back at the edge of the water.
-        bool const dry = (!bot.surfaceWater && !bot.underwater) || bot.fetching >= 0;
+        bool const dry = (!bot.surfaceWater && !bot.underwater) || bot.fetching >= 0 || bot.spring >= 0;
+        // Nor for the sight of an ordinary enemy once a trip has begun.
+        bool const undisturbed = !hurry && std::none_of(bot.threats.begin(), bot.threats.end(), [&](Threat const& enemy) {
+            return enemy.visible && (bot.fetching < 0 || enemy.miniboss || enemy.boss); });
         if (supply < 0 && objective && (objective->task == Task::Exit || objective->task == Task::Button || finishing(*objective))
-            && std::none_of(bot.threats.begin(), bot.threats.end(), [](Threat const& enemy) { return enemy.visible; }))
+            && undisturbed)
         {
             supply = restock(world, bot, *objective, directPaths, true);
             plan.restocking = supply >= 0;
         }
-        else if (supply < 0 && objective && !committed && !world.bossEncounter && dry
-            && std::none_of(bot.threats.begin(), bot.threats.end(), [](Threat const& enemy) { return enemy.visible; }))
+        else if (supply < 0 && objective && !committed && !bot.bossFight && dry && undisturbed)
             supply = restock(world, bot, *objective, directPaths, false);
-        else if (supply < 0 && !objective && bot.unsupported && !world.bossEncounter && dry
-            && std::none_of(bot.threats.begin(), bot.threats.end(), [](Threat const& enemy) { return enemy.visible; }))
+        else if (supply < 0 && !objective && bot.unsupported && !bot.bossFight && dry && undisturbed)
         {
             // Exploring in a bad shape isn't any safer.
             Objective const here{ bot.pos, bot.pos, bot.sector, -1, 0, 0, Task::Exit };
@@ -3087,8 +4383,38 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
                 objective = nullptr;
             }
         }
+        if (!committed && supply < 0 && bot.unsupported && !bot.bossFight && dry && undisturbed)
+        {
+            bool const leaving = objective && (objective->task == Task::Exit || objective->task == Task::Button || finishing(*objective));
+            int const spring = chooseSpring(world, bot, objective ? objective->sector : bot.sector, directPaths, leaving);
+            if (spring >= 0)
+            {
+                auto const& water = world.springs[spring];
+                plan.spring = water.sprite;
+                plan.pickup = plan.pickupSprite = -1;
+                goal = water.pos;
+                goalSector = water.sector;
+                hasGoal = true;
+                opponent = nullptr;
+                objective = nullptr;
+                if (distance(bot.pos, goal) < 200.)
+                {
+                    plan.look = direction(bot.pos, water.aim);
+                    plan.move = direction(bot.pos, goal);
+                    plan.precise = plan.waitingForTransport = true;
+                    plan.approach = goal;
+                    if (water.running) plan.drinking = true;
+                    else
+                    {
+                        plan.blocker = water.sprite;
+                        plan.weapon = clearingWeapon(world, bot);
+                    }
+                    return plan;
+                }
+            }
+        }
         // Supplies far off the way can wait until the bot has caught up.
-        int const wayOn = objective ? -1 : knownWayOn(world, bot, directPaths);
+        int const wayOn = objective || plan.spring >= 0 ? -1 : knownWayOn(world, bot, directPaths);
         if (wayOn >= 0 && (plan.pickup < 0 || plan.pickup != supply || bot.shrunk))
         {
             goalSector = wayOn;
@@ -3098,6 +4424,15 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             hasGoal = catchingUp = plan.catchingUp = true;
             // A narrow sill in front of a shut door is as good as reached.
             if (travel(directPaths, wayOn, goal) < 700.) plan.reached = wayOn;
+        }
+        if (hurry && !committed && !bot.shrunk)
+        {
+            goalSector = plan.doorstep.sector;
+            goal = plan.doorstep.pos;
+            plan.pickup = plan.pickupSprite = -1;
+            opponent = nullptr;
+            objective = nullptr;
+            hasGoal = catchingUp = true;
         }
         // A nearby pickup on the street below a bridge can strand us.
         if (!committed && objective && plan.pickup >= 0 && travel(paths, goalSector, goal) < 2800.
@@ -3120,7 +4455,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             hasGoal = true;
         }
     }
-    bool const useDucts = !objective && !catchingUp && !world.ducts.empty() && !escaping && !stompTarget && !approachAlly && refugeSector < 0;
+    bool const useDucts = !objective && !catchingUp && plan.spring < 0 && !world.ducts.empty() && !escaping && !stompTarget && !approachAlly && refugeSector < 0;
     if (useDucts && plan.pickup >= 0 && goalSector == bot.duct.sector)
         plan.duct = bot.duct;
     if (useDucts && !room.crawlspace)
@@ -3187,6 +4522,22 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             hasGoal = true;
         }
     }
+    if (auto const* prey = easyPrey(world, bot); prey && !leavingDanger
+        && (prey->sector == bot.sector || paths[prey->sector].first) && travel(paths, prey->sector, prey->pos) < 130. * prey->smallFor)
+    {
+        goal = prey->pos;
+        goalSector = prey->sector;
+        objective = nullptr;
+        opponent = nullptr;
+        hasGoal = true;
+        plan.pickup = plan.pickupSprite = -1;
+    }
+    if (unsigned(bot.runTo) < world.rooms.size() && paths[bot.runTo].first)
+    {
+        goalSector = bot.runTo;
+        goal = world.rooms[goalSector].center;
+        hasGoal = true;
+    }
     // Turning back halfway across slime means crossing it again.
     bool const carryOn = bot.unsupported && leavingDanger && !objective && !catchingUp && !room.severeHazard && bot.health > 25
         && unsigned(bot.headingFor) < world.rooms.size() && bot.headingFor != bot.sector && paths[bot.headingFor].first;
@@ -3223,8 +4574,16 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
         // Patrol around armor spawns; vary the sector so the bot keeps moving.
         size_t const offset = (world.tick / (3 * TickRate) + unsigned(slot) * 7) % world.rooms.size();
         double patrolScore = 0.;
+        if (int const unseen = unseenRoom(world, bot, paths); unseen >= 0)
+        {
+            goalSector = plan.exploring = unseen;
+            goal = world.rooms[unseen].center;
+            plan.nearGoal = paths[unseen].cost < 6000.;
+            hasGoal = true;
+        }
         for (auto const& pickup : world.pickups)
         {
+            if (plan.exploring >= 0) break;
             if (pickup.kind != PickupKind::Armor || pickup.sector == bot.sector || world.rooms[pickup.sector].damaging
                 || paths[pickup.sector].activation) continue;
             double const cost = travel(paths, pickup.sector, pickup.pos);
@@ -3254,7 +4613,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
                 size_t const index = (i + offset) % world.rooms.size();
                 auto const& destination = world.rooms[index];
                 if (!paths[index].first || paths[index].cost > 12000. || destination.damaging
-                    || destination.platform || destination.crawlspace || paths[index].activation) continue;
+                    || destination.platform || destination.crawlspace || (destination.low && bot.unsupported) || paths[index].activation) continue;
                 // Don't patrol a tiny alcove or wade through slime just to
                 // visit the other bank. Look for a destination beyond it.
                 auto const& first = *paths[index].first;
@@ -3287,6 +4646,43 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             goalSector = surface;
             goal = world.rooms[surface].center;
             hasGoal = true;
+        }
+    }
+
+    // Get out of a low passage before growing back, whatever else there is to do.
+    if (bot.unsupported && bot.shrunk && room.low)
+    {
+        Portal const* exit = nullptr;
+        double const way = escapeRange(world, bot, &exit);
+        if (exit && way + 25. * ShrunkPace > bot.shrunkFor * ShrunkPace)
+        {
+            // Follow the passage as far as it is straight on from there.
+            objective = nullptr;
+            goalSector = exit->destination;
+            goal = exit->arrival;
+            hasGoal = true;
+        }
+    }
+    // Small as it is, the bot is helpless. Clear the area before stepping into the
+    // ray, or whoever is still around may be waiting at the end of the passage.
+    if (bot.unsupported && !bot.shrunk && objective && objective->task == Task::Shrinker)
+    {
+        double least = 5000.;
+        Threat const* prey = nullptr;
+        for (auto const& enemy : bot.threats)
+        {
+            if (enemy.protectedTarget || enemy.boss || enemy.health <= 0 || unsigned(enemy.sector) >= directPaths.size()
+                || directPaths[enemy.sector].cost == Unreachable || distance(bot.pos, enemy.pos) > 4000.
+                || std::find(bot.spared.begin(), bot.spared.end(), enemy.id) != bot.spared.end()) continue;
+            double const way = enemy.sector == bot.sector ? distance(bot.pos, enemy.pos) : travel(directPaths, enemy.sector, enemy.pos);
+            if (way < least) least = way, prey = &enemy;
+        }
+        if (prey && firepower(world, bot) > 60.)
+        {
+            plan.hunting = prey->id;
+            objective = nullptr;
+            goalSector = prey->sector;
+            goal = prey->pos;
         }
     }
 
@@ -3440,15 +4836,30 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
     {
         DoorControl const* const control = ductExit ? nullptr : paths[goalSector].activation;
         Portal const* edge = ductExit ? ductExit : control ? directPaths[control->sector].first : paths[goalSector].first;
+        if (!ductExit && !control && edge && !ways.empty()) edge = bestWay(paths[goalSector], ways[goalSector], goal).first;
+        if (world.duke && world.coop && bot.unsupported && !ductExit) lookAhead(control ? directPaths : paths, bot, control ? control->sector : goalSector, plan);
         if (bot.unsupported && !world.carousels.empty() && edge && passCarousel(world, bot, *edge, control ? control->sector : goalSector, plan))
         {
             coopCombat(world, bot, plan);
             return plan;
         }
         auto const* call = control ? directPaths[control->sector].recessedEntry : paths[goalSector].recessedEntry;
+        bool climbing = false; // Into a low opening above the floor.
         if (call && !ductExit && call->passage == Passage::Walk && edge && distance(bot.pos, edge->pos) < 720.)
+        {
+            climbing = bot.unsupported && edge->passage == Passage::Walk && edge->rise > bot.step && edge->blocker < 0;
             edge = call;
+        }
         vec3_t waypoint = edge ? edge->pos : control ? control->pos : goal;
+        if (bot.unsupported && (room.turn != 0. || room.hub > 0.) && (!edge || edge->passage == Passage::Walk) && bot.grounded
+            && distance(bot.pos, waypoint) > (room.turn != 0. ? 700. : 1500.))
+        {
+            plan.portal = edge ? edge->id : -1;
+            plan.move = plan.look = movement(world, bot, ringCourse(room, bot.pos, waypoint), false, -1);
+            coopCombat(world, bot, plan);
+            return plan;
+        }
+        if (edge && bot.unsupported && world.duke && plan.wayLength > 0) waypoint = straightThrough(world, bot, *edge, plan.wayLength > 1 ? plan.way[1] : control ? control->pos : goal);
         if (room.concave && world.duke && (!edge || edge->passage == Passage::CrossSlime)
             && distance(bot.pos, waypoint) > 2 * ProbeDistance)
         {
@@ -3461,7 +4872,9 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
         if (edge && edge->walkway >= 0 && followWalkway(world, bot, *edge, plan)) return plan;
         for (auto const& door : world.innerDoors)
         {
-            if (door.room != bot.sector || bot.shrunk) continue;
+            // The best place to open it from may lie in the next room.
+            bool const started = bot.innerDoor == door.leaf;
+            if ((door.room != bot.sector && !started) || bot.shrunk) continue;
             auto const& a = door.hinge;
             auto const& b = door.latch;
             double const x = double(b.x) - a.x, y = double(b.y) - a.y, length = std::hypot(x, y);
@@ -3486,7 +4899,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             vec3_t bend = waypoint;
             CornerTurn turn;
             nextBend(bot, edge, waypoint, bend, turn);
-            if (!crosses(bot.pos, bend) && (distance(bot.pos, b) > 900. || !crosses(bend, waypoint))) continue;
+            if (!started && !crosses(bot.pos, bend) && (distance(bot.pos, b) > 900. || !crosses(bend, waypoint))) continue;
             double const side = x * (double(bot.pos.y) - a.y) - y * (double(bot.pos.x) - a.x);
             // Stand clear of the leaf while it swings.
             if (door.clear[side > 0.]) plan.approach = door.sides[side > 0.];
@@ -3498,7 +4911,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             plan.precise = true;
             plan.look = direction(bot.pos, { int(b.x - x * .25), int(b.y - y * .25), bot.pos.z });
             plan.move = direction(bot.pos, plan.approach);
-            plan.doorSector = door.leaf;
+            plan.doorSector = plan.innerDoor = door.leaf;
             // Something else may stand there. Then this has to do.
             plan.open = distance(bot.pos, plan.approach) < 100. || bot.stuck > 5;
             coopCombat(world, bot, plan);
@@ -3537,6 +4950,13 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             return plan;
         }
         if (range > 96. || edge) desired = direction(bot.pos, waypoint);
+        bool const airborne = bot.unsupported && bot.jetpack && !room.deepPit;
+        if (airborne && room.concave && range > 164.)
+        {
+            vec3_t around = waypoint;
+            CornerTurn turn;
+            if (nextBend(bot, edge, waypoint, around, turn)) desired = direction(bot.pos, around);
+        }
         // A supply can be close in XY while lying on the far side of a
         // raised island or partition inside the same Build sector.
         int const pistol = world.weaponIds[PISTOL_WEAPON__STATIC];
@@ -3546,29 +4966,46 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             && !edge && !control && room.concave && range > 164.;
         bool const seekWeapon = supply >= 0 && supply == plan.pickup && range < 8 * ProbeDistance && distance(bot.pos, goal) < 4000. && (world.pickups[plan.pickup].kind == PickupKind::Weapon
             || world.pickups[plan.pickup].kind == PickupKind::Ammo);
-        bool const blockedApproach = bot.unsupported && bot.grounded && room.concave && edge && edge->passage == Passage::Walk
+        bool const blockedApproach = bot.unsupported && bot.footing && room.concave && edge && edge->passage == Passage::Walk
             && edge->blocker < 0 && edge->rise <= bot.step
-            && (seekWeapon || (objective && ((objective->task == Task::Card && !objective->tag) || objective->task == Task::Button
+            && (seekWeapon || (objective && ((objective->task == Task::Card && !objective->tag) || objective->task == Task::Button || objective->task == Task::Exit
                 || (objective->task == Task::Switch && (distance(bot.pos, goal) < 2200.
                     || (objective->access && std::abs(int64_t(goal.z) - bot.pos.z) < LongDrop))))))
             && !clearWalk(bot, bot.pos, waypoint, true, seekWeapon && !bot.cliff);
         // Finish going around a corner even if the reason above lapses on the way.
-        bool const turning = bot.unsupported && bot.grounded && room.concave && edge && edge->passage == Passage::Walk
-            && edge->blocker < 0 && edge->rise <= bot.step && bot.turningTo == edge->id
+        bool const turning = bot.unsupported && bot.footing && room.concave && edge && edge->passage == Passage::Walk
+            && edge->blocker < 0 && edge->rise <= bot.step && (bot.turningTo == edge->id || bot.stuck >= 3)
             && !clearWalk(bot, bot.pos, waypoint, true);
+        // Running into the corner next to a ledge doesn't help to get up there.
+        // Nor does jumping up and down in front of an open door leaf.
+        bool ledge = bot.unsupported && (bot.footing || (bot.stuck >= 3 && !bot.jetpack && !bot.underwater)) && room.concave && edge && edge->passage == Passage::Walk
+            && edge->blocker < 0 && edge->rise > bot.step && range <= 1100.;
+        if (ledge)
+        {
+            auto const line = std::find_if(bot.outline.begin(), bot.outline.end(), [edge](Boundary const& w) { return w.wallNum == edge->id; });
+            double const width = line == bot.outline.end() ? 0. : distance(line->a, line->b);
+            ledge = width >= 1.;
+            if (ledge)
+            {
+                vec3_t const front{ int(waypoint.x - (double(line->b.y) - line->a.y) * 240. / width), int(waypoint.y + (double(line->b.x) - line->a.x) * 240. / width), waypoint.z };
+                ledge = !clearWalk(bot, bot.pos, front, true);
+            }
+        }
         bool const cubicles = !edge && std::any_of(world.innerDoors.begin(), world.innerDoors.end(), [&](InnerDoor const& door) { return door.room == bot.sector; });
         // Neither a target nor a switch can be reached through a wall.
-        bool const cornered = bot.unsupported && bot.grounded && !edge && hasGoal && !clearWalk(bot, bot.pos, waypoint, true);
-        bool const followRoomBends = blockedApproach || turning || cornered || localBossSupply || cubicles || (range > 1100. && (objective || catchingUp
-            || (bot.unsupported && !soloBoss && (supply >= 0 || approachAlly) && !edge && room.concave)));
-        if ((objective || catchingUp) && bot.surfaceWater && room.damaging && range > 1400. && !bot.jetpack && !bot.inventory[GET_BOOTS])
-            plan.jump = bot.grounded;
+        bool const cornered = bot.unsupported && bot.footing && !edge && hasGoal && !clearWalk(bot, bot.pos, waypoint, true);
+        bool const followRoomBends = blockedApproach || turning || ledge || cornered || localBossSupply || cubicles || (range > 1100. && (objective || catchingUp
+            || (bot.unsupported && !soloBoss && (supply >= 0 || approachAlly) && (!edge || (edge->passage == Passage::Walk && !watched)) && room.concave)));
+        bool const wading = (objective || catchingUp) && bot.surfaceWater && room.damaging && range > 1400. && !bot.jetpack && !bot.inventory[GET_BOOTS];
+        if (wading) plan.jump = bot.grounded;
+        // The straight way out can be blocked by what stands in the middle.
+        if (wading && (!bot.unsupported || !room.concave || clearWalk(bot, bot.pos, waypoint, true))) {}
         // A rescue or supply run across a concave room must follow the same
         // bends, or it can repeatedly lead back through the previous exit.
-        else if (followRoomBends && (!edge || edge->rise >= -LongDrop) && nextBend(bot, edge, waypoint, plan.approach, plan.turn))
+        else if (!airborne && followRoomBends && (!edge || edge->rise >= -LongDrop) && nextBend(bot, edge, waypoint, plan.approach, plan.turn, ledge))
         {
             plan.turn.until = world.tick + TickRate;
-            plan.followBend = plan.precise = true;
+            plan.followBend = plan.precise = !wading;
             // Keep rising while rounding a corner on the way out of a pit.
             if (canEscapePit && bot.inventory[GET_JETPACK] && int64_t(bot.pos.z) - goal.z > (16 << 8))
             {
@@ -3593,7 +5030,8 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
         if (edge)
         {
             plan.portal = edge->id;
-            plan.takeFall = bot.desperate && !world.rooms[edge->destination].severeHazard && fallDamage(-edge->rise) < bot.health;
+            plan.takeFall = bot.desperate && !world.rooms[edge->destination].severeHazard
+                && (bot.resigned || fallDamage(-edge->rise) < bot.health);
             if (objective && objective->task == Task::Jetpack && edge->destination == goalSector)
                 plan.jetpackLanding = goalSector;
             // A jetpack gets the bot out of there again.
@@ -3692,7 +5130,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
                 if (edge->blocker >= 0)
                 {
                     plan.blocker = edge->blocker;
-                    plan.weapon = clearingWeapon(world, bot);
+                    plan.weapon = grateWeapon(world, bot);
                 }
                 else if (!bot.jetpack && bot.grounded && range < 48.)
                 {
@@ -3755,7 +5193,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
                     coopCombat(world, bot, plan);
                     return plan;
                 }
-                plan.jump = edge->rise > bot.step && edge->blocker < 0;
+                plan.jump = edge->blocker < 0 && (edge->rise > bot.step || (climbing && bot.grounded));
                 if (bot.unsupported && !bot.shrunk && !bot.underwater && !bot.jetpack)
                 {
                     // A low lintel can block entry into a tall room before
@@ -3807,7 +5245,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
                     && (room.crawlspace || plan.duct.sector >= 0 || !opponent || !opponent->visible))
                 {
                     plan.blocker = edge->blocker;
-                    plan.weapon = clearingWeapon(world, bot);
+                    plan.weapon = grateWeapon(world, bot);
                     if (!world.coop) plan.speed = 36;
                 }
             }
@@ -3869,6 +5307,20 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
                 plan.approach = waypoint;
             }
             if (edge->passage == Passage::Transport && range < 200.) plan.speed = 1;
+            if (edge->passage == Passage::Transport && bot.warped)
+            {
+                // It doesn't take the bot back before stepping off.
+                double nearest = Unreachable;
+                for (auto const& way : room.portals)
+                    if (way.passage == Passage::Walk && way.rise <= bot.step && !avoiding(bot, way.id) && distance(bot.pos, way.pos) < nearest)
+                    {
+                        nearest = distance(bot.pos, way.pos);
+                        plan.precise = true;
+                        plan.approach = way.arrival;
+                        plan.speed = 80;
+                        desired = direction(bot.pos, way.arrival);
+                    }
+            }
         }
         else if (control && range < 1100.)
         {
@@ -3885,6 +5337,10 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
         else if (!control && !opponent && range < 1400. && waypoint.z < bot.pos.z - (20 << 8)) plan.climb = 1;
     }
     plan.open |= helpAlly;
+    // Nothing is wrong with a curb which has to wait for the bot to grow.
+    if (world.duke && bot.unsupported && bot.shrunk && plan.portal >= 0)
+        for (auto const& exit : world.rooms[bot.sector].portals)
+            if (exit.id == plan.portal && exit.rise > 0 && exit.passage != Passage::Door && distance(bot.pos, exit.pos) < 1100.) plan.waitingForTransport = true;
     if (world.duke && bot.inventory[GET_JETPACK] > 0)
     {
         if (canEscapePit && hasGoal && goal.z < bot.pos.z - (16 << 8)) plan.climb = 1;
@@ -3912,8 +5368,16 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             // player's collision radius. Swim above the lip on approach.
             if (bot.unsupported && e && e->passage == Passage::Walk && e->rise > bot.step)
                 depth -= 16 << 8;
+            // Neither get caught on the lintel.
+            if (bot.unsupported && e && e->passage == Passage::Walk) depth = std::max(depth, e->ceiling + (18 << 8));
             plan.crouch = !surface && bot.pos.z < depth - (12 << 8);
             plan.jump = surface || bot.pos.z > depth + (12 << 8);
+            if (world.duke && bot.unsupported && e && e->passage == Passage::Walk && e->rise > bot.step)
+            {
+                // Between the lintel and a high sill there may be little room to spare.
+                int64_t const top = int64_t(e->ceiling) + (4 << 8), bottom = int64_t(e->arrival.z) + world.height - bot.step;
+                if (top < bottom && bottom - top < (32 << 8)) plan.swimDepth = int((top + bottom) / 2);
+            }
         }
         if (bot.unsupported && !bot.jetpack && !bot.underwater && !bot.surfaceWater && bot.grounded
             && !plan.precise && !plan.open && !plan.crouch && !plan.jump && !escaping)
@@ -3976,7 +5440,7 @@ Plan decideBot(Snapshot const& world, int slot, std::vector<bool> const& claimed
             if (speed && bot.underwater) speed /= 2;
             if (chosenWeapon == FREEZE_WEAPON__STATIC) speed = RocketSpeed;
             if (chosenWeapon == SHRINKER_WEAPON__STATIC) speed = ShrinkerSpeed;
-            plan.leadOffset = leadOffset(bot.pos, combatTarget->pos, combatTarget->velocity, speed);
+            plan.leadOffset = leadOffset(bot.pos, combatTarget->pos, combatTarget->drift, speed);
         }
         // Back away when the only loaded combat weapons need more splash clearance.
         if (!defenderTarget && plan.pool < 0 && plan.duct.sector < 0 && !ductExit)
@@ -4060,18 +5524,73 @@ void raiseShrinker(Snapshot const& world, BotState const& bot, Plan& plan)
     for (auto const& enemy : bot.threats)
     {
         if (enemy.health <= 0 || enemy.shrunk || enemy.shrinking) continue;
+        if (bot.duel.sniping)
+        {
+            // Nothing which explodes next to a corner.
+            for (auto const& gun : { std::make_pair(int(SHRINKER_WEAPON__STATIC), 1), std::make_pair(int(CHAINGUN_WEAPON__STATIC), 30), std::make_pair(int(SHOTGUN_WEAPON__STATIC), 3),
+                    std::make_pair(int(PISTOL_WEAPON__STATIC), 10), std::make_pair(int(CHAINGUN_WEAPON__STATIC), 1), std::make_pair(int(SHOTGUN_WEAPON__STATIC), 1),
+                    std::make_pair(int(PISTOL_WEAPON__STATIC), 1) })
+            {
+                if (!armed(bot, world.weaponIds[gun.first]) || bot.ammo[world.weaponIds[gun.first]] < gun.second) continue;
+                if (gun.first == SHRINKER_WEAPON__STATIC && int32_t(bot.duel.legsHidden - world.tick) > 0) continue;
+                plan.weapon = world.weaponIds[gun.first];
+                plan.raise = true;
+                return;
+            }
+        }
         double const range = distance(bot.pos, enemy.pos);
         if (enemy.miniboss && range < 9000.)
         {
             if (!foe || range < distance(bot.pos, foe->pos)) foe = &enemy;
         }
-        else if (enemy.visible) return;
+        else if (enemy.visible && !bot.duel.active) return;
     }
-    if (!foe) return;
-    int const kind = soloWeapon(world, bot, *foe, distance(bot.duel.active ? bot.duel.corner : bot.pos, foe->pos), false);
-    if (kind != SHRINKER_WEAPON__STATIC && (!bot.duel.active || (kind != RPG_WEAPON__STATIC && kind != DEVISTATOR_WEAPON__STATIC))) return;
+    if (!foe && armed(bot, world.weaponIds[SHRINKER_WEAPON__STATIC])
+        && std::any_of(world.ambushes.begin(), world.ambushes.end(), [&](vec3_t const& spot) { return distance(spot, bot.pos) < 5000.; }))
+    {
+        plan.weapon = world.weaponIds[SHRINKER_WEAPON__STATIC];
+        plan.raise = true;
+        return;
+    }
+    if (!foe)
+    {
+        // Neither should an enforcer find the bot with an empty or slow one.
+        for (auto const& enemy : bot.threats)
+            if ((enemy.enforcer || enemy.commander) && enemy.health > 0 && !enemy.shrunk && !enemy.shrinking && distance(bot.pos, enemy.pos) < 6000.
+                && (!foe || distance(bot.pos, enemy.pos) < distance(bot.pos, foe->pos))) foe = &enemy;
+        if (!foe)
+        {
+            if (bot.weapon != world.weaponIds[SHOTGUN_WEAPON__STATIC] || !sparingShells(world, bot, 40) || world.bossEncounter
+                || std::any_of(bot.threats.begin(), bot.threats.end(), [&](Threat const& enemy) {
+                    return (enemy.enforcer || enemy.commander) && enemy.health > 0 && !enemy.shrunk && distance(bot.pos, enemy.pos) < 8000.; })) return;
+            plan.weapon = world.weaponIds[CHAINGUN_WEAPON__STATIC];
+            plan.raise = true;
+            return;
+        }
+        // An enforcer jumps out of the way of most rockets. A commander doesn't.
+        bool const dry = usableAmmo(bot, world.weaponIds[SHOTGUN_WEAPON__STATIC]) < 3;
+        int kind = !foe->commander && !dry ? goodGun(world, bot)
+            : bot.ammo[world.weaponIds[DEVISTATOR_WEAPON__STATIC]] >= 20 && armed(bot, world.weaponIds[DEVISTATOR_WEAPON__STATIC])
+                && !world.bossEncounter && !bot.launchBlocked ? DEVISTATOR_WEAPON__STATIC : -1;
+        if (kind < 0) kind = soloWeapon(world, bot, *foe, clamp(distance(bot.pos, foe->pos), 3100., 4000.), false);
+        if (kind < 0 || kind == KNEE_WEAPON__STATIC || bot.weapon == world.weaponIds[kind]) return;
+        plan.weapon = world.weaponIds[kind];
+        plan.raise = true;
+        return;
+    }
+    // It can be a lot closer by the time they meet.
+    int const kind = soloWeapon(world, bot, *foe, bot.duel.active ? distance(bot.duel.corner, foe->pos) : std::min(distance(bot.pos, foe->pos), 3500.), false);
+    if (kind != SHRINKER_WEAPON__STATIC && kind != RPG_WEAPON__STATIC && kind != DEVISTATOR_WEAPON__STATIC) return;
     plan.weapon = world.weaponIds[kind];
     plan.raise = true;
+    // Don't run into it before the weapon is ready.
+    if (bot.weapon == plan.weapon || foe->visible || bot.duel.active || bot.underFire || !bot.grounded || bot.surfaceWater || bot.underwater
+        || world.rooms[bot.sector].moving || world.rooms[bot.sector].damaging || distance(bot.pos, foe->pos) > 5000. || plan.jump || plan.jumpTo >= 0
+        || bot.crossing >= 0 || plan.open || std::any_of(bot.threats.begin(), bot.threats.end(), [](Threat const& enemy) { return enemy.visible && enemy.health > 0 && !enemy.shrunk; })) return;
+    plan.precise = plan.waitingForTransport = true;
+    plan.approach = bot.pos;
+    plan.sprint = false;
+    plan.climb = 0;
 }
 
 // Wait until the last canister has blown up instead of running into it.
@@ -4086,6 +5605,143 @@ void awaitBlasts(BotState const& bot, Plan& plan)
     plan.climb = 0;
 }
 
+// A commander hurts a lot by spinning around once it gets close. Running is
+// faster than its flight, though, as long as it doesn't lead past it.
+void shunSpin(Snapshot const& world, BotState const& bot, Plan& plan)
+{
+    if (!world.duke || !world.coop || !bot.unsupported || bot.shrunk || bot.shielded || !(bot.grounded || bot.jetpack) || bot.crossing >= 0
+        || plan.jump || plan.jumpTo >= 0 || plan.takeFall || plan.climb || plan.open || plan.duct.sector >= 0 || world.rooms[bot.sector].severeHazard) return;
+    Threat const* foe = nullptr;
+    double nearest = 1900.;
+    for (auto const& enemy : bot.threats)
+    {
+        if (!enemy.commander || enemy.health <= 0 || enemy.shrunk || enemy.shrinking) continue;
+        double const range = std::hypot(distance(bot.pos, enemy.pos), (double(enemy.pos.z) - bot.pos.z) / 16.);
+        if (range >= (enemy.visible ? nearest : std::min(nearest, 1300.))) continue;
+        nearest = range;
+        foe = &enemy;
+    }
+    if (!foe) return;
+    int const away = direction(foe->pos, bot.pos);
+    int const move = plan.precise ? direction(bot.pos, plan.approach) : plan.move;
+    if (!plan.waitingForTransport && (!plan.precise || distance(bot.pos, plan.approach) > 600.) && std::abs(angleDifference(move, away)) < 300) return;
+    int const flight = movement(world, bot, away, false, -1, false, true, true);
+    if (distance(bot.probes[flight * Directions / 2048].pos, bot.pos) < 96.) return;
+    plan.move = flight;
+    plan.precise = plan.waitingForTransport = plan.followBend = plan.hiding = false;
+    plan.portal = -1;
+}
+
+// Where to run when the ceiling is coming down? Leave each room on the way
+// before it gets there.
+int outrunCeiling(Snapshot const& world, BotState const& bot)
+{
+    if (!world.duke || !world.coop || bot.health <= 0 || bot.down || bot.out || unsigned(bot.sector) >= world.rooms.size()
+        || world.rooms[bot.sector].closing == INT32_MAX) return -1;
+    auto const paths = routes(world, bot, false);
+    int best = -1;
+    bool bestInTime = false;
+    for (size_t i = 0; i < paths.size(); ++i)
+    {
+        if (!paths[i].first || paths[i].activation || world.rooms[i].closing != INT32_MAX || world.rooms[i].severeHazard) continue;
+        bool inTime = true;
+        for (int at = int(i), steps = 0; at != bot.sector && at >= 0 && steps < 64; at = paths[at].previous, ++steps)
+        {
+            int const from = paths[at].previous;
+            if (from >= 0 && world.rooms[from].closing != INT32_MAX && paths[at].cost / 130. + 4. > world.rooms[from].closing) inTime = false;
+        }
+        if (best >= 0 && (bestInTime != inTime ? bestInTime : paths[best].cost <= paths[i].cost)) continue;
+        best = int(i);
+        bestInTime = inTime;
+    }
+    return best;
+}
+
+// Nobody has to win the last fight in front of the exit. Go and take it.
+int findExit(Snapshot const& world, BotState const& bot)
+{
+    if (!world.duke || !world.coop || !bot.unsupported || bot.health <= 0 || bot.down || bot.out || bot.shrunk || world.bossEncounter || world.guardedExit
+        || unsigned(bot.sector) >= world.rooms.size() || bot.crossing >= 0 || bot.dashTo >= 0 || bot.jumpTo >= 0) return -1;
+    if (std::none_of(bot.threats.begin(), bot.threats.end(), [&](Threat const& enemy) {
+            return enemy.health > 0 && !enemy.egg && (enemy.visible || ((enemy.miniboss || enemy.commander) && distance(bot.pos, enemy.pos) < 5000.)); })
+        && !bot.holdout.active && !bot.duel.active) return -1;
+    auto const paths = routes(world, bot, false);
+    double nearest = bot.leaving ? 10000. : 7000.;
+    int best = -1;
+    for (size_t i = 0; i < world.objectives.size(); ++i)
+    {
+        auto const& obj = world.objectives[i];
+        if ((obj.task != Task::Exit && obj.task != Task::Button) || obj.gate != GateUse::Ordinary || (obj.access & ~bot.accessMask)
+            || std::find(bot.avoidObjectives.begin(), bot.avoidObjectives.end(), obj.sprite) != bot.avoidObjectives.end()) continue;
+        auto const& route = paths[obj.sector];
+        if (route.cost == Unreachable || route.activation || route.injury >= bot.health - 5) continue;
+        double const trip = travel(paths, obj.sector, obj.pos);
+        if (trip >= nearest) continue;
+        // Don't run past a battlelord which a single crystal takes care of.
+        if (trip > 1000. && armed(bot, world.weaponIds[SHRINKER_WEAPON__STATIC])
+            && std::any_of(bot.threats.begin(), bot.threats.end(), [&](Threat const& enemy) {
+                return enemy.miniboss && enemy.health > 0 && !enemy.shrunk && !enemy.shrinking && distance(enemy.pos, obj.pos) < 3500.; })) continue;
+        nearest = trip;
+        best = int(i);
+    }
+    return best;
+}
+
+// Whoever stays in a fight half dead loses it, and everything collected so far
+// with it. Break off and come back after picking up something to heal with, as
+// long as the way there doesn't lead past the enemies.
+int findCure(Snapshot const& world, BotState const& bot)
+{
+    if (!world.duke || !world.coop || !bot.unsupported || bot.health <= 0 || bot.down || bot.out || bot.shrunk || bot.shielded || bot.bossFight
+        || unsigned(bot.sector) >= world.rooms.size() || world.rooms[bot.sector].severeHazard || bot.inventory[GET_FIRSTAID] > 0
+        || bot.crossing >= 0 || bot.dashTo >= 0 || bot.jumpTo >= 0) return -1;
+    if (bot.health + std::min(bot.inventory[GET_SHIELD], bot.health) / 4 >= (bot.retreating ? 75 : 45)) return -1;
+    std::vector<Threat const*> foes;
+    int menace = 0;
+    for (auto const& enemy : bot.threats)
+    {
+        if (enemy.health <= 1 || enemy.egg || enemy.slime || enemy.shrunk || enemy.shrinking || enemy.protectedTarget) continue;
+        foes.push_back(&enemy);
+        if (enemy.visible || ((enemy.miniboss || enemy.commander || enemy.enforcer) && distance(bot.pos, enemy.pos) < 6000.))
+            menace += enemy.health >= 75 || enemy.drone ? 2 : 1;
+    }
+    // A weak one is dealt with faster than avoided.
+    if (!bot.retreating && menace < (bot.health < 25 ? 1 : 2)) return -1;
+    auto const paths = routes(world, bot, false);
+    for (auto const& obj : world.objectives)
+        if ((obj.task == Task::Exit || obj.task == Task::Button) && travel(paths, obj.sector, obj.pos) < 4000.) return -1;
+    double least = Unreachable;
+    int best = -1;
+    for (size_t i = 0; i < world.pickups.size(); ++i)
+    {
+        auto const& item = world.pickups[i];
+        bool const armor = item.kind == PickupKind::Armor;
+        if (!item.available || (!recoveryPickup(item) && (!armor || bot.inventory[GET_SHIELD] >= 50)) || avoidingPickup(bot, item.sprite)) continue;
+        auto const& route = paths[item.sector];
+        if (route.cost == Unreachable || route.activation || route.injury >= bot.health - 5) continue;
+        double const trip = travel(paths, item.sector, item.pos);
+        if (trip > (bot.retreating ? 45000. : 35000.)) continue;
+        double risk = 0.;
+        vec3_t const start = route.first ? route.first->pos : item.pos;
+        for (auto const* enemy : foes)
+        {
+            double const range = distance(bot.pos, enemy->pos);
+            bool past = distance(item.pos, enemy->pos) < 2500.;
+            for (int at = item.sector, steps = 0; !past && at != bot.sector && at >= 0 && steps < 128; at = paths[at].previous, ++steps)
+                past = std::abs(int64_t(paths[at].arrival.z) - enemy->pos.z) < 2 * LongDrop
+                    && distance(paths[at].arrival, enemy->pos) < std::min(1500., range);
+            if (past) risk += enemy->miniboss || enemy->commander ? 20000. : 10000.;
+            else if (enemy->visible && range < distance(bot.pos, start) + 2000.
+                && std::abs(angleDifference(direction(bot.pos, start), direction(bot.pos, enemy->pos))) < 300) risk += 8000.;
+        }
+        double const cost = (trip + risk) * (item.sprite == bot.fetching ? .7 : 1.) - item.value * 60. + (armor ? 5000. : 0.);
+        if (risk > 24000. || cost >= least) continue;
+        least = cost;
+        best = int(i);
+    }
+    return best;
+}
+
 Decisions decide(Snapshot const& world)
 {
     Decisions result{};
@@ -4094,9 +5750,68 @@ Decisions decide(Snapshot const& world)
     {
         int const p = (i + world.tick / TickRate) % MAXPLAYERS;
         if (!(world.mask & BIT(p))) continue;
+        if (int const runTo = outrunCeiling(world, world.players[p]); runTo >= 0)
+        {
+            // Nothing else matters now.
+            Snapshot trap = world;
+            auto& bot = trap.players[p];
+            bot.runTo = runTo;
+            bot.threats.clear();
+            bot.underFire = false;
+            trap.objectives.clear();
+            for (auto& pickup : trap.pickups) pickup.available = false;
+            result[p] = decideBot(trap, p, claimedPickups);
+            continue;
+        }
+        auto const ignoreEnemies = [p](Snapshot& calm) {
+            auto& bot = calm.players[p];
+            bot.threats.clear();
+            bot.underFire = bot.seekCover = false;
+            bot.duel = {};
+            bot.holdout = {};
+            bot.peek = {};
+            bot.ambush = {};
+        };
+        auto const shootOnTheRun = [&world, p](Plan& plan) {
+            if (!plan.jump && plan.doorSector < 0 && plan.panel < 0 && plan.duct.sector < 0 && !plan.open) coopCombat(world, world.players[p], plan);
+            climbToExit(world, p, plan);
+        };
+        if (int const exit = findExit(world, world.players[p]); exit >= 0)
+        {
+            Snapshot calm = world;
+            ignoreEnemies(calm);
+            calm.objectives.assign(1, world.objectives[exit]);
+            for (auto& pickup : calm.pickups) pickup.available = false;
+            calm.springs.clear();
+            result[p] = decideBot(calm, p, claimedPickups);
+            if (result[p].objective == world.objectives[exit].sprite)
+            {
+                shootOnTheRun(result[p]);
+                result[p].leaving = true;
+                continue;
+            }
+        }
+        if (int const cure = findCure(world, world.players[p]); cure >= 0)
+        {
+            Snapshot calm = world;
+            ignoreEnemies(calm);
+            auto& bot = calm.players[p];
+            calm.objectives.clear();
+            for (size_t j = 0; j < calm.pickups.size(); ++j) calm.pickups[j].available &= int(j) == cure;
+            bot.cure = calm.pickups[cure].sprite;
+            result[p] = decideBot(calm, p, claimedPickups);
+            if (result[p].pickup == cure)
+            {
+                shootOnTheRun(result[p]);
+                result[p].retreating = true;
+                claimedPickups[cure] = true;
+                continue;
+            }
+        }
         result[p] = decideBot(world, p, claimedPickups);
         climbToExit(world, p, result[p]);
         raiseShrinker(world, world.players[p], result[p]);
+        shunSpin(world, world.players[p], result[p]);
         awaitBlasts(world.players[p], result[p]);
         if (result[p].pickup >= 0) claimedPickups[result[p].pickup] = true;
     }
@@ -4160,6 +5875,84 @@ bool deadlyPit(spritetype const& item)
     return rim;
 }
 
+// Some items lie inside of a machine. Nobody gets there before it is destroyed.
+bool enclosed(spritetype const& item)
+{
+    if (!DUKE || !rules::coop()) return false;
+    for (int i = headspritesect[item.sectnum]; i >= 0; i = nextspritesect[i])
+    {
+        auto const& shell = sprite[i];
+        // It is enough to come close to an item, so nothing smaller than a reactor keeps anyone away.
+        if (&shell == &item || (tilesiz[shell.picnum].x * shell.xrepeat) >> 2 < 1200) continue;
+        if (!(shell.cstat & 1) || (shell.cstat & 48) || !shell.xrepeat || A_CheckEnemySprite(&shell)
+            || distance({ item.x, item.y, 0 }, { shell.x, shell.y, 0 }) > 160.) continue;
+        int const top = shell.z - ((tilesiz[shell.picnum].y * shell.yrepeat) << 2);
+        if (item.z <= shell.z + ZOFFSET6 && item.z > top) return true;
+    }
+    return false;
+}
+
+void findSector(int x, int y, int16_t& sec);
+bool hasStandingRoom(vec3_t const& pos, int sectorNum);
+
+void addSprings(Snapshot& world)
+{
+    // The game measures the distance to the water along the axes.
+    constexpr int Reach = 620;
+    if (!world.duke || !world.coop) return;
+    for (int status : { STAT_DEFAULT, STAT_ACTOR, STAT_ZOMBIEACTOR, STAT_STANDABLE, STAT_MISC })
+        for (int i = headspritestat[status]; i >= 0; i = nextspritestat[i])
+        {
+            auto const& s = sprite[i];
+            bool const running = s.picnum == TOILETWATER;
+            if (!running && s.picnum != TOILET && s.picnum != STALL && s.picnum != HYDRENT
+                && (s.picnum < WATERFOUNTAIN || s.picnum > WATERFOUNTAIN + 2)) continue;
+            if (!validSector(s.sectnum) || (s.cstat & 32768) || !s.xrepeat) continue;
+            // Bullets fly right through some of them.
+            if (!running && !(s.cstat & 256)) continue;
+            bool found = false;
+            for (int reach : { 560, 440, 340 })
+            {
+                for (int turn : { 0, 256, -256, 512, -512, 768, -768, 1024 })
+                {
+                    int const angle = (s.ang + turn) & 2047;
+                    int const dx = mulscale14(reach, sintable[(angle + 512) & 2047]), dy = mulscale14(reach, sintable[angle]);
+                    if (std::abs(dx) + std::abs(dy) > Reach) continue;
+                    vec3_t pos{ s.x + dx, s.y + dy, s.z };
+                    int16_t sec = s.sectnum;
+                    findSector(pos.x, pos.y, sec);
+                    if (!validSector(sec) || world.rooms[sec].damaging || world.rooms[sec].severeHazard || world.rooms[sec].water) continue;
+                    int const floor = getflorzofslope(sec, pos.x, pos.y);
+                    pos.z = floor - world.height;
+                    if (std::abs(int64_t(floor) - s.z) > (32 << 8) || !visible(pos, sec, { s.x, s.y, s.z - (16 << 8) }, s.sectnum)
+                        || !hasStandingRoom(pos, sec)) continue;
+                    world.springs.push_back({ pos, s.xyz, sec, i, running });
+                    found = true;
+                    break;
+                }
+                if (found) break;
+            }
+        }
+}
+
+bool aliveEnemy(int i);
+bool smallLord(int i);
+bool untouchable(int i);
+
+// How dangerous is it to fetch what lies there?
+int countGuards(vec3_t const& pos)
+{
+    int guards = 0;
+    for (int status : { STAT_ACTOR, STAT_ZOMBIEACTOR })
+        for (int i = headspritestat[status]; i >= 0; i = nextspritestat[i])
+        {
+            auto const& s = sprite[i];
+            if (distance(s.xyz, pos) > 3500. || std::abs(int64_t(s.z) - pos.z) > (128 << 8) || !A_CheckEnemySprite(&s) || !aliveEnemy(i)) continue;
+            guards += s.picnum == EGG ? 0 : smallLord(i) ? 6 : s.picnum == LIZMAN || s.picnum == COMMANDER ? 3 : 1;
+        }
+    return guards;
+}
+
 void addPickups(Snapshot& world)
 {
     struct PickupTile { int tile; PickupKind kind; int index; float value; bool dukeOnly = false; };
@@ -4209,10 +6002,11 @@ void addPickups(Snapshot& world)
                 if (item.tile != tile || (item.dukeOnly && !world.duke)) continue;
                 int const index = item.kind == PickupKind::AccessCard ? accessMaskForPalette(s.pal) : item.index;
                 if (index < 0) break;
-                bool const available = s.xrepeat > 0 && !(s.cstat & 32768) && !deadlyPit(s);
+                bool const available = s.xrepeat > 0 && !(s.cstat & 32768) && !deadlyPit(s) && !enclosed(s);
                 if (available || item.kind == PickupKind::Armor)
                     world.pickups.push_back({ { s.x, s.y, s.z - world.height }, s.sectnum, index, s.picnum, i,
-                                              item.kind, available, GTFLAGS(GAMETYPE_WEAPSTAY) && s.owner == i, item.value });
+                                              item.kind, available, item.kind == PickupKind::Weapon && GTFLAGS(GAMETYPE_WEAPSTAY) && s.owner == i, item.value,
+                                              world.duke && world.coop && available && item.value >= 50.f && item.kind == PickupKind::Health ? countGuards(s.xyz) : 0 });
                 break;
             }
             if (world.duke && s.picnum == TRIPBOMB && s.xrepeat > 0)
@@ -4250,6 +6044,14 @@ bool probeNarrowPortal(int from, int wallNum, int width, int height, vec3_t& way
     return false;
 }
 
+bool hasTransporter(int sectorNum)
+{
+    if (sector[sectorNum].lotag) return false;
+    for (int i = headspritesect[sectorNum]; i >= 0; i = nextspritesect[i])
+        if (sprite[i].statnum == STAT_TRANSPORT && sprite[i].owner != i && actor[i].t_data[4]) return true;
+    return false;
+}
+
 // A doorway can be split into several short walls, as around a curved door or
 // where the room outside is made of two sectors. Join the open walls on both
 // sides, and find where the player's center can cross this one.
@@ -4272,7 +6074,9 @@ bool jointSeam(int from, int wallNum, vec3_t& seam)
     };
     int first = a.nextwall, last = wall[first].point2;
     for (int n = 0; n < sector[inner].wallnum && last != a.nextwall && open(last); ++n) last = wall[last].point2;
-    if (last == a.nextwall) return false; // An island. It has no jambs.
+    // An island has no jambs. Any edge of it will do, but it takes a purpose to
+    // step onto one, or something to leave: that of a transporter.
+    if (last == a.nextwall) return DUKE && (hasTransporter(from) || hasTransporter(inner));
     for (int n = 0; n < sector[inner].wallnum; ++n)
     {
         int const previous = lastwall(first);
@@ -4345,14 +6149,20 @@ int shrunkFor(DukePlayer_t const& p)
     return std::max(0, ShrunkTicks - int(AC_COUNT(actor[p.i].t_data)));
 }
 
+// Zero for the switches anybody can use.
+int switchTile(int tile)
+{
+    for (int const pic : { DIPSWITCH2, DIPSWITCH3, SLOTDOOR, SPACEDOORSWITCH,
+                           HANDSWITCH, PULLSWITCH, LIGHTSWITCH, LIGHTSWITCH2, SPACELIGHTSWITCH })
+        if (tile == pic || tile == pic + 1) return 0;
+    return -1;
+}
+
 int switchAccessMask(spritetype const& s)
 {
     if (s.picnum == ACCESSSWITCH || s.picnum == ACCESSSWITCH2)
         return accessMaskForPalette(s.pal);
-    for (int const pic : { DIPSWITCH2, DIPSWITCH3, SLOTDOOR, SPACEDOORSWITCH,
-                           HANDSWITCH, PULLSWITCH, LIGHTSWITCH, LIGHTSWITCH2, SPACELIGHTSWITCH })
-        if (s.picnum == pic || s.picnum == pic + 1) return 0;
-    return -1;
+    return switchTile(s.picnum);
 }
 
 bool comboSwitch(int pic)
@@ -4372,13 +6182,43 @@ bool comboSet(spritetype const& s)
 // Work backwards from the exit to tell which forcefields and selector doors
 // guard the way onward. This is only used to rank controls: the route search
 // still requires a traversable opening before it will enter any sector.
+// Rooms of a map may overlap. Look for the one which holds a spot among those
+// connected to the room beside it before asking for just any.
+void findSector(int x, int y, int16_t& sec)
+{
+    int16_t near = sec;
+    if (DUKE && rules::coop() && validSector(sec)) updatesectorneighbor(x, y, &near, 2048, 2048);
+    else near = -1;
+    if (validSector(near)) sec = near;
+    else updatesector(x, y, &sec);
+}
+
+// A coloured button takes a detour to a secret level. Only use one where there
+// is no ordinary way out. Buttons parked outside of the map are out of reach.
+bool exitButton(spritetype const& s)
+{
+    auto const button = [](spritetype const& b) {
+        return b.picnum == NUKEBUTTON && validSector(b.sectnum) && klabs(b.x) < BXY_MAX && klabs(b.y) < BXY_MAX;
+    };
+    if (!button(s)) return false;
+    if (!s.pal) return true;
+    if (!DUKE) return false;
+    for (int n = 0; n < numsectors; ++n)
+        if (sector[n].lotag == -1 || sector[n].lotag == -2) return false;
+    for (int status : { STAT_DEFAULT, STAT_MISC, STAT_ACTOR, STAT_ZOMBIEACTOR, STAT_FX })
+        for (int i = headspritestat[status]; i >= 0; i = nextspritestat[i])
+            if (!sprite[i].pal && (button(sprite[i]) || (bossTile(sprite[i].picnum) && sprite[i].extra > 0 && sprite[i].xrepeat)
+                || (sprite[i].picnum == RESPAWN && bossTile(sprite[i].hitag)))) return false;
+    return true;
+}
+
 std::vector<int> exitDistances(Snapshot const& world)
 {
     std::vector<std::vector<int>> previous(numsectors);
     std::vector<int> hops(numsectors, INT32_MAX), queue;
     for (int status : { STAT_DEFAULT, STAT_MISC })
         for (int i = headspritestat[status]; i >= 0; i = nextspritestat[i])
-            if (sprite[i].picnum == NUKEBUTTON && !sprite[i].pal && validSector(sprite[i].sectnum))
+            if (exitButton(sprite[i]))
                 queue.push_back(sprite[i].sectnum);
     std::vector<bool> opens(numsectors);
     for (int i = headspritestat[STAT_EFFECTOR]; i >= 0; i = nextspritestat[i])
@@ -4499,6 +6339,34 @@ int gatePriority(Snapshot const& world, spritetype const& s, std::vector<int> co
     return 0;
 }
 
+// The game's own list of enemies lacks some of those who still sleep at their
+// post. They only count as one after they have woken up.
+bool enemySprite(spritetype const& s)
+{
+    return A_CheckEnemySprite(&s)
+        || (DUKE && (s.picnum == BOSS1STAYPUT || s.picnum == LIZMANSTAYPUT || s.picnum == OCTABRAINSTAYPUT));
+}
+
+// Until then, nothing hurts them or wakes them up, except for the sight of a
+// player.
+bool untouchable(int i) { return DUKE && sprite[i].statnum == STAT_ZOMBIEACTOR && !A_CheckEnemySprite(&sprite[i]); }
+
+// Battlelords and commanders shoot for a few seconds in a row, whether they see
+// anyone or not, and then have to pause. Their pose gives it away.
+bool raisedGun(int i)
+{
+    int const action = AC_ACTION_ID(actor[i].t_data);
+    if (!DUKE || action <= 0 || sprite[i].extra <= 0) return false;
+    int const frame = apScript[action + ACTION_STARTFRAME];
+    // Flinching, a battlelord returns fire right away.
+    if (sprite[i].picnum == BOSS1) return BOSS1 + frame == BOSS1SHOOT || frame == 50;
+    return sprite[i].picnum == COMMANDER && frame == 20;
+}
+
+// The ray has no effect on anyone smaller than this, such as someone who was hit
+// by something else while shrinking, and stopped at that.
+constexpr int SmallestShrinkable = 24;
+
 bool shrinkableEnemy(spritetype const& s)
 {
     // The final bosses, drones and newbeasts are immune.
@@ -4510,22 +6378,41 @@ bool shrinkableEnemy(spritetype const& s)
     return false;
 }
 
-bool shrunkEnemy(spritetype const& s)
+// The largest size of each enemy so far, and what it does while it shrinks.
+struct EnemySize
 {
-    return shrinkableEnemy(s) && s.xrepeat < 24 && s.yrepeat < 24;
+    int16_t picnum = -1;
+    uint8_t largest = 0, last = 0;
+    int ai = -1, shrunkAi = -1;
+};
+std::array<EnemySize, MAXSPRITES> enemySizes{};
+
+// Someone who gets hurt while being small can come to his senses again. He stays
+// small, but nobody can step on him any longer, and he hits as hard as ever.
+bool recoveredEnemy(int i)
+{
+    auto const& s = sprite[i];
+    auto& size = enemySizes[i];
+    int const ai = AC_AI_ID(actor[i].t_data);
+    if (size.picnum != s.picnum) size = { s.picnum, s.xrepeat, s.xrepeat, ai, -1 };
+    if (s.xrepeat > size.largest) size.largest = s.xrepeat;
+    if (s.xrepeat < size.last && (size.shrunkAi < 0 || ai == size.ai)) size.shrunkAi = ai;
+    if (s.xrepeat + 2 >= size.largest) size.shrunkAi = -1;
+    size.last = s.xrepeat;
+    size.ai = ai;
+    return rules::coop() && size.shrunkAi >= 0 && ai != size.shrunkAi;
 }
 
-// The largest size of each enemy so far, together with its picture.
-std::array<std::pair<int16_t, uint8_t>, MAXSPRITES> enemySizes{};
+bool shrunkEnemy(spritetype const& s)
+{
+    return shrinkableEnemy(s) && s.xrepeat < 24 && s.yrepeat < 24 && !recoveredEnemy(int(&s - &sprite[0]));
+}
 
 // After a hit it takes a while to get small.
 bool shrinkingEnemy(int i)
 {
     auto const& s = sprite[i];
-    if (!shrinkableEnemy(s)) return false;
-    auto& size = enemySizes[i];
-    if (size.first != s.picnum || s.xrepeat > size.second) size = { s.picnum, s.xrepeat };
-    return s.xrepeat + 2 < size.second;
+    return shrinkableEnemy(s) && !recoveredEnemy(i) && s.xrepeat + 2 < enemySizes[i].largest;
 }
 
 vec3_t velocity(spritetype const& s);
@@ -4567,7 +6454,15 @@ bool aliveEnemy(int i)
 vec3_t spriteCenter(int p)
 {
     auto const& s = sprite[p];
-    return { s.x, s.y, s.z - 2 * (s.yrepeat * tilesiz[s.picnum].y) };
+    int z = s.z - 2 * (s.yrepeat * tilesiz[s.picnum].y);
+    if (DUKE && rules::coop() && validSector(s.sectnum) && A_CheckEnemySprite(&s))
+    {
+        // An explosion can lift the ground around someone. Only what is still
+        // above it can be hit.
+        int const floor = getflorzofslope(s.sectnum, s.x, s.y), top = 2 * z - s.z;
+        if (z > floor - (4 << 8) && top < floor - (8 << 8)) z = top + (floor - top) / 2;
+    }
+    return { s.x, s.y, z };
 }
 
 // Is there a pipebomb the player can still set off?
@@ -4604,6 +6499,10 @@ bool minesNear(vec3_t const& bomb, vec3_t const& pos, int sectorNum)
     return false;
 }
 
+bool clipToPoint(vec3_t from, int16_t fromSector, vec3_t const& to, int toSector, int step);
+
+void observeDepths(Snapshot const& world, BotState& bot, DukePlayer_t const& p, int slot);
+
 // Would the player's own pipebombs hurt someone standing here?
 bool inOwnBlast(DukePlayer_t const& p, vec3_t const& pos, int sectorNum)
 {
@@ -4615,15 +6514,85 @@ bool inOwnBlast(DukePlayer_t const& p, vec3_t const& pos, int sectorNum)
             if (bomb.picnum != HEAVYHBOMB || bomb.owner != p.i || !bomb.xrepeat || !validSector(bomb.sectnum)) continue;
             if (minesNear(bomb.xyz, pos, sectorNum)) return true;
             if (distance(pos, bomb.xyz) > g_pipebombRadius + 200.) continue;
-            if (visible(pos, sectorNum, { bomb.x, bomb.y, bomb.z - (12 << 8) }, bomb.sectnum)
-                || visible({ pos.x, pos.y, pos.z + (24 << 8) }, sectorNum, { bomb.x, bomb.y, bomb.z - (4 << 8) }, bomb.sectnum)) return true;
+            // The corner of a wall is no cover. A step to the side is enough to get hurt.
+            for (int dx : { 0, -224, 224 })
+                for (int dy : { 0, -224, 224 })
+                {
+                    vec3_t const at{ pos.x + dx, pos.y + dy, pos.z };
+                    int16_t there = int16_t(sectorNum);
+                    if (dx || dy)
+                    {
+                        updatesector(at.x, at.y, &there);
+                        if (!validSector(there) || !clipToPoint(pos, int16_t(sectorNum), at, there, 20 << 8)) continue;
+                    }
+                    if (visible(at, there, { bomb.x, bomb.y, bomb.z - (12 << 8) }, bomb.sectnum)
+                        || visible({ at.x, at.y, at.z + (24 << 8) }, there, { bomb.x, bomb.y, bomb.z - (4 << 8) }, bomb.sectnum)) return true;
+                }
         }
     return false;
 }
 
-void findShelter(Snapshot const& world, BotState& bot, DukePlayer_t const& p)
+// The most damage the player's own pipebombs can do to them right now.
+int ownBlastDamage(DukePlayer_t const& p)
 {
+    int damage = 0;
+    for (int status : { STAT_ACTOR, STAT_ZOMBIEACTOR })
+        for (int i = headspritestat[status]; i >= 0; i = nextspritestat[i])
+        {
+            auto const& bomb = sprite[i];
+            if (bomb.picnum != HEAVYHBOMB || bomb.owner != p.i || !bomb.xrepeat) continue;
+            double const range = distance(p.pos, bomb.xyz) / std::max(1, g_pipebombRadius);
+            if (range < 1.1) damage += range < 1. / 3 ? bomb.extra : range < 2. / 3 ? bomb.extra * 3 / 4 : bomb.extra / 2;
+        }
+    return damage;
+}
+
+bool walkTo(DukePlayer_t const& p, vec3_t const& from, int fromSector, vec3_t& spot, int16_t& sectorNum, bool wade = false);
+
+void findShelter(Snapshot const& world, BotState& bot, DukePlayer_t const& p, int slot)
+{
+    auto& state = slotStates[slot];
     if (!inOwnBlast(p, bot.pos, bot.sector)) return;
+    // Running past the bomb means picking it up again.
+    std::vector<vec3_t> bombs;
+    for (int status : { STAT_ACTOR, STAT_ZOMBIEACTOR })
+        for (int i = headspritestat[status]; i >= 0; i = nextspritestat[i])
+            if (sprite[i].picnum == HEAVYHBOMB && sprite[i].owner == p.i && sprite[i].xrepeat) bombs.push_back(sprite[i].xyz);
+    auto const past = [&](vec3_t const& to) {
+        return state.alone && std::any_of(bombs.begin(), bombs.end(), [&](vec3_t const& bomb) {
+            return segmentDistance(bot.pos, to, bomb.x, bomb.y) < std::min(700., distance(bot.pos, bomb) - 60.); });
+    };
+    if (state.alone)
+    {
+        // Don't change the direction halfway, nor choose one in mid-air.
+        if (state.shelterThrow == state.thrownAt && validSector(state.shelterSector) && !inOwnBlast(p, state.shelter, state.shelterSector))
+        {
+            bot.shelter = state.shelter;
+            bot.shelterSector = state.shelterSector;
+            return;
+        }
+        if (!p.on_ground && !p.jetpack_on && !bot.surfaceWater && !bot.underwater) return;
+    }
+    // A large room can be safe further away, or around a corner.
+    if (p.on_ground)
+        for (int range = 500; range <= 4000 && bot.shelterSector < 0; range += 500)
+            for (int angle = 0; angle < 2048 && bot.shelterSector < 0; angle += 128)
+            {
+                vec3_t to = bot.pos;
+                to.x += mulscale14(range, sintable[(angle + 512) & 2047]);
+                to.y += mulscale14(range, sintable[angle]);
+                int16_t there = -1;
+                if (!walkTo(p, bot.pos, bot.sector, to, there, bot.surfaceWater) || world.rooms[there].damaging || world.rooms[there].moving
+                    || past(to) || inOwnBlast(p, to, there)) continue;
+                bot.shelter = to;
+                bot.shelterSector = there;
+            }
+    auto const keep = [&] {
+        state.shelter = bot.shelter;
+        state.shelterSector = bot.shelterSector;
+        state.shelterThrow = state.thrownAt;
+    };
+    if (bot.shelterSector >= 0) return keep();
     struct Stop { int room; vec3_t pos; double trip; };
     std::vector<Stop> stops{ { bot.sector, bot.pos, 0. } };
     std::vector<int> seen{ bot.sector };
@@ -4655,6 +6624,7 @@ void findShelter(Snapshot const& world, BotState& bot, DukePlayer_t const& p)
             stops.push_back({ portal.destination, portal.pos, trip });
         }
     }
+    if (bot.shelterSector >= 0) keep();
 }
 
 // A visible spot can still be too close to a wall for the player's body.
@@ -4853,11 +6823,209 @@ bool selfClosingDoorShut(int tag)
     return false;
 }
 
+// A light switch can work a door as well.
+bool shutDoor(int tag)
+{
+    for (int i = headspritestat[STAT_ACTIVATOR]; i >= 0; i = nextspritestat[i])
+    {
+        auto const& s = sprite[i];
+        if (s.picnum != ACTIVATOR || s.lotag != tag || !validSector(s.sectnum)) continue;
+        auto const& door = sector[s.sectnum];
+        if ((door.lotag & 0xff) == ST_20_CEILING_DOOR && door.floorz == door.ceilingz) return true;
+    }
+    return false;
+}
+
+// A large floor which turns all the time is part of a ring, or there is one around it.
+void addRings(Snapshot& world)
+{
+    for (size_t n = 0; n < world.rooms.size(); ++n)
+    {
+        auto& room = world.rooms[n];
+        if (room.turn == 0.) continue;
+        auto const& sec = sector[n];
+        auto const radius = [&](int w) { return std::hypot(double(wall[w].x) - room.pivot.x, double(wall[w].y) - room.pivot.y); };
+        double least = Unreachable, most = 0.;
+        for (int w = sec.wallptr; w < sec.wallptr + sec.wallnum; ++w) least = std::min(least, radius(w)), most = std::max(most, radius(w));
+        bool round = most * std::abs(room.turn) > 60.;
+        double inner = 0.;
+        for (int w = sec.wallptr; round && w < sec.wallptr + sec.wallnum; ++w)
+        {
+            double const r = radius(w);
+            if (r > most * .9) continue;
+            round = r < least * 1.1 + 100.;
+            inner = std::max(inner, r);
+        }
+        if (!round) { room.turn = 0.; continue; }
+        room.hub = inner;
+        for (int w = sec.wallptr; w < sec.wallptr + sec.wallnum; ++w)
+        {
+            if (!validSector(wall[w].nextsector) || radius(w) <= most * .9) continue;
+            auto& around = world.rooms[wall[w].nextsector];
+            if (around.turn != 0.) continue;
+            around.hub = most;
+            around.pivot = room.pivot;
+        }
+    }
+}
+
+// A player who grows back in a low passage gets crushed, and an enemy who stands
+// in front of an exit blocks it. Find out how far it is to an open one.
+void markWaysOut(Snapshot& world)
+{
+    bool any = false;
+    for (size_t n = 0; n < world.rooms.size(); ++n)
+        any |= world.rooms[n].low = sector[n].floorz - sector[n].ceilingz < PHEIGHT && std::any_of(world.rooms[n].portals.begin(), world.rooms[n].portals.end(),
+            [](Portal const& portal) { return portal.passage == Passage::Shrunk; });
+    if (!any) return;
+    auto const guarded = [](Portal const& portal) {
+        double const length = std::max(1., std::hypot(double(portal.span.x), double(portal.span.y)));
+        double dx = -portal.span.y / length, dy = portal.span.x / length;
+        if ((double(portal.arrival.x) - portal.seam.x) * dx + (double(portal.arrival.y) - portal.seam.y) * dy < 0.) dx = -dx, dy = -dy;
+        for (int status : { STAT_ACTOR, STAT_ZOMBIEACTOR })
+            for (int i = headspritestat[status]; i >= 0; i = nextspritestat[i])
+            {
+                auto const& s = sprite[i];
+                if (s.extra <= 0 || !(s.cstat & 1) || !enemySprite(s) || std::abs(int64_t(s.z) - sector[portal.destination].floorz) > (60 << 8)) continue;
+                // The ones who are awake come closer.
+                double const reach = 4. * s.clipdist + 164. + (status == STAT_ACTOR ? 300. : 30.);
+                for (double ahead : { 0., 250., 500. })
+                    if (std::max(std::abs(portal.seam.x + dx * ahead - s.x), std::abs(portal.seam.y + dy * ahead - s.y)) < reach) return true;
+            }
+        return false;
+    };
+    std::vector<Portal*> inside;
+    for (auto& room : world.rooms)
+        for (auto& portal : room.portals)
+        {
+            if (world.rooms[portal.destination].low) portal.wayOut = portal.anyOut = Unreachable, inside.push_back(&portal);
+            else if (room.low && guarded(portal)) portal.wayOut = Unreachable;
+        }
+    for (bool changed = true; changed;)
+    {
+        changed = false;
+        for (Portal* portal : inside)
+            for (auto const& next : world.rooms[portal->destination].portals)
+            {
+                // Nobody that small can step up.
+                if (next.rise > 0) continue;
+                double const leg = distance(portal->arrival, next.pos);
+                if (leg + next.wayOut < portal->wayOut - 1.) portal->wayOut = leg + next.wayOut, changed = true;
+                if (leg + next.anyOut < portal->anyOut - 1.) portal->anyOut = leg + next.anyOut, changed = true;
+            }
+    }
+}
+
+// Those who survive the fall into a deep pit can still be lost. Look for places
+// with nothing to do and no way out.
+void markDeadEnds(Snapshot& world)
+{
+    constexpr size_t Largest = 16; // Rooms
+    std::vector<bool> busy(world.rooms.size(), false);
+    for (auto const& objective : world.objectives)
+        if (validSector(objective.sector)) busy[objective.sector] = true;
+    for (int n = 0; n < numsectors; ++n)
+    {
+        auto const& room = world.rooms[n];
+        if (sector[n].lotag || room.moving || room.lift || room.rotating || room.turning || room.water || room.warpShaft
+            || room.train >= 0 || room.swept) busy[n] = true;
+    }
+    for (auto const& control : world.controls)
+        if (validSector(control.sector)) busy[control.sector] = true;
+    for (int n = 0; n < numsectors; ++n)
+    {
+        std::vector<int> found { n };
+        bool out = busy[n];
+        for (size_t i = 0; i < found.size() && !out; ++i)
+            for (auto const& portal : world.rooms[found[i]].portals)
+            {
+                if (portal.passage == Passage::Walk && portal.rise > JumpRise && !portal.moving && portal.blocker < 0) continue;
+                // A leap or a bridge can start from a ledge far above the ground.
+                if ((portal.passage == Passage::Leap || portal.passage == Passage::Bridge)
+                    && int64_t(getflorzofslope(found[i], portal.pos.x, portal.pos.y)) - portal.pos.z > PHEIGHT + JumpRise) continue;
+                if (std::find(found.begin(), found.end(), portal.destination) != found.end()) continue;
+                found.push_back(portal.destination);
+                if (busy[portal.destination] || found.size() > Largest) { out = true; break; }
+            }
+        world.rooms[n].deadEnd = deadEnds[n] = !out;
+    }
+}
+
+// The controls which open the way to the boss, as long as it is shut.
+std::vector<int> bossGates(Snapshot const& world)
+{
+    std::vector<int> queue, tags;
+    std::vector<bool> near(world.rooms.size());
+    for (int status : { STAT_ACTOR, STAT_ZOMBIEACTOR })
+        for (int i = headspritestat[status]; i >= 0; i = nextspritestat[i])
+            if (bossTile(sprite[i].picnum) && !sprite[i].pal && sprite[i].extra > 0 && sprite[i].xrepeat && validSector(sprite[i].sectnum)
+                && !near[sprite[i].sectnum])
+            {
+                near[sprite[i].sectnum] = true;
+                queue.push_back(sprite[i].sectnum);
+            }
+    if (queue.empty()) return tags;
+    std::vector<std::vector<int>> previous(world.rooms.size());
+    for (size_t n = 0; n < world.rooms.size(); ++n)
+        for (auto const& edge : world.rooms[n].portals)
+            if (!edge.controlTag && !edge.escapeOnly && (edge.rise <= HighestJump || edge.passage != Passage::Walk)) previous[edge.destination].push_back(int(n));
+    for (size_t j = 0; j < queue.size(); ++j)
+        for (int n : previous[queue[j]])
+            if (!near[n]) near[n] = true, queue.push_back(n);
+    for (size_t n = 0; n < world.rooms.size(); ++n)
+        for (auto const& edge : world.rooms[n].portals)
+            if (!near[n] && near[edge.destination] && edge.controlTag > 0 && std::find(tags.begin(), tags.end(), edge.controlTag) == tags.end())
+                tags.push_back(edge.controlTag);
+    return tags;
+}
+
+// The doors at both ends of an airlock share their switches: as one opens, the
+// other one shuts.
+bool airlock(Snapshot const& world, int tag, std::vector<bool>* opening = nullptr, std::vector<bool>* shutting = nullptr)
+{
+    bool opens = false, shuts = false;
+    for (int n = 0; n < numsectors; ++n)
+    {
+        auto const& room = world.rooms[n];
+        int const type = sector[n].lotag & 0xff;
+        if (room.activatorTag != tag || room.moving || (type != ST_20_CEILING_DOOR && type != ST_22_SPLITTING_DOOR)) continue;
+        bool const open = int64_t(sector[n].floorz) - sector[n].ceilingz >= world.height;
+        (open ? shuts : opens) = true;
+        if (auto* const list = open ? shutting : opening) (*list)[n] = true;
+    }
+    return opens && shuts;
+}
+
+// Is the door which a switch opens out of reach by the time the other one is shut?
+bool shutsOut(Snapshot const& world, int from, int tag)
+{
+    std::vector<bool> opening(world.rooms.size()), seen(world.rooms.size());
+    if (!validSector(from) || !airlock(world, tag, &opening, &seen)) return false;
+    if (seen[from]) return true;
+    std::vector<int> queue{ from };
+    seen[from] = true;
+    for (size_t i = 0; i < queue.size(); ++i)
+    {
+        if (opening[queue[i]]) return false;
+        for (auto const& edge : world.rooms[queue[i]].portals)
+            if (!seen[edge.destination] && (!edge.controlTag || edge.controlTag == tag) && (edge.rise <= HighestJump || edge.passage != Passage::Walk))
+            {
+                seen[edge.destination] = true;
+                queue.push_back(edge.destination);
+            }
+    }
+    return true;
+}
+
 // Use positions on the playable side of a control. The switch itself can
 // sit on a wall or in a recess too shallow to hold a player.
 void addObjectives(Snapshot& world)
 {
+    if (DUKE && world.coop)
+        world.controls.erase(std::remove_if(world.controls.begin(), world.controls.end(), [&](DoorControl const& control) {
+            return shutsOut(world, control.sector, control.tag); }), world.controls.end());
     auto const hops = exitDistances(world);
+    auto const bossTags = DUKE && world.coop ? bossGates(world) : std::vector<int>{};
     addCharges(world, hops);
     addReactors(world, hops);
     for (auto const& item : world.pickups)
@@ -4874,11 +7042,17 @@ void addObjectives(Snapshot& world)
             world.objectives.push_back({ world.rooms[n].center, {}, n, -1, 0, 0, Task::Exit });
     }
 
+    int lastCrack = 0;
     for (int i = headspritestat[STAT_STANDABLE]; i >= 0; i = nextspritestat[i])
     {
         auto const& plate = sprite[i];
         if (plate.picnum >= CRACK1 && plate.picnum <= CRACK4 && plate.hitag > 0 && validSector(plate.sectnum))
         {
+            if (world.coop && plate.hitag != lastCrack && world.cracks < 2)
+            {
+                lastCrack = plate.hitag;
+                ++world.cracks;
+            }
             for (int j = headspritestat[STAT_EFFECTOR]; j >= 0; j = nextspritestat[j])
             {
                 if (sprite[j].lotag != SE_13_EXPLOSIVE || sprite[j].hitag != plate.hitag || !validSector(sprite[j].sectnum)) continue;
@@ -4890,7 +7064,7 @@ void addObjectives(Snapshot& world)
                     vec3_t pos{ plate.x + mulscale14(reach, sintable[(plate.ang + 512) & 2047]),
                                 plate.y + mulscale14(reach, sintable[plate.ang & 2047]), plate.z };
                     int16_t sec = plate.sectnum;
-                    updatesector(pos.x, pos.y, &sec);
+                    findSector(pos.x, pos.y, sec);
                     if (!validSector(sec)) continue;
                     pos.z = getflorzofslope(sec, pos.x, pos.y) - world.height;
                     vec3_t aim = plate.xyz;
@@ -4915,7 +7089,7 @@ void addObjectives(Snapshot& world)
                         vec3_t pos{ plate.x + mulscale14(reach, sintable[(angle + 512) & 2047]),
                                     plate.y + mulscale14(reach, sintable[angle]), plate.z };
                         int16_t sec = plate.sectnum;
-                        updatesector(pos.x, pos.y, &sec);
+                        findSector(pos.x, pos.y, sec);
                         if (!validSector(sec) || (spot > 0 && sec != plate.sectnum)) continue;
                         pos.z = getflorzofslope(sec, pos.x, pos.y) - world.height;
                         if (std::abs(int64_t(plate.z) - pos.z) > (64 << 8) || !visible(pos, sec, plate.xyz, plate.sectnum)
@@ -4976,6 +7150,8 @@ void addObjectives(Snapshot& world)
         if (trigger) world.objectives.push_back({ plate.xyz, {}, plate.sectnum, i, 0, 0, Task::Trigger });
     }
 
+    if (world.coop)
+        for (int room : trapRooms()) world.rooms[room].trap = true;
     for (int status : { STAT_DEFAULT, STAT_MISC, STAT_ACTOR, STAT_ZOMBIEACTOR, STAT_FX })
     {
         for (int i = headspritestat[status]; i >= 0; i = nextspritestat[i])
@@ -4989,9 +7165,14 @@ void addObjectives(Snapshot& world)
                 world.objectives.push_back({ s.xyz, s.xyz, s.sectnum, i, 0, 0, Task::Boss });
                 continue;
             }
+            if (world.coop && DUKE && s.picnum == RESPAWN && s.pal && bossTile(s.hitag) && s.statnum == STAT_FX)
+            {
+                world.ambushes.push_back(s.xyz);
+                ++world.miniBosses;
+            }
             if (!s.xrepeat || (s.cstat & 32768)) continue;
             if ((bossTile(s.picnum) || s.picnum == BOSS1STAYPUT) && s.extra > 0 && shrinkableEnemy(s) && !shrunkEnemy(s)) ++world.miniBosses;
-            bool const button = s.picnum == NUKEBUTTON && !s.pal && !actor[i].t_data[0];
+            bool const button = exitButton(s) && !actor[i].t_data[0];
             int const access = switchAccessMask(s);
             bool const puzzle = comboSwitch(s.picnum);
             bool latching = !button && !puzzle && !(s.picnum >= MULTISWITCH && s.picnum <= MULTISWITCH + 3);
@@ -5023,10 +7204,19 @@ void addObjectives(Snapshot& world)
                     }
                 if (gate != GateUse::AwaitTrain && G_CheckActivatorMotion(s.lotag)) continue;
                 // A door which shuts by itself leaves its switches on.
-                bool const shutAgain = selfClosingDoorShut(s.lotag);
+                bool const bossGate = std::find(bossTags.begin(), bossTags.end(), s.lotag) != bossTags.end();
+                bool const shutAgain = bossGate || selfClosingDoorShut(s.lotag);
                 if (gate == GateUse::Ordinary) priority = gatePriority(world, s, hops, gate);
                 else priority = gate == GateUse::AwaitTrain ? 60000 : 18000;
+                // A plate on the way can shut it right after the switch has
+                // opened it. The boss has to go, so open it as often as it takes.
+                if (bossGate && !puzzle && gate == GateUse::Ordinary)
+                {
+                    priority = std::max(priority, 62000);
+                    latching = false;
+                }
                 if (priority < 0) continue;
+                if (DUKE && world.coop && !puzzle && gate == GateUse::Ordinary && airlock(world, s.lotag)) latching = false;
                 if (puzzle)
                 {
                     // The engine fires a combination when all of the other
@@ -5042,6 +7232,11 @@ void addObjectives(Snapshot& world)
                         bool operates = false;
                         for (int j = headspritestat[STAT_ACTIVATOR]; j >= 0; j = nextspritestat[j])
                             operates |= sprite[j].picnum == ACTIVATOR && sprite[j].lotag == s.lotag;
+                        // A master switch can open the sector it lies in, but only once.
+                        if (DUKE && world.coop)
+                            for (int j = headspritestat[STAT_STANDABLE]; j >= 0; j = nextspritestat[j])
+                                operates |= sprite[j].picnum == MASTERSWITCH && sprite[j].lotag == s.lotag && !sprite[j].yvel
+                                    && validSector(sprite[j].sectnum) && sector[sprite[j].sectnum].lotag;
                         if (!operates) continue;
                         // Prefer one that opens a passage towards the exit.
                         bool const gateClosed = std::any_of(world.rooms.begin(), world.rooms.end(), [&](Room const& room) {
@@ -5056,7 +7251,7 @@ void addObjectives(Snapshot& world)
                 {
                     bool const operates = rafts || std::any_of(world.rooms.begin(), world.rooms.end(), [&](Room const& room) {
                         return room.activatorTag == s.lotag && (room.floorTravel || room.ceilingTravel);
-                    });
+                    }) || (DUKE && world.coop && shutDoor(s.lotag));
                     if (!operates) continue;
                     priority = 20000;
                 }
@@ -5083,7 +7278,7 @@ void addObjectives(Snapshot& world)
                 {
                     vec3_t eye = { x - mulscale14(shift, sintable[s.ang & 2047]), y + mulscale14(shift, sintable[(s.ang + 512) & 2047]), 0 };
                     int16_t sec = from;
-                    updatesector(eye.x, eye.y, &sec);
+                    findSector(eye.x, eye.y, sec);
                     if (!validSector(sec)) return false;
                     eye.z = getflorzofslope(sec, eye.x, eye.y) - world.height;
                     int const ang = getangle(s.x - eye.x, s.y - eye.y);
@@ -5108,24 +7303,44 @@ void addObjectives(Snapshot& world)
                 return false;
             };
             bool const checked = DUKE && world.coop;
-            for (int n = checked ? -42 : 0; n < 18; ++n)
+            for (int n = checked ? button ? -42 : -84 : 0; n < 18; ++n)
             {
                 static int constexpr Reach[] = { 512, 320, 192, -512, -320, -192 };
                 static int constexpr Aside[] = { 0, 64, -64, 128, -128, 192, -192 };
-                // First look for a spot that works, then for any spot in sight.
-                int const spot = n < 0 ? n + 42 : n;
+                // First look for a spot that works and has enough room, then for one
+                // that works, then for any spot in sight.
+                int const spot = n < -42 ? n + 84 : n < 0 ? n + 42 : n;
                 int const reach = Reach[spot % 6], aside = Aside[spot / 6];
                 int const x = s.x + mulscale14(reach, sintable[(s.ang + 512) & 2047]) - mulscale14(aside, sintable[s.ang & 2047]);
                 int const y = s.y + mulscale14(reach, sintable[s.ang & 2047]) + mulscale14(aside, sintable[(s.ang + 512) & 2047]);
                 int16_t dest = s.sectnum;
-                updatesector(x, y, &dest);
+                findSector(x, y, dest);
                 int const z = s.z - 1;
                 if (!validSector(dest) || !cansee(x, y, z, dest, s.x, s.y, z, s.sectnum)) continue;
                 if (n < 0 && !(button ? works(x, y, dest) : usable(x, y, dest))) continue;
+                if (n < -42 && !hasStandingRoom({ x, y, getflorzofslope(dest, x, y) - world.height }, dest)) continue;
                 sec = dest;
                 pos = { x, y, getflorzofslope(sec, x, y) - world.height };
                 break;
             }
+            // A control high up on a wall may be worked from a ledge across the gap.
+            if (checked && !button && int64_t(pos.z) - s.z > (96 << 8))
+                for (int n = 0; n < 35; ++n)
+                {
+                    static int constexpr Reach[] = { 640, 768, 896, 1024, 1152 };
+                    static int constexpr Aside[] = { 0, 96, -96, 192, -192, 288, -288 };
+                    int const reach = Reach[n % 5], aside = Aside[n / 5];
+                    vec3_t spot{ s.x + mulscale14(reach, sintable[(s.ang + 512) & 2047]) - mulscale14(aside, sintable[s.ang & 2047]),
+                                 s.y + mulscale14(reach, sintable[s.ang & 2047]) + mulscale14(aside, sintable[(s.ang + 512) & 2047]), 0 };
+                    int16_t dest = s.sectnum;
+                    findSector(spot.x, spot.y, dest);
+                    if (!validSector(dest) || distance(spot, s.xyz) > 1200.) continue;
+                    spot.z = getflorzofslope(dest, spot.x, spot.y) - world.height;
+                    if (std::abs(int64_t(spot.z) - s.z) > (64 << 8) || !usable(spot.x, spot.y, dest) || !hasStandingRoom(spot, dest)) continue;
+                    sec = dest;
+                    pos = spot;
+                    break;
+                }
             if (!priority && !button && access <= 0)
             {
                 // Raising several steps can open a whole route at once.
@@ -5138,7 +7353,8 @@ void addObjectives(Snapshot& world)
             world.guardedExit |= gate == GateUse::DisableField;
             world.objectives.push_back({ pos, s.xyz, sec, i, s.lotag, std::max(0, access),
                                          button ? Task::Button : Task::Switch, priority, gate,
-                                         latching && gate == GateUse::Ordinary });
+                                         latching && gate == GateUse::Ordinary,
+                                         world.coop && latching && gate == GateUse::Ordinary && selfClosingDoorShut(s.lotag) });
         }
     }
     for (auto const& item : world.pickups)
@@ -5179,7 +7395,7 @@ void addObjectives(Snapshot& world)
                 pos.x += int(offset * (b.y-edge.y) / span);
                 pos.y -= int(offset * (b.x-edge.x) / span);
                 int16_t sec = item.sector;
-                updatesector(pos.x, pos.y, &sec);
+                findSector(pos.x, pos.y, sec);
                 if (validSector(sec) && sec != item.sector && sec != edge.nextsector)
                     world.objectives.push_back({ pos, item.pos, sec, item.sprite, edge.nextsector, item.kindIndex, Task::Card });
             }
@@ -5451,10 +7667,33 @@ void addWalkways(Snapshot& world, Landings const& landings, std::vector<vec3_t> 
     }
 }
 
+// Players and monsters who happen to stand on a bridge are not a part of it.
+class Bystanders
+{
+public:
+    Bystanders()
+    {
+        for (int status : { STAT_PLAYER, STAT_ACTOR, STAT_ZOMBIEACTOR })
+            for (int i = headspritestat[status]; i >= 0; i = nextspritestat[i])
+                if ((sprite[i].cstat & CSTAT_SPRITE_BLOCK) && (sprite[i].picnum == APLAYER || enemySprite(sprite[i])))
+                {
+                    blocking.push_back(i);
+                    sprite[i].cstat &= ~CSTAT_SPRITE_BLOCK;
+                }
+    }
+    ~Bystanders() { for (int i : blocking) sprite[i].cstat |= CSTAT_SPRITE_BLOCK; }
+    Bystanders(Bystanders const&) = delete;
+    Bystanders& operator=(Bystanders const&) = delete;
+
+private:
+    std::vector<int> blocking;
+};
+
 // Floor sprites can carry a walkway across a sector whose own floor is far
 // below it. Probe the projected end of each plank along the wall.
 void addSpriteBridges(Snapshot& world)
 {
+    Bystanders const ignored;
     constexpr int Crouched = 24 << 8;
     struct Landing { vec3_t deck, point; int sector, wallNum; bool crawl; int host = -1; };
     std::vector<Landing> ends, landings;
@@ -5486,33 +7725,34 @@ void addSpriteBridges(Snapshot& world)
                 if (length < NarrowPortalWidth) continue;
                 double const t = ((double(s.x) - a.x) * x + (double(s.y) - a.y) * y) / (length * length);
                 if (t * length < 164. || (1. - t) * length < 164.) continue;
-                int height = world.height;
-                auto const point = [&](int offset) -> vec3_t {
-                    return { int(a.x + x * t + y * offset / length), int(a.y + y * t - x * offset / length), s.z - height };
-                };
-                vec3_t deck = point(-192);
-                if (!inside_p(deck.x, deck.y, n)) continue;
-                int32_t cz, ch, fz, fh;
-                getzrange(&deck, n, &cz, &ch, &fz, &fh, 4, CLIPMASK0);
-                if (fh != (0xc000 | i) || cz > deck.z - (4 << 8))
+                // A duct made of sprites or the room behind it may only leave
+                // room to crawl.
+                bool joined = false;
+                for (int height : { world.height, Crouched })
                 {
-                    // A duct made of sprites may only leave room to crawl.
-                    height = Crouched;
-                    deck = point(-192);
-                    getzrange(&deck, n, &cz, &ch, &fz, &fh, 4, CLIPMASK0);
-                }
-                if (fh != (0xc000 | i) || cz > deck.z - (4 << 8)) continue;
-                // A thin lip below the plank may separate it from the landing.
-                for (int offset : { 24, 64, 128, 160 })
-                {
-                    vec3_t const landing = point(offset);
-                    int16_t landingSector = a.nextsector;
-                    updatesector(landing.x, landing.y, &landingSector);
-                    if (!validSector(landingSector) || landingSector == n || world.rooms[landingSector].mirror
-                        || std::abs(int64_t(getflorzofslope(landingSector, landing.x, landing.y)) - s.z) > (16 << 8)
-                        || !visible(deck, n, landing, landingSector)) continue;
-                    ends.push_back({ deck, landing, landingSector, w, height != world.height });
-                    break;
+                    auto const point = [&](int offset) -> vec3_t {
+                        return { int(a.x + x * t + y * offset / length), int(a.y + y * t - x * offset / length), s.z - height };
+                    };
+                    vec3_t const deck = point(-192);
+                    if (!inside_p(deck.x, deck.y, n)) break;
+                    int32_t cz, ch, fz, fh;
+                    vec3_t body = deck;
+                    getzrange(&body, n, &cz, &ch, &fz, &fh, 4, CLIPMASK0);
+                    if (fh != (0xc000 | i) || cz > deck.z - (4 << 8)) continue;
+                    // A thin lip below the plank may separate it from the landing.
+                    for (int offset : { 24, 64, 128, 160 })
+                    {
+                        vec3_t const landing = point(offset);
+                        int16_t landingSector = a.nextsector;
+                        updatesector(landing.x, landing.y, &landingSector);
+                        if (!validSector(landingSector) || landingSector == n || world.rooms[landingSector].mirror
+                            || std::abs(int64_t(getflorzofslope(landingSector, landing.x, landing.y)) - s.z) > (16 << 8)
+                            || !visible(deck, n, landing, landingSector)) continue;
+                        ends.push_back({ deck, landing, landingSector, w, height != world.height });
+                        joined = true;
+                        break;
+                    }
+                    if (joined) break;
                 }
             }
         }
@@ -5520,25 +7760,44 @@ void addSpriteBridges(Snapshot& world)
             if (!end.crawl) end.host = n, landings.push_back(end);
         // Keep a through route even if the sector under the walkway was
         // already visited on the way here. Only join continuous spans.
+        std::vector<bool> low(ends.size());
         for (auto const& a : ends)
         {
-            world.rooms[n].portals.push_back({ a.point, a.point, a.sector, 0, a.wallNum, -1, Passage::Bridge, false, false });
-            world.rooms[n].portals.back().crawl = a.crawl;
+            low[&a - ends.data()] = a.crawl;
             for (auto const& b : ends)
             {
                 if (&a == &b) break;
-                if (b.sector == a.sector || a.deck.z != b.deck.z) continue;
+                // The roof of a tunnel made of sprites can have holes.
+                auto const eyes = [&](bool crawl) { return crawl ? Crouched : world.height; };
+                int const surface = a.deck.z + eyes(a.crawl);
+                if (b.sector == a.sector || surface != b.deck.z + eyes(b.crawl)) continue;
                 double const span = distance(a.deck, b.deck);
-                if (span > 8192. || !visible(a.deck, n, b.deck, n)) continue;
+                if (span > 8192. || !visible({ a.deck.x, a.deck.y, surface - Crouched }, n, { b.deck.x, b.deck.y, surface - Crouched }, n)) continue;
                 int const steps = int(span / 160.) + 1;
-                bool supported = true;
+                bool supported = true, crawl = a.crawl || b.crawl;
+                double hole = 0.;
                 for (int step = 1; step < steps; ++step)
                 {
                     vec3_t pos{ a.deck.x + (b.deck.x - a.deck.x) * step / steps,
-                                a.deck.y + (b.deck.y - a.deck.y) * step / steps, a.deck.z };
+                                a.deck.y + (b.deck.y - a.deck.y) * step / steps, surface - eyes(crawl) };
                     int32_t cz, ch, fz, fh;
                     getzrange(&pos, n, &cz, &ch, &fz, &fh, 4, CLIPMASK0);
-                    if (fz != pos.z + (a.crawl ? Crouched : world.height) || cz > pos.z - (4 << 8))
+                    if (!crawl && cz > pos.z - (4 << 8))
+                    {
+                        crawl = true;
+                        pos.z = surface - Crouched;
+                        getzrange(&pos, n, &cz, &ch, &fz, &fh, 4, CLIPMASK0);
+                    }
+                    if (fz == surface && cz <= pos.z - (4 << 8))
+                    {
+                        hole = 0.;
+                        continue;
+                    }
+                    // A bot which runs fast enough gets over the hole left by a broken grate.
+                    if (cz <= pos.z - (4 << 8)) getzrange(&pos, n, &cz, &ch, &fz, &fh, 163, CLIPMASK0);
+                    else hole = Unreachable;
+                    if (fz != surface) hole += span / steps;
+                    if (hole > LongestHole)
                     {
                         supported = false;
                         break;
@@ -5547,11 +7806,18 @@ void addSpriteBridges(Snapshot& world)
                 if (!supported) continue;
                 world.rooms[a.sector].portals.push_back({ a.deck, b.point, b.sector, 0,
                     wall[a.wallNum].nextwall, -1, Passage::Bridge, false, false });
-                world.rooms[a.sector].portals.back().crawl = a.crawl;
+                world.rooms[a.sector].portals.back().crawl = crawl;
                 world.rooms[b.sector].portals.push_back({ b.deck, a.point, a.sector, 0,
                     wall[b.wallNum].nextwall, -1, Passage::Bridge, false, false });
-                world.rooms[b.sector].portals.back().crawl = a.crawl;
+                world.rooms[b.sector].portals.back().crawl = crawl;
+                if (crawl) low[&a - ends.data()] = low[&b - ends.data()] = true;
             }
+        }
+        for (size_t i = 0; i < ends.size(); ++i)
+        {
+            auto const& end = ends[i];
+            world.rooms[n].portals.push_back({ end.point, end.point, end.sector, 0, end.wallNum, -1, Passage::Bridge, false, false });
+            world.rooms[n].portals.back().crawl = low[i];
         }
     }
     if (landings.size() >= 2 && landings.size() <= 32) addWalkways(world, landings, planks, plankSectors);
@@ -5677,6 +7943,13 @@ void addGapJumps(Snapshot& world)
                 collect(last);
             }
         }
+        // Is there another way up there than out of the water?
+        auto const accessible = [&](int bank) {
+            auto const& ways = world.rooms[bank].portals;
+            return std::any_of(ways.begin(), ways.end(), [&](Portal const& way) {
+                return way.passage == Passage::Walk && way.destination != n && !world.rooms[way.destination].shallow
+                    && !world.rooms[way.destination].water && way.rise >= -HighestJump; });
+        };
         for (auto const& a : lips)
             for (auto const& b : lips)
             {
@@ -5684,7 +7957,8 @@ void addGapJumps(Snapshot& world)
                 // A bank too high to climb from the water may be within
                 // reach of a rock or a lower bank.
                 int const climb = dry ? HighestJump : WaterClimb;
-                bool const highBank = (water || dry) && !a.across && !b.across && a.height <= climb && b.height > climb;
+                bool const highBank = (water || dry) && !a.across && !b.across && b.height > climb
+                    && (a.height <= climb || (water && accessible(a.room)));
                 if (dry && !highBank) continue;
                 if (water && !highBank && (a.across == b.across || std::min(a.height, b.height) < LongDrop)) continue;
                 double const d = distance(a.pos, b.pos);
@@ -6290,6 +8564,20 @@ void checkPinchedPassage(Room& room, int n)
 
 constexpr int PistonGap = 48 << 8;
 
+// A ceiling which crushes those below it, already on its way or set off by a
+// master switch counting down. When will it be too low to stand under?
+int closingTicks(Snapshot const& world, int effector)
+{
+    auto const& effect = sprite[effector];
+    auto const& sec = sector[effect.sectnum];
+    int wait = actor[effector].t_data[0] == 1 ? 0 : INT32_MAX;
+    for (int i = headspritesect[effect.sectnum]; i >= 0; i = nextspritesect[i])
+        if (sprite[i].picnum == MASTERSWITCH && sprite[i].statnum == STAT_STANDABLE && sprite[i].yvel == 1)
+            wait = std::min(wait, std::max(0, int(sprite[i].hitag)));
+    if (wait == INT32_MAX) return wait;
+    return wait + int(std::max<int64_t>(0, int64_t(sec.floorz) - sec.ceilingz - world.height) / std::max(1, int(effect.yvel)));
+}
+
 // A stamping ceiling must stay up long enough to run through below it.
 bool passablePiston(int effector)
 {
@@ -6329,6 +8617,8 @@ void addRooms(Snapshot& world)
             && !(sec.floorstat & 2) && sec.lotag == 0;
         room.externalOperator = (sec.lotag & 16384) != 0;
         room.lift = world.coop && liftTag(sec.lotag);
+        for (int s = headspritesect[n]; s >= 0; s = nextspritesect[s])
+            room.shuts |= sprite[s].statnum == STAT_EFFECTOR && sprite[s].lotag == SE_10_DOOR_AUTO_CLOSE;
         if (world.duke)
             for (int w = sec.wallptr, end = w + sec.wallnum; w < end; ++w)
                 if (activeForcefield(w))
@@ -6430,6 +8720,12 @@ void addRooms(Snapshot& world)
         if (effect.lotag == SE_0_ROTATING_SECTOR)
         {
             effectRoom.rotating = true;
+            if (world.duke && world.coop && effect.lotag == SE_0_ROTATING_SECTOR && effectSector.lotag != ST_30_ROTATE_RISE_BRIDGE
+                && E_SpriteIsValid(effect.owner) && actor[effect.owner].t_data[0] == 1)
+            {
+                effectRoom.turn = (sprite[effect.owner].ang > 1024 ? -1 : 1) * (effectSector.extra >> 3) * std::acos(-1.) / 1024.;
+                effectRoom.pivot = sprite[effect.owner].xy;
+            }
             effectRoom.turning = effectSector.lotag == ST_30_ROTATE_RISE_BRIDGE
                 && ((effect.extra == 1 && actor[i].tempang < 256) || (effect.extra == 3 && actor[i].tempang > 0));
         }
@@ -6457,7 +8753,11 @@ void addRooms(Snapshot& world)
             auto const& sec = sector[effect.sectnum];
             auto const& data = actor[i].t_data;
             int const target = ((effect.ang == 1536) != (data[2] != 0)) ? effect.z : data[1];
-            if (effect.lotag == SE_32_CEILING_RISE_FALL) room.ceilingTravel = int64_t(target) - sec.ceilingz;
+            if (effect.lotag == SE_32_CEILING_RISE_FALL)
+            {
+                room.ceilingTravel = int64_t(target) - sec.ceilingz;
+                if (world.coop && int64_t(sec.floorz) - target < world.height) room.closing = closingTicks(world, i);
+            }
             else
             {
                 room.floorTravel = int64_t(target) - sec.floorz;
@@ -6515,7 +8815,17 @@ void addRooms(Snapshot& world)
     {
         auto& room = world.rooms[n];
         auto const& sec = sector[n];
-        if (world.coop && (sec.lotag & 0xff) == ST_22_SPLITTING_DOOR) continue;
+        if (world.coop && (sec.lotag & 0xff) == ST_22_SPLITTING_DOOR)
+        {
+            // One switch may work the doors at both ends of an airlock.
+            int const floor = nextsectorneighborz(n, sec.floorz, 1, 1), ceiling = nextsectorneighborz(n, sec.ceilingz, -1, -1);
+            if (room.activatorTag && !(sec.lotag & 0x8000) && !room.moving && validSector(floor) && validSector(ceiling))
+            {
+                room.floorTravel = int64_t(sector[floor].floorz) - sec.floorz;
+                room.ceilingTravel = int64_t(sector[ceiling].ceilingz) - sec.ceilingz;
+            }
+            continue;
+        }
         if (!room.lockTag && (!world.duke || room.externalOperator)) continue;
         if (room.triggerOnly)
         {
@@ -6652,7 +8962,8 @@ void addRooms(Snapshot& world)
                 && (room.lockTag || (world.duke && (sec.lotag & 0xff) == ST_20_CEILING_DOOR && room.ceilingTravel < 0)))
             {
                 int64_t const raisedCeiling = fromCz + room.ceilingTravel;
-                if (std::min(fromFz, toFz) - std::max(raisedCeiling, int64_t(toCz)) >= world.height)
+                // A door which opens just far enough to duck through will do.
+                if (std::min(fromFz, toFz) - std::max(raisedCeiling, int64_t(toCz)) >= (world.coop ? std::min(world.height, 30 << 8) : world.height))
                     oper = n;
             }
             if (obstructed && !useWall && oper < 0 && !(a.cstat & 1))
@@ -6701,7 +9012,10 @@ void addRooms(Snapshot& world)
             if (subway) oper = a.nextsector;
             if (subway || split) controlTag = toLock ? toLock : fromLock;
             bool const door = glass || horizontalDoor || lift || subway || split || (obstructed && (useWall || oper >= 0 || controlTag > 0));
-            if (world.coop && !(room.water && next.water) && !door && opening < (38 << 8) && fromFz - toFz > (20 << 8) && fromFz - toFz <= JumpRise) continue;
+            // Jumping up into a low window only works out if the ceiling keeps
+            // the head of the player at the right height.
+            bool const guided = world.duke && opening >= (30 << 8) && fromCz >= toCz - (4 << 8);
+            if (world.coop && !(room.water && next.water) && !door && !guided && opening < (38 << 8) && fromFz - toFz > (20 << 8) && fromFz - toFz <= JumpRise) continue;
             bool const tiny = opening < (30 << 8) && !door;
             if (glass && (opening < (30 << 8) || fromFz - toFz > JumpRise)) continue;
             if (tiny && (!world.coop || opening < (12 << 8))) continue;
@@ -6772,19 +9086,30 @@ void addRooms(Snapshot& world)
                     getzrange(&below, n, &cz, &ch, &fz, &fh, 128, CLIPMASK0);
                     // A player or monster overhead moves on, the bot itself included.
                     bool const body = (ch & 0xc000) == 0xc000
-                        && (sprite[ch & 0x3fff].picnum == APLAYER || A_CheckEnemySprite(&sprite[ch & 0x3fff]));
+                        && (sprite[ch & 0x3fff].picnum == APLAYER || enemySprite(sprite[ch & 0x3fff]));
                     room.portals.back().covered = !body && cz > toFz - world.height;
                 }
             }
             // A switch can lower a blocking wall sprite into the floor.
             // Compare the panel to the opening, including its current height.
-            if (world.coop && !door && next.activatorTag && next.floorTravel > 0)
+            int64_t lowering = next.floorTravel;
+            if (world.duke && ((tag & 0x80ff) == ST_16_PLATFORM_DOWN || (tag & 0x80ff) == ST_17_PLATFORM_UP) && next.activatorTag && !next.moving)
+            {
+                int const landing = nextsectorneighborz(a.nextsector, sector[a.nextsector].floorz, 1, 1);
+                if (validSector(landing)) lowering = int64_t(sector[landing].floorz) - sector[a.nextsector].floorz;
+            }
+            if (world.coop && !door && next.activatorTag && lowering > 0)
                 for (int i = headspritesect[a.nextsector]; i >= 0; i = nextspritesect[i])
                 {
                     auto const& panel = sprite[i];
                     if (!(panel.cstat & CSTAT_SPRITE_BLOCK)
                         || (panel.cstat & CSTAT_SPRITE_ALIGNMENT_MASK) != CSTAT_SPRITE_ALIGNMENT_WALL
-                        || panel.lotag == next.activatorTag || distance(point, panel.xyz) > 256.) continue;
+                        || panel.lotag == next.activatorTag) continue;
+                    // Two panels side by side can bar a wide opening.
+                    double const angle = panel.ang * fPI / 1024., aside = double(point.x) - panel.x, across = double(point.y) - panel.y;
+                    if (distance(point, panel.xyz) > 256.
+                        && (std::abs(aside * std::cos(angle) + across * std::sin(angle)) > 256.
+                            || std::abs(across * std::cos(angle) - aside * std::sin(angle)) > tilesiz[panel.picnum].x * panel.xrepeat / 8. + 64.)) continue;
                     int32_t height;
                     int const base = panel.z + spriteheightofs(i, &height, 1);
                     if (base > seam.z && base - height < fromFz - (20 << 8))
@@ -6918,18 +9243,31 @@ void addRooms(Snapshot& world)
             for (int w = sec.wallptr, end = w + sec.wallnum; w < end; ++w)
             {
                 auto const& a = wall[w];
-                if (a.lotag <= 0 || (a.picnum != DIPSWITCH2 && a.picnum != DIPSWITCH3 && a.picnum != HANDSWITCH)
+                if (a.lotag <= 0 || switchTile(a.picnum) != 0
                     || std::find(controlTags.begin(), controlTags.end(), a.lotag) == controlTags.end()
                     || G_CheckActivatorMotion(a.lotag)) continue;
                 auto const& b = wall[a.point2];
                 vec3_t aim{ int((int64_t(a.x) + b.x) / 2), int((int64_t(a.y) + b.y) / 2), sec.floorz - world.height };
                 double const width = std::hypot(double(a.x) - b.x, double(a.y) - b.y);
                 if (width < 1.) continue;
-                vec3_t pos{ aim.x + int((double(a.y) - b.y) * 256 / width),
-                            aim.y + int((double(b.x) - a.x) * 256 / width), aim.z };
-                if (inside_p(pos.x, pos.y, n))
-                    world.objectives.push_back({ pos, aim, n, MAXSPRITES + w, a.lotag, 0,
+                // The switch may also be on top of a console or behind a sill.
+                for (int away = 256; away <= 640; away += 96)
+                {
+                    vec3_t pos{ aim.x + int((double(a.y) - b.y) * away / width),
+                                aim.y + int((double(b.x) - a.x) * away / width), aim.z };
+                    int16_t from = n;
+                    if (!inside_p(pos.x, pos.y, n))
+                    {
+                        updatesector(pos.x, pos.y, &from);
+                        if (!validSector(from) || int64_t(sector[from].floorz) - sector[from].ceilingz < world.height) continue;
+                        pos.z = aim.z = sector[from].floorz - world.height;
+                        if (!cansee(pos.x, pos.y, pos.z, from, aim.x, aim.y, aim.z, n)) continue;
+                    }
+                    else if (away > 256) break;
+                    world.objectives.push_back({ pos, aim, from, MAXSPRITES + w, a.lotag, 0,
                                                  Task::Switch, 30000, GateUse::WallSwitch });
+                    break;
+                }
             }
         }
         // Warp elevators have separate cars in disconnected sectors. The
@@ -6970,7 +9308,11 @@ void addRooms(Snapshot& world)
             if (!world.duke || !canFallThroughTransport(world, src, dst)) continue;
             passage = Passage::Fall;
         }
-        else if (lotag == 0) passage = Passage::Transport;
+        else if (lotag == 0)
+        {
+            passage = Passage::Transport;
+            world.rooms[src.sectnum].warpPad = true;
+        }
         else if (lotag == ST_1_ABOVE_WATER) passage = Passage::Dive;
         else if (lotag == ST_2_UNDERWATER) passage = Passage::Surface;
         else continue;
@@ -7036,6 +9378,40 @@ vec3_t velocity(DukePlayer_t const& p)
 }
 
 // Movement per tick. The engine moves its actors by half of their speed.
+// Where the monsters have been during the last few ticks.
+struct Trail
+{
+    std::array<vec3_t, 6> spots{};
+    uint32_t since = 0, last = 0;
+};
+std::vector<Trail> trails(MAXSPRITES);
+
+void trackMonsters()
+{
+    for (int i = headspritestat[STAT_ACTOR]; i >= 0; i = nextspritestat[i])
+    {
+        if (!A_CheckEnemySprite(&sprite[i])) continue;
+        auto& trail = trails[i];
+        if (trail.last + 1 != currentTick) trail.since = currentTick;
+        trail.last = currentTick;
+        trail.spots[currentTick % trail.spots.size()] = sprite[i].xyz;
+    }
+}
+
+// A monster often runs against a wall or turns on the spot, whatever speed it
+// claims to have, and it changes course all the time. Half of the way which it
+// really made comes closest to where it is going to be.
+vec3_t drift(int i)
+{
+    auto const& trail = trails[i];
+    int const ticks = std::min(int(trail.last - trail.since), int(trail.spots.size()) - 1);
+    if (currentTick - trail.last > 1 || ticks <= 0) return {};
+    auto const& now = trail.spots[trail.last % trail.spots.size()];
+    auto const& before = trail.spots[(trail.last - ticks) % trail.spots.size()];
+    if (distance(now, before) > 600. * ticks) return {}; // A transporter.
+    return { (now.x - before.x) / (2 * ticks), (now.y - before.y) / (2 * ticks), (now.z - before.z) / (2 * ticks) };
+}
+
 vec3_t velocity(spritetype const& s)
 {
     return { mulscale14(s.xvel, sintable[(s.ang + 512) & 2047]) / 2, mulscale14(s.xvel, sintable[s.ang & 2047]) / 2, s.zvel / 2 };
@@ -7048,7 +9424,7 @@ MovementObstacle blockingProp(int id)
     int const index = id & 0x3fff;
     if (!E_SpriteIsValid(index)) return {};
     auto const& s = sprite[index];
-    if ((s.cstat & 49) != 1 || s.picnum == APLAYER || s.picnum == TRIPBOMB || A_CheckEnemySprite(&s)) return {};
+    if ((s.cstat & 49) != 1 || s.picnum == APLAYER || s.picnum == TRIPBOMB || enemySprite(s)) return {};
     int const extent = 4 * s.clipdist + 164 + 96;
     return { s.xyz, index, -1, extent, extent };
 }
@@ -7363,7 +9739,7 @@ void observeApproach(Snapshot const& world, BotState& bot, Plan const& previous)
 }
 
 // Copy the active room only. The worker must not query live Build geometry.
-void observeBends(Layout& layout, int sectorNum, int z, int step, bool repeatedCrossing, bool unsupported)
+void observeBends(Layout& layout, int sectorNum, int z, int step, bool repeatedCrossing, bool unsupported, bool flying = false)
 {
     auto const& sec = sector[sectorNum];
     if (sec.wallnum > 160) return;
@@ -7373,7 +9749,12 @@ void observeBends(Layout& layout, int sectorNum, int z, int step, bool repeatedC
         auto const& b = wall[a.point2];
         auto const& c = wall[b.point2];
         bool blocking = !validSector(a.nextsector) || (a.cstat & 1), raised = false;
-        if (!blocking)
+        if (!blocking && flying)
+        {
+            int const mx = int((int64_t(a.x) + b.x) / 2), my = int((int64_t(a.y) + b.y) / 2);
+            blocking = getflorzofslope(a.nextsector, mx, my) - z < step || z - getceilzofslope(a.nextsector, mx, my) < (4 << 8);
+        }
+        else if (!blocking)
         {
             int const mx = int((int64_t(a.x) + b.x) / 2), my = int((int64_t(a.y) + b.y) / 2);
             int64_t const drop = int64_t(getflorzofslope(a.nextsector, mx, my)) - getflorzofslope(sectorNum, mx, my);
@@ -7422,14 +9803,137 @@ void observeBends(Layout& layout, int sectorNum, int z, int step, bool repeatedC
     }
 }
 
+// The leaf of a door which is swinging open will soon stand elsewhere. Don't
+// walk into the pocket behind it.
+void addOpeningLeaves(Layout& layout, int sectorNum, vec3_t const& pos)
+{
+    for (int i = headspritestat[STAT_EFFECTOR]; i >= 0; i = nextspritestat[i])
+    {
+        auto const& s = sprite[i];
+        int const turned = actor[i].t_data[4], turn = (s.yvel >> 3) * actor[i].t_data[3];
+        if (s.lotag != SE_11_SWINGING_DOOR || !turned || !turn || !validSector(s.sectnum) || distance(pos, s.xyz) > 6000.) continue;
+        auto const& door = sector[s.sectnum];
+        if ((door.lotag & 0x80ff) != (0x8000 | ST_23_SWINGING_DOOR) || wall[door.wallptr].nextsector != sectorNum) continue;
+        // It stops after a quarter turn.
+        int const left = turn > 0 ? 512 - turned : -511 - turned;
+        double const c = sintable[(left + 512) & 2047] / 16384., d = sintable[left & 2047] / 16384.;
+        auto const later = [&](int w) {
+            double const x = double(wall[w].x) - s.x, y = double(wall[w].y) - s.y;
+            return vec3_t{ int(s.x + x*c - y*d), int(s.y + x*d + y*c), 0 };
+        };
+        Layout leaf;
+        vec3_t middle{ 0, 0, 0 };
+        for (int w = door.wallptr, end = w + door.wallnum; w < end; ++w)
+        {
+            auto const a = later(w);
+            middle.x += a.x / door.wallnum, middle.y += a.y / door.wallnum;
+            leaf.outline.push_back({ a, later(wall[w].point2), -1, true, true });
+        }
+        // Too late if it already swings towards the player.
+        if (std::any_of(leaf.outline.begin(), leaf.outline.end(), [&](Boundary const& line) { return touchesBody(line, pos, 200.); })) continue;
+        layout.outline.insert(layout.outline.end(), leaf.outline.begin(), leaf.outline.end());
+        for (auto const& line : leaf.outline)
+            for (int const inset : { 264, 196 })
+            {
+                double const x = double(line.a.x) - middle.x, y = double(line.a.y) - middle.y;
+                int const px = line.a.x + (x < 0. ? -inset : inset), py = line.a.y + (y < 0. ? -inset : inset);
+                if (!inside_p(px, py, sectorNum)) continue;
+                layout.bends.push_back({ px, py, pos.z });
+                break;
+            }
+    }
+}
+
+// A straight line which leaves the room halfway may end at a wall next door.
+void observeBeyond(BotState& bot, int step)
+{
+    constexpr size_t Most = 400;
+    std::vector<int> seen{ bot.sector };
+    for (auto const& line : bot.outline)
+    {
+        if (line.blocking || line.wallNum < 0 || !validSector(wall[line.wallNum].nextsector)) continue;
+        int const next = wall[line.wallNum].nextsector;
+        if (std::find(seen.begin(), seen.end(), next) != seen.end()) continue;
+        seen.push_back(next);
+        for (int w = sector[next].wallptr, end = w + sector[next].wallnum; w < end && bot.beyond.size() < Most; ++w)
+        {
+            auto const& a = wall[w];
+            auto const& b = wall[a.point2];
+            if (a.nextsector == bot.sector) continue;
+            if (validSector(a.nextsector) && !(a.cstat & 1))
+            {
+                int const mx = int((int64_t(a.x) + b.x) / 2), my = int((int64_t(a.y) + b.y) / 2);
+                int const floor = getflorzofslope(a.nextsector, mx, my), ceiling = getceilzofslope(a.nextsector, mx, my);
+                int const here = getflorzofslope(next, mx, my);
+                if (here - floor <= step && std::min(floor, here) - std::max(ceiling, getceilzofslope(next, mx, my)) >= PHEIGHT)
+                {
+                    // Open, but nobody knows what comes after that.
+                    bot.beyond.push_back({ { a.x, a.y, 0 }, { b.x, b.y, 0 }, next, true });
+                    continue;
+                }
+            }
+            bot.beyond.push_back({ { a.x, a.y, 0 }, { b.x, b.y, 0 }, next });
+        }
+    }
+}
+
+// Furniture and whatever hangs from the ceiling at head height bars the way as well.
+void addProps(Layout& layout, int sectorNum, vec3_t const& pos, int step)
+{
+    int found = 0;
+    for (int i = headspritesect[sectorNum]; i >= 0 && found < 12; i = nextspritesect[i])
+    {
+        auto const& s = sprite[i];
+        if ((s.cstat & 49) != 1 || s.picnum == APLAYER || s.picnum == TRIPBOMB || s.xvel || enemySprite(s) || distance(pos, s.xyz) > 3000.) continue;
+        int32_t height = 0;
+        int const bottom = s.z + spriteheightofs(i, &height, 1);
+        if (pos.z <= bottom - height - step || pos.z >= bottom + (4 << 8)) continue;
+        ++found;
+        int const half = 4 * s.clipdist, around = half + 196;
+        vec3_t const corners[] = { { s.x - half, s.y - half, 0 }, { s.x + half, s.y - half, 0 }, { s.x + half, s.y + half, 0 }, { s.x - half, s.y + half, 0 } };
+        for (int c = 0; c < 4; ++c) layout.outline.push_back({ corners[c], corners[(c + 1) & 3], -1, true, false });
+        for (int c = 0; c < 4; ++c)
+        {
+            vec3_t const bend{ s.x + (c == 0 || c == 3 ? -around : around), s.y + (c < 2 ? -around : around), pos.z };
+            if (inside_p(bend.x, bend.y, sectorNum)) layout.bends.push_back(bend);
+        }
+    }
+}
+
+// The windows of a train car leave a thin rim around it which nobody can reach.
+bool carWindow(Portal const& edge)
+{
+    if (edge.id < 0 || edge.id >= numwalls || !validSector(wall[edge.id].nextsector)) return false;
+    int const inside = sectorofwall(edge.id);
+    if (!validSector(inside)) return false;
+    bool const outward = sector[inside].lotag == ST_31_TWO_WAY_TRAIN;
+    int const car = outward ? inside : wall[edge.id].nextsector;
+    if (sector[car].lotag != ST_31_TWO_WAY_TRAIN) return false;
+    auto const& a = wall[edge.id];
+    auto const& b = wall[a.point2];
+    double const x = double(b.x) - a.x, y = double(b.y) - a.y, length = std::hypot(x, y);
+    if (length < 1.) return false;
+    // The inside of a sector lies to the right of its walls.
+    double const depth = (outward ? 100. : -100.) / length;
+    return !inside_p(int((double(a.x) + b.x) / 2 - y * depth), int((double(a.y) + b.y) / 2 + x * depth), car);
+}
+
 // Rotating walls can close the gap to the next corner while the sectors
 // remain connected. Let routes test the room at the current angle.
 void addLayouts(Snapshot& world)
 {
+    if (world.coop && DUKE)
+        for (auto& room : world.rooms)
+            if (std::any_of(room.portals.begin(), room.portals.end(), [&](Portal const& edge) { return room.train >= 0 || world.rooms[edge.destination].train >= 0; }))
+                room.portals.erase(std::remove_if(room.portals.begin(), room.portals.end(), carWindow), room.portals.end());
     for (int n = 0; n < numsectors; ++n)
     {
         auto& room = world.rooms[n];
-        if (room.rotating || room.moving || room.water || room.sweptNow || (!room.swept && std::none_of(room.portals.begin(), room.portals.end(), [&](Portal const& portal) {
+        // A train at rest fills most of its tunnel. Only its doors lead out.
+        bool const track = world.coop && DUKE && std::any_of(room.portals.begin(), room.portals.end(), [&](Portal const& portal) {
+            auto const& next = world.rooms[portal.destination];
+            return next.train >= 0 && !next.moving; });
+        if (room.rotating || room.moving || room.water || room.sweptNow || (!room.swept && !track && std::none_of(room.portals.begin(), room.portals.end(), [&](Portal const& portal) {
                 auto const& next = world.rooms[portal.destination];
                 // Blades which never stop turning only bar the way for a moment.
                 bool const endless = sector[portal.destination].lotag != ST_30_ROTATE_RISE_BRIDGE && sector[portal.destination].extra >> 3;
@@ -7441,6 +9945,7 @@ void addLayouts(Snapshot& world)
         {
             int const beyond = wall[line.wallNum].nextsector;
             if (room.swept && validSector(beyond) && solidTrain(beyond, world.height)) line.blocking = true;
+            if (track && validSector(beyond) && world.rooms[beyond].train >= 0) line.blocking = true;
         }
         if (layout.bends.empty()) continue;
         // Join bends which can see each other.
@@ -7462,9 +9967,118 @@ void addLayouts(Snapshot& world)
                     }
             }
         }
+        room.track = track;
         room.layout = int(world.layouts.size());
         world.layouts.push_back(std::move(layout));
     }
+}
+
+std::shared_ptr<BossGround const> bossGround;
+
+// Explore the ground around the player, then let the boss stand everywhere on it.
+std::shared_ptr<BossGround const> exploreBossGround(vec3_t const& start, int startSector)
+{
+    constexpr int Cell = BossGround::Cell, Limit = 4000, Side = 125;
+    constexpr double Reach = 2600.;
+    constexpr int Hall = 500; // So many cells leave enough room to run in circles.
+    struct Node { vec3_t pos; int16_t sector; int column, row; std::array<int, 4> links; bool explored; };
+    std::vector<Node> nodes;
+    std::vector<int> index(Side * Side, -1);
+    auto ground = std::make_shared<BossGround>();
+    ground->level = ud.volume_number * 64 + ud.level_number;
+    ground->width = ground->height = Side;
+    ground->x = start.x - Side / 2 * Cell - Cell / 2;
+    ground->y = start.y - Side / 2 * Cell - Cell / 2;
+    nodes.push_back({ { start.x, start.y, getflorzofslope(startSector, start.x, start.y) }, int16_t(startSector), Side / 2, Side / 2, { -1, -1, -1, -1 }, false });
+    index[Side / 2 * Side + Side / 2] = 0;
+    for (size_t n = 0; n < nodes.size() && n < size_t(Limit); ++n)
+    {
+        bool edge = false;
+        for (int d = 0; d < 4; ++d)
+        {
+            Node const node = nodes[n];
+            if (node.links[d] >= 0) continue;
+            int const column = node.column + Across[d], row = node.row + Along[d];
+            if (column < 0 || row < 0 || column >= Side || row >= Side)
+            {
+                edge = true;
+                continue;
+            }
+            vec3_t to{ node.pos.x + Across[d] * Cell, node.pos.y + Along[d] * Cell, 0 };
+            int16_t there = node.sector;
+            updatesector(to.x, to.y, &there);
+            if (!validSector(there)) continue;
+            to.z = getflorzofslope(there, to.x, to.y);
+            // A trench is no obstacle, neither for a player nor for the boss.
+            if (std::abs(to.z - node.pos.z) > JumpRise || to.z - getceilzofslope(there, to.x, to.y) < PHEIGHT + (4 << 8)) continue;
+            vec3_t at{ node.pos.x, node.pos.y, std::min(node.pos.z, to.z) - PHEIGHT };
+            int16_t end = node.sector;
+            // Only walls count. Whoever stands around there won't stay.
+            clipmove(&at, &end, (to.x - at.x) * 16384, (to.y - at.y) * 16384, 164, 4 << 8, 20 << 8, 1);
+            if (distance(at, to) > 60.) continue;
+            int& known = index[row * Side + column];
+            if (known < 0)
+            {
+                known = int(nodes.size());
+                nodes.push_back({ to, there, column, row, { -1, -1, -1, -1 }, false });
+            }
+            else if (std::abs(nodes[known].pos.z - to.z) > JumpRise) continue;
+            nodes[n].links[d] = known;
+            nodes[known].links[(d + 2) & 3] = int(n);
+        }
+        nodes[n].explored = !edge;
+    }
+    ground->size = int(nodes.size());
+    std::vector<bool> trapped(nodes.size());
+    std::vector<int> part(nodes.size()), queue;
+    for (auto const& boss : nodes)
+    {
+        if ((boss.column | boss.row) & 1) continue;
+        std::fill(part.begin(), part.end(), -1);
+        for (size_t n = 0; n < nodes.size(); ++n)
+            if (distance(nodes[n].pos, boss.pos) < Reach) part[n] = -2;
+        std::vector<int> sizes;
+        for (size_t root = 0; root < nodes.size(); ++root)
+        {
+            if (part[root] != -1) continue;
+            int const id = int(sizes.size());
+            sizes.push_back(0);
+            queue.assign(1, int(root));
+            part[root] = id;
+            while (!queue.empty())
+            {
+                auto const& node = nodes[queue.back()];
+                queue.pop_back();
+                // Nobody knows how it goes on from the edge of the known ground.
+                sizes[id] += node.explored ? 1 : Limit;
+                for (int const next : node.links)
+                    if (next >= 0 && part[next] == -1) part[next] = id, queue.push_back(next);
+            }
+        }
+        if (sizes.size() < 2) continue;
+        int const most = *std::max_element(sizes.begin(), sizes.end());
+        for (size_t n = 0; n < nodes.size(); ++n)
+            if (part[n] >= 0 && sizes[part[n]] < std::min(most, Hall)) trapped[n] = true;
+    }
+    std::vector<int> way(nodes.size(), -1);
+    queue.clear();
+    for (size_t n = 0; n < nodes.size(); ++n)
+        if (!trapped[n]) way[n] = 0, queue.push_back(int(n));
+    // Without much room anywhere there is nothing to choose from.
+    if (queue.size() * 3 < nodes.size()) return ground;
+    for (size_t i = 0; i < queue.size(); ++i)
+        for (int const next : nodes[queue[i]].links)
+            if (next >= 0 && way[next] < 0) way[next] = way[queue[i]] + Cell, queue.push_back(next);
+    ground->exits.assign(Side * Side, -1);
+    ground->ways.assign(Side * Side, 0);
+    for (size_t n = 0; n < nodes.size(); ++n)
+    {
+        size_t const cell = nodes[n].row * Side + nodes[n].column;
+        ground->exits[cell] = way[n];
+        for (int d = 0; d < 4; ++d)
+            if (nodes[n].links[d] >= 0) ground->ways[cell] |= 1 << d;
+    }
+    return ground;
 }
 
 // Places along the walls of large, safe rooms where a player can run to.
@@ -7577,6 +10191,7 @@ void addCarousels(Snapshot& world)
         auto found = std::find_if(world.carousels.begin(), world.carousels.end(), [&](Carousel const& other) { return other.room == around; });
         if (found == world.carousels.end()) found = world.carousels.insert(found, { around, {}, {} });
         found->blades.push_back(std::move(blade));
+        world.rooms[effect.sectnum].blade = true;
     }
     for (auto& carousel : world.carousels)
     {
@@ -7589,7 +10204,7 @@ void addCarousels(Snapshot& world)
                 || std::any_of(carousel.blades.begin(), carousel.blades.end(), [&](Carousel::Blade const& blade) {
                     return std::any_of(blade.outline.begin(), blade.outline.end(), [&](vec2_t const& p) { return p.x == a.x && p.y == a.y; }); }))) continue;
             auto const& b = wall[wall[w].point2].xy;
-            carousel.walls.push_back({ { a.x, a.y, 0 }, { b.x, b.y, 0 } });
+            carousel.walls.push_back({ { a.x, a.y, 0 }, { b.x, b.y, 0 }, next });
         }
     }
 }
@@ -7695,14 +10310,23 @@ void observeHiding(BotState& bot)
     }
 }
 
-bool walkTo(DukePlayer_t const& p, vec3_t const& from, int fromSector, vec3_t& spot, int16_t& sectorNum);
+bool walkTo(DukePlayer_t const& p, vec3_t const& from, int fromSector, vec3_t& spot, int16_t& sectorNum, bool wade);
+int footing(DukePlayer_t const& p, vec3_t pos, int sectorNum, int width = 32);
 
 // Can bullets reach any part of someone standing over there? They spread, and a
 // body is a lot wider than an eye.
 bool inLineOfFire(vec3_t const& spot, int sectorNum, Threat const& enemy)
 {
     constexpr double HalfWidth = 220.;
-    vec3_t const muzzle{ enemy.pos.x, enemy.pos.y, enemy.pos.z - (7 << 8) };
+    vec3_t muzzle{ enemy.pos.x, enemy.pos.y, enemy.pos.z - (7 << 8) };
+    // All but the commanders carry their gun in the right hand. Next to a
+    // corner this makes a big difference on the other side of it.
+    int const facing = direction(enemy.pos, spot);
+    if (DUKE && !enemy.commander)
+    {
+        muzzle.x += sintable[(facing + 1024 + 96) & 2047] >> 7;
+        muzzle.y += sintable[(facing + 512 + 96) & 2047] >> 7;
+    }
     double const range = std::max(1., distance(spot, enemy.pos));
     double const x = (double(enemy.pos.x) - spot.x) / range, y = (double(enemy.pos.y) - spot.y) / range;
     for (double side : { 0., -HalfWidth, HalfWidth })
@@ -7716,12 +10340,232 @@ bool inLineOfFire(vec3_t const& spot, int sectorNum, Threat const& enemy)
     return false;
 }
 
+bool smallLord(int i)
+{
+    auto const& s = sprite[i];
+    return DUKE && s.pal && (bossTile(s.picnum) || s.picnum == BOSS1STAYPUT) && s.extra > 0 && !shrunkEnemy(s) && !shrinkingEnemy(i);
+}
+
+// Which part of a big body shows from over there? Returns its width.
+double exposedEdge(vec3_t const& eye, int sectorNum, Threat const& enemy, vec3_t& aim)
+{
+    constexpr int Step = 40;
+    auto const& s = sprite[enemy.id];
+    // Bullets hit a little less than the whole picture.
+    int const reach = int(tilesiz[s.picnum].x * s.xrepeat / 11.31 * .87) / Step * Step;
+    double const range = std::max(1., distance(eye, enemy.pos));
+    double const x = (double(enemy.pos.x) - eye.x) / range, y = (double(enemy.pos.y) - eye.y) / range;
+    int widest = 0, since = 0;
+    bool open = false;
+    for (int side = -reach; side <= reach + Step; side += Step)
+    {
+        vec3_t const part{ int(enemy.pos.x - y * side), int(enemy.pos.y + x * side), enemy.pos.z };
+        int16_t partSector = int16_t(enemy.sector);
+        if (side <= reach) updatesector(part.x, part.y, &partSector);
+        bool seen = side <= reach && partSector >= 0 && visible(eye, sectorNum, part, partSector);
+        if (seen)
+        {
+            // Some of what the eyes see through stops bullets.
+            hitdata_t hit{};
+            hitscan(&eye, int16_t(sectorNum), part.x - eye.x, part.y - eye.y, part.z - eye.z, &hit, CLIPMASK1);
+            seen = hit.sprite == enemy.id;
+        }
+        if (seen && !open) since = side;
+        if (!seen && open && side - Step - since > widest)
+        {
+            widest = side - Step - since;
+            double const middle = since + widest / 2.;
+            aim = { int(enemy.pos.x - y * middle), int(enemy.pos.y + x * middle), enemy.pos.z };
+        }
+        open = seen;
+    }
+    return widest;
+}
+
+// A small battlelord is a lot wider than the player, and carries its gun on one
+// side. Far enough behind a corner there are places from where the edge of its
+// body can be hit, while none of its bullets get past that corner.
+bool findStand(Snapshot const& world, BotState const& bot, DukePlayer_t const& p, std::vector<Threat const*> const& gunners, Threat const& foe, vec3_t& stand)
+{
+    constexpr double Width = 80., Nearest = 700., Farthest = 5000., Restless = 2500.;
+    constexpr int Directions = 24;
+    auto const rate = [&](vec3_t const& spot, int sectorNum) {
+        double const range = distance(spot, foe.pos);
+        if (range < Nearest || range > Farthest) return Unreachable;
+        if (std::any_of(gunners.begin(), gunners.end(), [&](Threat const* enemy) { return inLineOfFire(spot, sectorNum, *enemy); })) return Unreachable;
+        vec3_t aim{};
+        double const width = exposedEdge(spot, sectorNum, foe, aim);
+        if (width < Width) return Unreachable;
+        // It only stays where it is as long as the player is close.
+        double const apart = std::abs(double(spot.x) - foe.pos.x) + std::abs(double(spot.y) - foe.pos.y);
+        return distance(bot.pos, spot) - width + (apart > Restless ? 500. : 0.);
+    };
+    // Don't change places without need.
+    if (stand.x || stand.y)
+    {
+        vec3_t spot = stand;
+        int16_t sectorNum = -1;
+        if (walkTo(p, bot.pos, bot.sector, spot, sectorNum) && validSector(sectorNum) && rate(stand, sectorNum) < Unreachable) return true;
+    }
+    double best = rate(bot.pos, bot.sector);
+    if (best < Unreachable) stand = bot.pos;
+    // The own body isn't in the way over there.
+    auto& body = sprite[p.i];
+    auto const cstat = body.cstat;
+    for (int run : { 200, 400, 650, 950, 1300, 1700, 2200 })
+    {
+        if (run - 700. > best) break;
+        for (int i = 0; i < Directions; ++i)
+        {
+            int const angle = i * 2048 / Directions;
+            vec3_t spot{ bot.pos.x + mulscale14(run, sintable[(angle + 512) & 2047]), bot.pos.y + mulscale14(run, sintable[angle]), bot.pos.z };
+            int16_t sectorNum = int16_t(bot.sector);
+            if (!walkTo(p, bot.pos, bot.sector, spot, sectorNum) || !validSector(sectorNum)
+                || (world.rooms[sectorNum].damaging && !world.rooms[sectorNum].onDeck(spot, world.height))) continue;
+            body.cstat = 0;
+            double cost = rate(spot, sectorNum);
+            body.cstat = cstat;
+            if (cost >= best) continue;
+            // Getting there takes a while as well.
+            vec3_t const half{ (bot.pos.x + spot.x) / 2, (bot.pos.y + spot.y) / 2, (bot.pos.z + spot.z) / 2 };
+            int16_t halfSector = int16_t(bot.sector);
+            updatesector(half.x, half.y, &halfSector);
+            if (halfSector < 0 || inLineOfFire(half, halfSector, foe)) cost += run;
+            if (cost >= best) continue;
+            best = cost;
+            stand = spot;
+        }
+    }
+    return best < Unreachable;
+}
+
+// Where on its way does a small battlelord which hasn't noticed the bot yet
+// come into view? Returns the distance to that place.
+double findExposure(BotState const& bot, DukePlayer_t const& p, Plan const& plan, vec3_t& corner, Threat const*& foe)
+{
+    constexpr double Stride = 150., Farthest = 1100., Sight = 11000.;
+    std::vector<Threat const*> lords;
+    for (auto const& enemy : bot.threats)
+        if (enemy.miniboss && enemy.shrinkable && enemy.health > 0 && !enemy.shrunk && !enemy.shrinking && distance(bot.pos, enemy.pos) < Sight)
+        {
+            if (enemy.visible) return Unreachable;
+            lords.push_back(&enemy);
+        }
+    if (lords.empty()) return Unreachable;
+    int const height = getflorzofslope(bot.sector, bot.pos.x, bot.pos.y) - bot.pos.z;
+    vec3_t from = bot.pos;
+    int16_t sectorNum = int16_t(bot.sector);
+    double walked = 0.;
+    for (int i = 0; i < plan.wayLength; ++i)
+    {
+        auto const& to = plan.way[i];
+        double const length = distance(from, to);
+        for (double done = Stride; done < length + Stride; done += Stride)
+        {
+            double const part = length < 1. ? 1. : std::min(1., done / length);
+            vec3_t spot{ int(from.x + (double(to.x) - from.x) * part), int(from.y + (double(to.y) - from.y) * part), 0 };
+            updatesector(spot.x, spot.y, &sectorNum);
+            if (sectorNum < 0 || walked + length * part > Farthest) return Unreachable;
+            spot.z = getflorzofslope(sectorNum, spot.x, spot.y) - height;
+            for (auto const* lord : lords)
+                if (visible(spot, sectorNum, lord->pos, lord->sector))
+                {
+                    corner = spot;
+                    foe = lord;
+                    return walked + length * part;
+                }
+        }
+        walked += length;
+        from = to;
+    }
+    return Unreachable;
+}
+
+// Would running straight towards it get the player there?
+bool clearRun(DukePlayer_t const& p, vec3_t const& to)
+{
+    constexpr double Stride = 128.;
+    vec3_t spot = p.pos;
+    int16_t sectorNum = p.cursectnum;
+    int const steps = int(distance(spot, to) / Stride) + 1;
+    for (int step = 0; step < steps && sectorNum >= 0; ++step)
+    {
+        double const left = std::max(1., distance(spot, to)), length = std::min(left, Stride);
+        clipmove(&spot, &sectorNum, int32_t((double(to.x) - spot.x) * length / left * 16384.),
+                 int32_t((double(to.y) - spot.y) * length / left * 16384.), 164, 4 << 8, p.autostep, CLIPMASK0);
+    }
+    return sectorNum >= 0 && distance(spot, to) < Stride;
+}
+
+bool observeStand(Snapshot const& world, BotState& bot, int slot, bool sniped)
+{
+    constexpr double Sight = 9000., Reach = 5000.;
+    auto& state = slotStates[slot];
+    auto& duel = state.duel;
+    if (!bot.footing || bot.underwater || bot.surfaceWater || bot.shrunk || bot.fuse || bot.thrown
+        || int32_t(duel.standRest - world.tick) > 0
+        || (!armed(bot, world.weaponIds[SHRINKER_WEAPON__STATIC])
+            && !armed(bot, world.weaponIds[SHOTGUN_WEAPON__STATIC]) && !armed(bot, world.weaponIds[CHAINGUN_WEAPON__STATIC])
+            && !armed(bot, world.weaponIds[PISTOL_WEAPON__STATIC]))) return false;
+    std::vector<Threat const*> gunners;
+    Threat const* foe = nullptr;
+    for (auto const& enemy : bot.threats)
+    {
+        if (enemy.health <= 0 || enemy.shrunk || enemy.shrinking) continue;
+        double const range = distance(bot.pos, enemy.pos);
+        if (!enemy.miniboss && !enemy.commander)
+        {
+            if (enemy.visible && !enemy.egg && range < Sight) return false;
+            continue;
+        }
+        if (range > Sight) continue;
+        bool const asleep = enemy.miniboss && enemy.health > 1000;
+        if (!asleep) gunners.push_back(&enemy);
+        if (!enemy.miniboss || range > Reach || (asleep && !enemy.visible)
+            || std::find(state.metLords.begin(), state.metLords.end(), enemy.id) == state.metLords.end()) continue;
+        if (!foe || range < distance(bot.pos, foe->pos)) foe = &enemy;
+    }
+    if (!foe)
+    {
+        duel.stand = {};
+        return false;
+    }
+    if (!sniped && world.tick - duel.standSearched < TickRate / 3) return false;
+    duel.standSearched = world.tick;
+    if (!sniped) duel.stand = {};
+    if (std::find(gunners.begin(), gunners.end(), foe) == gunners.end()) gunners.push_back(foe);
+    if (!findStand(world, bot, *g_player[slot].ps, gunners, *foe, duel.stand)) return false;
+    // Something must come of it.
+    int tally = bot.health;
+    for (auto const* enemy : gunners) tally += enemy->health;
+    if (!sniped || tally != duel.tally) duel.tally = tally, duel.quietSince = world.tick;
+    if (world.tick - duel.quietSince > 6 * TickRate)
+    {
+        duel.standRest = world.tick + 15 * TickRate;
+        return false;
+    }
+    duel.sniping = duel.active = duel.hidden = true;
+    duel.foe = foe->id;
+    duel.seenAt = duel.inViewAt = duel.foughtAt = world.tick;
+    duel.waitingSince = 0;
+    duel.look = direction(bot.pos, foe->pos);
+    duel.corner = bot.pos;
+    state.holdout.active = bot.holdout.active = false;
+    bot.duel = duel;
+    return true;
+}
+
 void observeDuel(Snapshot const& world, BotState& bot, int slot)
 {
     constexpr double Sight = 16000.;
     auto& duel = slotStates[slot].duel;
     duel.active = duel.stepOut = duel.advance = duel.deeper = false;
-    if (!bot.grounded || bot.underwater || bot.surfaceWater || bot.shrunk || bot.fuse || bot.thrown) return;
+    bool const sniped = duel.sniping;
+    duel.sniping = false;
+    if (easyPrey(world, bot)) return;
+    if (observeStand(world, bot, slot, sniped)) return;
+    if (bot.holdout.active && bot.holdout.distant && !bot.holdout.reached) return;
+    if (!bot.footing || bot.underwater || bot.surfaceWater || bot.shrunk || bot.fuse || bot.thrown) return;
     std::vector<Threat const*> gunners;
     Threat const* nearest = nullptr;
     for (auto const& enemy : bot.threats)
@@ -7730,7 +10574,24 @@ void observeDuel(Snapshot const& world, BotState& bot, int slot)
         gunners.push_back(&enemy);
         if (enemy.visible && (!nearest || distance(bot.pos, enemy.pos) < distance(bot.pos, nearest->pos))) nearest = &enemy;
     }
-    if (gunners.empty() || int32_t(duel.restUntil - world.tick) > 0) return;
+    // A crystal ends the fight. With anything else take turns with them: hide
+    // while they shoot, and shoot while they don't.
+    bool const crystal = bot.weapon == world.weaponIds[SHRINKER_WEAPON__STATIC] && armed(bot, bot.weapon);
+    bool const underFire = !crystal && std::any_of(gunners.begin(), gunners.end(), [](Threat const* enemy) { return enemy->visible && enemy->firing; });
+    if (gunners.empty() || (int32_t(duel.restUntil - world.tick) > 0 && !underFire)) return;
+    // Going back and forth in front of someone who sleeps leads nowhere.
+    int tally = bot.health;
+    for (auto const* enemy : gunners) tally += enemy->health;
+    for (int const rounds : bot.ammo) tally += rounds;
+    if (tally != duel.tally || world.tick - duel.foughtAt > 3 * TickRate) duel.tally = tally, duel.quietSince = world.tick;
+    duel.foughtAt = world.tick;
+    if (world.tick - duel.quietSince > 12 * TickRate)
+    {
+        duel.quietSince = world.tick;
+        duel.waitingSince = 0;
+        duel.restUntil = world.tick + 20 * TickRate;
+        return;
+    }
     double reach = 0.;
     for (auto const& weapon : { std::make_pair(int(RPG_WEAPON__STATIC), 11000.), std::make_pair(int(DEVISTATOR_WEAPON__STATIC), 9000.),
             std::make_pair(int(SHRINKER_WEAPON__STATIC), 9000.),
@@ -7745,9 +10606,18 @@ void observeDuel(Snapshot const& world, BotState& bot, int slot)
     };
     // Where is the closest place which none of them can hit? A place which none
     // of them can see is better than nothing.
-    auto const findCover = [&](Threat const& foe, double best) {
+    auto const findCover = [&](Threat const& foe, double best, bool safeOnly) {
         double closest = best;
         bool found = false, sheltered = false;
+        // Don't change course as long as the last choice is still good.
+        double const left = distance(bot.pos, duel.cover);
+        if (left > 32. && left < best)
+        {
+            vec3_t spot = duel.cover;
+            int16_t sectorNum = int16_t(bot.sector);
+            if (walkTo(p, bot.pos, bot.sector, spot, sectorNum) && std::none_of(gunners.begin(), gunners.end(), [&](Threat const* enemy) {
+                    return visible(spot, sectorNum, enemy->pos, enemy->sector) || inLineOfFire(spot, sectorNum, *enemy); })) return true;
+        }
         for (int run : { 250, 450, 700, 1100, 1700, 2400 })
         {
             if (run >= best) break;
@@ -7756,10 +10626,12 @@ void observeDuel(Snapshot const& world, BotState& bot, int slot)
                 int const angle = i * 2048 / Directions;
                 vec3_t spot{ bot.pos.x + mulscale14(run, sintable[(angle + 512) & 2047]), bot.pos.y + mulscale14(run, sintable[angle]), bot.pos.z };
                 int16_t sectorNum = int16_t(bot.sector);
-                if (!walkTo(p, bot.pos, bot.sector, spot, sectorNum) || !validSector(sectorNum) || world.rooms[sectorNum].damaging) continue;
+                if (!walkTo(p, bot.pos, bot.sector, spot, sectorNum) || !validSector(sectorNum)
+                    || (world.rooms[sectorNum].damaging && !world.rooms[sectorNum].onDeck(spot, world.height))) continue;
                 if (std::any_of(gunners.begin(), gunners.end(), [&](Threat const* enemy) {
                         return visible(spot, sectorNum, enemy->pos, enemy->sector); })) continue;
                 bool const safe = std::none_of(gunners.begin(), gunners.end(), [&](Threat const* enemy) { return inLineOfFire(spot, sectorNum, *enemy); });
+                if (safeOnly && !safe) continue;
                 // Of two equally close places take the one further away from them.
                 double const cost = run - .1 * (distance(spot, foe.pos) - distance(bot.pos, foe.pos));
                 if (safe < sheltered || (safe == sheltered && cost >= closest)) continue;
@@ -7774,13 +10646,17 @@ void observeDuel(Snapshot const& world, BotState& bot, int slot)
     };
     if (nearest)
     {
-        duel.seenAt = world.tick;
+        duel.seenAt = duel.inViewAt = world.tick;
         duel.corner = bot.pos;
         duel.look = direction(bot.pos, nearest->pos);
         duel.hidden = false;
         bool const near = distance(bot.pos, nearest->pos) < reach;
         if (near) duel.waitingSince = 0;
-        if (near && !bot.reloading && !drawing(*nearest, bot.pos))
+        // Close to the player, a battlelord starts again without a pause.
+        constexpr double Restless = 2700.;
+        bool const pausing = !crystal && near && !underFire && nearest->miniboss && !nearest->boss && distance(bot.pos, nearest->pos) > Restless;
+        if (pausing) return;
+        if (near && !underFire && !bot.reloading && !drawing(*nearest, bot.pos))
         {
             // Step out far enough to clear the edge of the cover, then fire.
             int const weapon = bot.weapon;
@@ -7802,9 +10678,41 @@ void observeDuel(Snapshot const& world, BotState& bot, int slot)
             return;
         }
         duel.steppedOutAt = 0;
-        duel.active = findCover(*nearest, near ? 900. : 2600.);
+        // Getting the right weapon out takes longer than a run to somewhere safe.
+        // Bullets hit as often there as in the open if any part of the body sticks out.
+        duel.active = findCover(*nearest, !near || underFire ? 2600. : drawing(*nearest, bot.pos) ? 1800. : 900., underFire);
         if (duel.active) bot.duel = duel;
         return;
+    }
+    // They may have moved on. The corner is only good as long as it shows one of them.
+    bool inView = false;
+    if (duel.seenAt)
+    {
+        int16_t sectorNum = int16_t(bot.sector);
+        updatesector(duel.corner.x, duel.corner.y, &sectorNum);
+        inView = validSector(sectorNum) && std::any_of(gunners.begin(), gunners.end(), [&](Threat const* enemy) {
+            return visible(duel.corner, sectorNum, enemy->pos, enemy->sector); });
+        if (inView) duel.inViewAt = world.tick;
+        else if (world.tick - duel.inViewAt > TickRate) duel.seenAt = 0;
+    }
+    // Strike first. A battlelord which hasn't seen the bot yet needs a moment to
+    // wake up. Have the crystal or the rocket on its way by then.
+    if (!duel.seenAt || world.tick - duel.seenAt > 2 * TickRate)
+    {
+        vec3_t corner{};
+        Threat const* sleeper = nullptr;
+        bool const ready = armed(bot, world.weaponIds[SHRINKER_WEAPON__STATIC]) || armed(bot, world.weaponIds[RPG_WEAPON__STATIC])
+            || armed(bot, world.weaponIds[DEVISTATOR_WEAPON__STATIC]);
+        if (ready && findExposure(bot, p, slotStates[slot].plan, corner, sleeper) < Unreachable
+            && distance(corner, sleeper->pos) < reach && clearRun(p, corner))
+        {
+            duel.seenAt = duel.inViewAt = world.tick;
+            inView = true;
+            duel.corner = corner;
+            duel.cover = bot.pos;
+            duel.look = direction(corner, sleeper->pos);
+            duel.waitingSince = duel.steppedOutAt = 0;
+        }
     }
     if (world.tick - duel.seenAt > 8 * TickRate || !duel.seenAt || distance(bot.pos, duel.corner) > 3000.) return;
     // Out of sight. Come back out with a loaded weapon once they are in reach.
@@ -7823,12 +10731,18 @@ void observeDuel(Snapshot const& world, BotState& bot, int slot)
     Threat const* first = nullptr;
     for (auto const* enemy : gunners)
         if (!first || distance(duel.corner, enemy->pos) < distance(duel.corner, first->pos)) first = enemy;
-    duel.stepOut = near && !bot.reloading && !drawing(*first, duel.corner);
+    bool const waitForPause = !crystal && std::any_of(gunners.begin(), gunners.end(), [&](Threat const* enemy) {
+        return enemy->firing && distance(duel.corner, enemy->pos) < Sight; });
+    // Up close there is no pause to wait for. Fall back instead, as long as
+    // there is somewhere to go.
+    bool const restless = !crystal && !bot.cornered && first->miniboss && !first->boss && first->health > 90 && first->health <= 1000
+        && int32_t(slotStates[slot].distantRest - world.tick) <= 0 && distance(duel.corner, first->pos) < 2700.;
+    duel.stepOut = near && inView && !bot.reloading && !waitForPause && !restless && !drawing(*first, duel.corner);
     duel.foe = first->id;
     if (duel.stepOut) duel.steppedOutAt = world.tick;
     // Being out of sight doesn't mean being out of the way of the bullets.
     else if (std::any_of(gunners.begin(), gunners.end(), [&](Threat const* enemy) { return inLineOfFire(bot.pos, bot.sector, *enemy); }))
-        duel.deeper = findCover(*first, 1200.);
+        duel.deeper = findCover(*first, waitForPause ? 2600. : 1200., true);
     bot.duel = duel;
 }
 
@@ -7838,7 +10752,7 @@ void observeAmbush(Snapshot const& world, BotState& bot, int slot)
     constexpr int Reserve = 2; // Cracked walls and tripmines need some as well.
     auto& state = slotStates[slot];
     bool const waiting = (bot.duel.active && bot.duel.hidden && !bot.duel.stepOut) || (bot.holdout.active && bot.holdout.reached);
-    if (!waiting || !bot.grounded || bot.shrunk || bot.thrown || bot.fuse || bot.mine.sprite >= 0 || bot.kickback
+    if (!waiting || !bot.footing || bot.shrunk || bot.thrown || bot.fuse || bot.mine.sprite >= 0 || bot.kickback
         || bot.ammo[HANDBOMB_WEAPON] <= Reserve || int32_t(state.ambushRest - world.tick) > 0
         || std::any_of(bot.threats.begin(), bot.threats.end(), [&](Threat const& t) {
             // It takes a lot more than a pipebomb to stop a battlelord.
@@ -7876,7 +10790,7 @@ bool ambushReady(DukePlayer_t const& p, uint32_t waited)
             for (int j = headspritestat[STAT_ACTOR]; j >= 0; j = nextspritestat[j])
             {
                 auto const& s = sprite[j];
-                if (!aliveEnemy(j) || !s.xrepeat || !A_CheckEnemySprite(&s) || s.extra <= 0 || !validSector(s.sectnum)) continue;
+                if (!aliveEnemy(j) || !s.xrepeat || !enemySprite(s) || s.extra <= 0 || !validSector(s.sectnum)) continue;
                 auto const at = spriteCenter(j);
                 seen |= distance(p.pos, at) < 9000. && visible(p.pos, p.cursectnum, at, s.sectnum);
                 double const gap = distance(at, bomb.xyz);
@@ -7933,6 +10847,53 @@ void observeHover(Snapshot const& world, BotState& bot, int slot)
 
 // Being outnumbered or badly hurt in the open is deadly. Go back the way the
 // bot came to a spot which overlooks the last opening, and wait there.
+// Up close, a small battlelord neither misses nor pauses. Without a crystal it
+// takes a long line of sight to beat it. Look for one on the way which the bot
+// came, so that it has to show itself far away when it follows.
+int distantStand(Snapshot const& world, BotState const& bot, std::vector<std::pair<vec3_t, int16_t>> const& trail, Threat const& lord)
+{
+    constexpr int StepUp = 24 << 8;
+    // Its bullets spread. Twice as far away only half of them hit.
+    bool const longRange = armed(bot, world.weaponIds[DEVISTATOR_WEAPON__STATIC]) || armed(bot, world.weaponIds[RPG_WEAPON__STATIC]);
+    // Someone who dies from the first rocket only has to be far enough for one.
+    double const Wanted = !lord.miniboss ? 4500. : longRange ? 8000. : 5500.;
+    double const now = distance(bot.pos, lord.pos);
+    // Within this distance it never stops firing.
+    constexpr double Restless = 2700.;
+    double best = lord.miniboss && now < Restless ? std::max(Restless, now + 600.) : now + 1200.;
+    int chosen = -1;
+    for (int i = int(trail.size()) - 1; i >= 0; --i)
+    {
+        auto const& crumb = trail[i];
+        auto const& last = i + 1 < int(trail.size()) ? trail[i + 1] : std::make_pair(bot.pos, int16_t(bot.sector));
+        if (!validSector(crumb.second) || crumb.first.z < last.first.z - StepUp
+            || againstBelt(crumb.second, double(crumb.first.x) - last.first.x, double(crumb.first.y) - last.first.y)
+            // The bot has just walked around that corner.
+            || (distance(last.first, crumb.first) > 700. && !visible(last.first, last.second, crumb.first, crumb.second))) break;
+        auto const& place = sector[crumb.second];
+        // A door which has shut in the meantime takes too long to open.
+        if (getflorzofslope(crumb.second, crumb.first.x, crumb.first.y) - getceilzofslope(crumb.second, crumb.first.x, crumb.first.y) < PHEIGHT) break;
+        if (world.rooms[crumb.second].damaging || (place.lotag >= ST_20_CEILING_DOOR && place.lotag <= ST_26_SPLITTING_ST_DOOR)) continue;
+        double range = distance(crumb.first, lord.pos);
+        if (range <= best) continue;
+        // It isn't in sight from there. How far away will it be when it shows up?
+        bool const inSight = visible(crumb.first, crumb.second, lord.pos, lord.sector);
+        if (lord.stays && !inSight) continue;
+        if (!inSight)
+            for (int j = int(trail.size()) - 1; j > i; --j)
+                if (visible(crumb.first, crumb.second, trail[j].first, trail[j].second))
+                {
+                    range = std::min(range, distance(crumb.first, trail[j].first));
+                    break;
+                }
+        if (range <= best) continue;
+        best = range;
+        chosen = i;
+        if (range >= Wanted) break;
+    }
+    return chosen;
+}
+
 void observeHoldout(Snapshot const& world, BotState& bot, int slot)
 {
     constexpr double Spacing = 192., LongestRun = 4500., LongestShot = 2600.;
@@ -7940,7 +10901,34 @@ void observeHoldout(Snapshot const& world, BotState& bot, int slot)
     auto& state = slotStates[slot];
     auto& trail = state.trail;
     auto& hold = state.holdout;
-    if (!bot.grounded || bot.underwater || bot.surfaceWater || bot.shrunk)
+    Threat const* lord = nullptr;
+    // Without any ammunition it's better to look for some than to wait for it.
+    auto const& guns = { PISTOL_WEAPON__STATIC, SHOTGUN_WEAPON__STATIC, CHAINGUN_WEAPON__STATIC, RPG_WEAPON__STATIC, DEVISTATOR_WEAPON__STATIC, FREEZE_WEAPON__STATIC };
+    bool const helpless = std::none_of(guns.begin(), guns.end(), [&](int kind) { return armed(bot, world.weaponIds[kind]); });
+    if (world.coop && !helpless && !armed(bot, world.weaponIds[SHRINKER_WEAPON__STATIC]))
+        for (auto const& enemy : bot.threats)
+        {
+            if (!enemy.miniboss || enemy.health <= 0 || enemy.shrunk || enemy.shrinking || distance(bot.pos, enemy.pos) > 4500.) continue;
+            // It's still there after the bot has gone around a corner.
+            if (!enemy.visible && ((hold.active && hold.distant) || enemy.id != state.nearLord || world.tick - state.nearLordAt > 4 * TickRate)) continue;
+            if (!lord || distance(bot.pos, enemy.pos) < distance(bot.pos, lord->pos)) lord = &enemy;
+        }
+    // One rocket is the end of an octabrain, which shrugs off pellets and hits hard
+    // from up close. Take some steps back to where rockets can be used.
+    bool const rockets = !bot.bossFight && !bot.launchBlocked && (bot.ammo[world.weaponIds[RPG_WEAPON__STATIC]] > 3
+        && armed(bot, world.weaponIds[RPG_WEAPON__STATIC])
+        || bot.ammo[world.weaponIds[DEVISTATOR_WEAPON__STATIC]] > 10 && armed(bot, world.weaponIds[DEVISTATOR_WEAPON__STATIC]));
+    if (world.coop && !lord && rockets)
+        for (auto const& enemy : bot.threats)
+            if (enemy.visible && enemy.health >= 150 && !enemy.shrunk && !enemy.shrinking && !enemy.drone && !enemy.egg && !enemy.boss && !enemy.miniboss
+                && !(enemy.commander && armed(bot, world.weaponIds[SHRINKER_WEAPON__STATIC])) && distance(bot.pos, enemy.pos) < 2400.
+                && (!lord || distance(bot.pos, enemy.pos) < distance(bot.pos, lord->pos))) lord = &enemy;
+    if (lord && lord->visible && lord->miniboss)
+    {
+        state.nearLord = lord->id;
+        state.nearLordAt = world.tick;
+    }
+    if (!bot.footing || bot.underwater || bot.surfaceWater || bot.shrunk)
     {
         hold.active = false;
         return;
@@ -7951,8 +10939,30 @@ void observeHoldout(Snapshot const& world, BotState& bot, int slot)
         hold = {};
     }
     int menace = 0;
+    // A flash of light announces the arrival of someone. Small battlelords come
+    // down from the ceiling with their guns blazing. Be gone by then.
+    std::vector<std::pair<vec3_t, int16_t>> arrivals;
+    for (int i = headspritestat[STAT_FX]; DUKE && i >= 0; i = nextspritestat[i])
+    {
+        auto const& s = sprite[i];
+        if (s.picnum != RESPAWN || s.extra <= 66 - 13 || s.extra > 66 || !s.pal || !bossTile(s.hitag) || !validSector(s.sectnum)
+            || distance(bot.pos, s.xyz) > 7000.) continue;
+        vec3_t const landing{ s.x, s.y, getflorzofslope(s.sectnum, s.x, s.y) - PHEIGHT };
+        if (!visible(bot.pos, bot.sector, s.xyz, s.sectnum) && !visible(bot.pos, bot.sector, landing, s.sectnum)) continue;
+        arrivals.push_back({ s.xyz, s.sectnum });
+        arrivals.push_back({ landing, s.sectnum });
+    }
+    // Until they have come down, they are too far overhead to take aim at.
     for (auto const& enemy : bot.threats)
-        if (enemy.visible && !enemy.shrunk && !enemy.shrinking && !enemy.drone && !enemy.egg && enemy.health > 0 && distance(bot.pos, enemy.pos) < 7000.)
+    {
+        if (!enemy.miniboss || !enemy.visible || enemy.dormant || enemy.shrunk || enemy.shrinking || enemy.health <= 0 || !validSector(enemy.sector)
+            || (double(bot.pos.z) - enemy.pos.z) / 16. < 1.5 * distance(bot.pos, enemy.pos)) continue;
+        arrivals.push_back({ enemy.pos, int16_t(enemy.sector) });
+        arrivals.push_back({ { enemy.pos.x, enemy.pos.y, getflorzofslope(enemy.sector, enemy.pos.x, enemy.pos.y) - PHEIGHT }, int16_t(enemy.sector) });
+    }
+    menace += int(arrivals.size());
+    for (auto const& enemy : bot.threats)
+        if (enemy.visible && !enemy.protectedTarget && !enemy.shrunk && !enemy.shrinking && !enemy.drone && !enemy.egg && enemy.health > 0 && distance(bot.pos, enemy.pos) < 7000.)
             menace += enemy.miniboss || enemy.commander ? 2 : 1;
     int const kills = g_player[slot].ps->actors_killed;
     if (kills != state.holdKills)
@@ -7965,55 +10975,113 @@ void observeHoldout(Snapshot const& world, BotState& bot, int slot)
         if (menace) state.holdSeen = world.tick;
         while (!trail.empty() && distance(trail.back().first, hold.pos) > 1. && distance(trail.back().first, bot.pos) < 160.) trail.pop_back();
         hold.next = trail.empty() ? hold.pos : trail.back().first;
+        auto const start = std::find_if(trail.begin(), trail.end(), [&](std::pair<vec3_t, int16_t> const& crumb) { return distance(crumb.first, hold.pos) < 1.; });
         // Following every step of the way back takes too long under fire. Cut
         // the corners, but stick to the way which the bot has come among mines.
         if (!hold.reached && std::none_of(world.mines.begin(), world.mines.end(), [&](Tripwire const& mine) {
                 return wireDistance(mine, bot.pos.x, bot.pos.y) < 2000.; }))
-            for (auto const& crumb : trail)
+            for (auto crumb = start; crumb != trail.end(); ++crumb)
             {
-                vec3_t spot = crumb.first;
+                vec3_t spot = crumb->first;
                 int16_t sectorNum = -1;
-                if (!walkTo(*g_player[slot].ps, bot.pos, bot.sector, spot, sectorNum) || std::abs(int64_t(spot.z) - crumb.first.z) > (16 << 8)) continue;
-                hold.next = crumb.first;
+                if (!walkTo(*g_player[slot].ps, bot.pos, bot.sector, spot, sectorNum) || std::abs(int64_t(spot.z) - crumb->first.z) > (16 << 8)) continue;
+                hold.next = crumb->first;
+                trail.erase(crumb + 1, trail.end());
                 break;
             }
-        hold.reached |= distance(bot.pos, hold.pos) < 160.;
-        bool const blocked = !hold.reached && state.stuck > 10;
-        bool const waited = hold.reached && world.tick - state.holdSeen > 4 * TickRate;
+        // Remember where it goes meanwhile.
+        if (!trail.empty() && distance(trail.back().first, bot.pos) >= 2. * Spacing) trail.push_back({ bot.pos, int16_t(bot.sector) });
+        if (!hold.reached && distance(bot.pos, hold.pos) < 160.)
+        {
+            hold.reached = true;
+            state.holdReachedAt = world.tick;
+        }
+        // It has followed. Get away from it once more.
+        if (lord && (hold.reached || !hold.distant)) hold.active = false;
+        // Nor is it a good place if someone shoots from where the bot can't shoot back.
+        bool const exposed = hold.reached && bot.underFire && state.plan.targetId < 0 && world.tick - state.holdReachedAt > TickRate / 2;
+        bool const blocked = exposed || (!hold.reached && state.stuck > 10);
+        // Most of those who follow show up within two seconds.
+        bool const frail = bot.health + bot.inventory[GET_SHIELD] / 2 < 45;
+        bool const waited = hold.reached && world.tick - state.holdSeen > (hold.distant || frail ? 4 * TickRate : 9 * TickRate / 4)
+            && world.tick - state.holdReachedAt > TickRate;
         bool const late = world.tick - state.holdStarted > (hold.reached ? 40 : 6) * TickRate;
-        if (waited || late || blocked || !hasBullets(world, bot))
+        if (hold.active && (waited || late || blocked || (!hold.distant && !hasBullets(world, bot))))
         {
             hold.active = false;
             // Someone who doesn't follow has to be fought where they stand.
-            bool const futile = late || blocked || ++state.holdAttempts >= 3;
-            state.holdRest = world.tick + (futile ? 25 : 1) * TickRate;
-            if (futile) state.holdAttempts = 0;
+            if (hold.reached && int32_t(state.holdSeen - state.holdReachedAt) <= 0) ++state.holdAttempts;
+            bool const futile = late || blocked || ++state.holdAttempts >= (hold.distant ? 6 : 3);
+            (hold.distant ? state.distantRest : state.holdRest) = world.tick + (futile ? hold.distant ? 8 : 25 : 1) * TickRate;
+            if (futile)
+            {
+                state.holdAttempts = 0;
+                state.holdFailed = hold.pos;
+            }
         }
         bot.holdout = hold;
-        return;
+        if (hold.active || !lord) return;
     }
     if (trail.empty() || distance(trail.back().first, bot.pos) >= Spacing) trail.push_back({ bot.pos, int16_t(bot.sector) });
     if (trail.size() > 64) trail.erase(trail.begin());
+    if (lord && int32_t(state.distantRest - world.tick) <= 0)
+    {
+        int const stand = distantStand(world, bot, trail, *lord);
+        if (stand >= 0)
+        {
+            hold = { trail[stand].first, bot.pos, trail.back().first, true, false, true };
+            state.holdStarted = state.holdSeen = world.tick;
+            bot.holdout = hold;
+            return;
+        }
+        bot.cornered = lord->miniboss;
+    }
     bool const weak = bot.health + bot.inventory[GET_SHIELD] / 2 < 45;
-    if (menace < (weak ? 1 : 2) || int32_t(state.holdRest - world.tick) > 0 || !hasBullets(world, bot)) return;
+    // Those in another part of the level may well come after the bot.
+    bool const resting = int32_t(state.holdRest - world.tick) > 0 && distance(bot.pos, state.holdFailed) < 6000.;
+    if (menace < (weak ? 1 : 2) || (resting && arrivals.empty()) || !hasBullets(world, bot)) return;
 
     vec3_t previous = bot.pos, opening = bot.pos;
     int16_t previousSector = bot.sector, openingSector = bot.sector;
     int spot = -1;
-    double walked = 0.;
+    double walked = 0., nearestSide = Unreachable;
+    struct { vec3_t pos{}; int16_t sector = -1; int crumb = -1; } side;
     for (int i = int(trail.size()) - 1; i >= 0; --i)
     {
         auto const& crumb = trail[i];
-        if (!validSector(crumb.second) || crumb.first.z < previous.z - StepUp
+        // Several steps or a ramp can lie between two of them.
+        auto const climbable = [&] {
+            if (distance(previous, crumb.first) < 1.25 * Spacing) return false;
+            vec3_t to = crumb.first;
+            int16_t sectorNum = -1;
+            return walkTo(*g_player[slot].ps, previous, previousSector, to, sectorNum) && std::abs(int64_t(to.z) - crumb.first.z) < (48 << 8); // It may have been in the air there.
+        };
+        if (!validSector(crumb.second) || (crumb.first.z < previous.z - StepUp && !climbable())
             || againstBelt(crumb.second, double(crumb.first.x) - previous.x, double(crumb.first.y) - previous.y)
             || !visible(previous, previousSector, crumb.first, crumb.second)) break;
         walked += distance(previous, crumb.first);
         previous = crumb.first;
         previousSector = crumb.second;
-        bool const exposed = std::any_of(bot.threats.begin(), bot.threats.end(), [&](Threat const& enemy) {
-            return enemy.health > 0 && !enemy.shrunk && !enemy.egg && distance(enemy.pos, crumb.first) < 9000.
-                && visible(crumb.first, crumb.second, enemy.pos, enemy.sector);
-        });
+        auto const inSight = [&](vec3_t const& pos, int16_t sectorNum) {
+            return std::any_of(bot.threats.begin(), bot.threats.end(), [&](Threat const& enemy) {
+                return enemy.health > 0 && !enemy.shrunk && !enemy.egg && distance(enemy.pos, pos) < 9000.
+                    && visible(pos, sectorNum, enemy.pos, enemy.sector);
+            }) || std::any_of(arrivals.begin(), arrivals.end(), [&](auto const& from) { return visible(pos, sectorNum, from.first, from.second); });
+        };
+        bool const exposed = inSight(crumb.first, crumb.second);
+        // The way here can lie in their line of fire all along. Look around the corners next to it.
+        if (exposed && !arrivals.empty() && walked < nearestSide)
+            for (int range : { 400, 800, 1200 })
+                for (int angle = 0; angle < 2048 && walked + range < nearestSide; angle += 128)
+                {
+                    vec3_t to = crumb.first;
+                    to.x += mulscale14(range, sintable[(angle + 512) & 2047]);
+                    to.y += mulscale14(range, sintable[angle]);
+                    int16_t sectorNum = -1;
+                    if (!walkTo(*g_player[slot].ps, crumb.first, crumb.second, to, sectorNum) || !validSector(sectorNum) || inSight(to, sectorNum)) continue;
+                    nearestSide = walked + range;
+                    side.pos = to, side.sector = sectorNum, side.crumb = i;
+                }
         if (exposed)
         {
             if (walked > LongestRun) break;
@@ -8027,14 +11095,20 @@ void observeHoldout(Snapshot const& world, BotState& bot, int slot)
         spot = i;
         if (!overlooks || distance(crumb.first, opening) > LongestShot) break;
     }
+    if (side.crumb >= 0 && (spot < 0 || nearestSide < walked))
+    {
+        opening = trail[side.crumb].first;
+        spot = side.crumb;
+        trail.insert(trail.begin() + spot, { side.pos, side.sector });
+    }
     if (spot < 0) return;
-    hold = { trail[spot].first, opening, trail.back().first, true, false };
+    hold = { trail[spot].first, opening, trail.back().first, true, false, false };
     state.holdStarted = state.holdSeen = world.tick;
     bot.holdout = hold;
 }
 
 // Where does a straight walk to a spot end? Never step over a ledge.
-bool walkTo(DukePlayer_t const& p, vec3_t const& from, int fromSector, vec3_t& spot, int16_t& sectorNum)
+bool walkTo(DukePlayer_t const& p, vec3_t const& from, int fromSector, vec3_t& spot, int16_t& sectorNum, bool wade)
 {
     vec3_t pos = from;
     sectorNum = int16_t(fromSector);
@@ -8042,10 +11116,17 @@ bool walkTo(DukePlayer_t const& p, vec3_t const& from, int fromSector, vec3_t& s
     auto const cstat = body.cstat;
     body.cstat = 0;
     int const steps = std::max(1, int(distance(from, spot) / 300.));
+    // A bridge of sprites can span a pit.
+    auto const ground = [&](int sect) {
+        int const floor = getflorzofslope(sect, pos.x, pos.y);
+        return floor - pos.z > PHEIGHT + p.autostep ? footing(p, pos, sect, 64) : floor;
+    };
     bool fits = true;
     for (int i = 0; i < steps && fits; ++i)
     {
-        int const floor = getflorzofslope(sectorNum, pos.x, pos.y);
+        int floor = ground(sectorNum);
+        // The feet can rest on the edge of something next to the player.
+        if (!i && p.on_ground && from.x == p.pos.x && from.y == p.pos.y && floor - from.z > PHEIGHT + p.autostep) floor = from.z + PHEIGHT;
         vec3_t const before = pos;
         int const dx = (spot.x - from.x) / steps, dy = (spot.y - from.y) / steps;
         fits = !againstBelt(sectorNum, dx, dy);
@@ -8053,8 +11134,8 @@ bool walkTo(DukePlayer_t const& p, vec3_t const& from, int fromSector, vec3_t& s
         clipmove(&pos, &sectorNum, dx * 16384, dy * 16384, 164, 4 << 8, p.autostep, CLIPMASK0);
         fits = validSector(sectorNum) && std::abs(pos.x - before.x - dx) < 32 && std::abs(pos.y - before.y - dy) < 32;
         if (!fits) break;
-        int const drop = getflorzofslope(sectorNum, pos.x, pos.y) - floor;
-        fits = std::abs(drop) <= p.autostep && sector[sectorNum].lotag != ST_1_ABOVE_WATER && sector[sectorNum].lotag != ST_2_UNDERWATER;
+        int const drop = ground(sectorNum) - floor;
+        fits = std::abs(drop) <= p.autostep && (wade || sector[sectorNum].lotag != ST_1_ABOVE_WATER) && sector[sectorNum].lotag != ST_2_UNDERWATER;
         pos.z += drop;
     }
     body.cstat = cstat;
@@ -8182,10 +11263,29 @@ void planMineShot(Snapshot const& world, BotState const& bot, DukePlayer_t const
     auto const inSight = [&](vec3_t const& pos, int sectorNum) {
         auto const aim = spriteCenter(target);
         if (!visible(pos, sectorNum, aim, sprite[target].sectnum)) return false;
-        if (!(sprite[target].cstat & CSTAT_SPRITE_BLOCK_HITSCAN)) return true;
         hitdata_t hit{};
         hitscan(&pos, sectorNum, aim.x - pos.x, aim.y - pos.y, aim.z - pos.z, &hit, CLIPMASK1);
-        return hit.sprite == target;
+        if (sprite[target].cstat & CSTAT_SPRITE_BLOCK_HITSCAN) return hit.sprite == target;
+        // The blast has to go off next to it.
+        if (distance({ hit.x, hit.y, hit.z }, aim) > 512.) return false;
+        if (bot.ammo[world.weaponIds[HANDBOMB_WEAPON__STATIC]] > 0) return true;
+        // A rocket also needs some room around it until it is far enough away.
+        constexpr int Margin = 96, Headroom = 6 << 8;
+        int const look = direction(pos, aim);
+        double const safeRange = world.splashRadius + 450.;
+        for (auto const& offset : { std::pair<int, int>{ -Margin, 0 }, { Margin, 0 }, { 0, -Headroom }, { 0, Headroom } })
+        {
+            vec3_t from = pos;
+            from.x += mulscale14(offset.first, sintable[(look + 1024) & 2047]);
+            from.y += mulscale14(offset.first, sintable[(look + 512) & 2047]);
+            from.z += offset.second;
+            int16_t sector = int16_t(sectorNum);
+            updatesector(from.x, from.y, &sector);
+            if (sector < 0) return false;
+            hitscan(&from, sector, aim.x - pos.x, aim.y - pos.y, aim.z - pos.z, &hit, CLIPMASK1);
+            if (hit.sect >= 0 && distance(pos, { hit.x, hit.y, hit.z }) <= safeRange) return false;
+        }
+        return true;
     };
     auto const crossesWire = [&](vec3_t const& to) {
         for (int i = 1; i <= 8; ++i)
@@ -8194,10 +11294,20 @@ void planMineShot(Snapshot const& world, BotState const& bot, DukePlayer_t const
                     && wireDistance(mine, bot.pos.x + (to.x - bot.pos.x) * i / 8., bot.pos.y + (to.y - bot.pos.y) * i / 8.) < 260.) return true;
         return false;
     };
+    // Bullets go right through some of them. Only a blast sets those off, and
+    // that must not reach back.
+    auto const inRange = [&](vec3_t const& pos) {
+        if (sprite[target].cstat & CSTAT_SPRITE_BLOCK_HITSCAN) return true;
+        double const range = distance(pos, spriteCenter(target));
+        if (bot.ammo[world.weaponIds[HANDBOMB_WEAPON__STATIC]] > 0) return range > 1000. && range < 6000.;
+        for (int weapon : { RPG_WEAPON__STATIC, DEVISTATOR_WEAPON__STATIC })
+            if (armed(bot, world.weaponIds[weapon]) && range > mineLaunchRange(weapon, world.splashRadius) + 50.) return true;
+        return false;
+    };
     struct Spot { vec3_t pos; int16_t sector; bool safe, sees; };
     std::vector<Spot> spots;
     auto const add = [&](vec3_t const& pos, int16_t sectorNum) {
-        spots.push_back({ pos, sectorNum, harm(pos, sectorNum) == 0., inSight(pos, sectorNum) });
+        spots.push_back({ pos, sectorNum, harm(pos, sectorNum) == 0., inRange(pos) && inSight(pos, sectorNum) });
     };
     add(bot.pos, int16_t(bot.sector));
     for (int range : { 350, 700, 1100, 1600 })
@@ -8392,6 +11502,9 @@ void observeMines(Snapshot const& world, BotState& bot, int slot)
         if (entry == spent.end()) entry = spent.insert(spent.end(), { i, 0 });
         return entry->second;
     };
+    // Things may look different after a while, or from the other side.
+    for (auto& entry : spent)
+        if (entry.second > Patience && (entry.second -= PlanningInterval) <= Patience) entry.second = 0;
     if (job.target >= 0)
     {
         bool const lost = distance(bot.pos, job.pos) > Range + 1000. || distance(bot.pos, job.stand) > 3000.;
@@ -8399,11 +11512,29 @@ void observeMines(Snapshot const& world, BotState& bot, int slot)
         for (int i = headspritestat[STAT_STANDABLE]; i >= 0; i = nextspritestat[i])
             started |= live(i) && actor[i].t_data[2] > 0 && distance(sprite[i].xyz, job.pos) < g_tripbombRadius;
         if (!job.hit && started) job.hit = world.tick;
+        // Something between it and the blasts protects it from the next one, too.
+        if (bot.unsupported && !job.hit && !(sprite[job.target].cstat & CSTAT_SPRITE_BLOCK_HITSCAN))
+        {
+            constexpr int Shots = 2;
+            int stock = 0;
+            for (int weapon : { HANDBOMB_WEAPON, RPG_WEAPON, DEVISTATOR_WEAPON }) stock += bot.ammo[weapon];
+            if (job.stock > stock) job.shots += job.stock - stock, job.firedAt = world.tick;
+            job.stock = stock;
+            if (!bot.thrown && job.shots >= Shots && world.tick - job.firedAt > TickRate / 2) wait(job.target) = Patience + 600 * TickRate;
+            else if (!bot.inFlight && !spareExplosives(world, bot)) wait(job.target) = Patience + 30 * TickRate;
+        }
         // Stay in the shelter until the last one has gone off.
         if (lost || (job.hit ? world.tick - job.hit > 2 * TickRate : wait(job.target) > Patience)) job = {};
         else
         {
-            if (!job.hit && !world.rooms[bot.sector].moving) wait(job.target) += PlanningInterval;
+            auto& waited = wait(job.target);
+            if (!job.hit && !world.rooms[bot.sector].moving && (waited += PlanningInterval) > Patience)
+            {
+                waited = Patience + 60 * TickRate;
+                // The ones next to it won't be any easier.
+                for (int i = headspritestat[STAT_STANDABLE]; bot.unsupported && i >= 0; i = nextspritestat[i])
+                    if (i != job.target && live(i) && distance(sprite[i].xyz, job.pos) < 3000.) wait(i) = Patience + 120 * TickRate;
+            }
             bot.mine = { job.pos, job.target, job.hit != 0, true,
                 live(job.target) && (sprite[job.target].cstat & CSTAT_SPRITE_BLOCK_HITSCAN), true, false, false, job.stand, job.shelter };
             job.running |= job.dash && distance(bot.pos, job.stand) < 110.;
@@ -8423,7 +11554,7 @@ void observeMines(Snapshot const& world, BotState& bot, int slot)
         if (cost >= nearest || (exploding && range > g_tripbombRadius) || !visible(bot.pos, bot.sector, pos, sprite[i].sectnum)) continue;
         if (!exploding)
         {
-            if (wait(i) > Patience || !(sprite[i].cstat & CSTAT_SPRITE_BLOCK_HITSCAN ? hasBullets(world, bot) : hasExplosives(world, bot))) continue;
+            if (wait(i) > Patience || !(sprite[i].cstat & CSTAT_SPRITE_BLOCK_HITSCAN ? hasBullets(world, bot) : spareExplosives(world, bot))) continue;
             // Only a beam in the way is worth the trouble.
             bool harmful = false;
             for (int n = connecthead; n >= 0; n = connectpoint2[n])
@@ -8510,6 +11641,22 @@ void observeProjectiles(BotState& bot, int slot)
     }
 }
 
+// The engine holds up a player with a square, which reaches farther across a
+// slanted edge than along the axes.
+bool holdsUp(uwallptr_t a, uwallptr_t b, vec3_t const& pos)
+{
+    constexpr double Reach = 172.;
+    double from = 0., to = 1.;
+    auto const clip = [&](double start, double delta) {
+        if (std::abs(delta) < 1.) return std::abs(start) < Reach;
+        double const one = (-Reach - start) / delta, two = (Reach - start) / delta;
+        from = std::max(from, std::min(one, two));
+        to = std::min(to, std::max(one, two));
+        return from < to;
+    };
+    return clip(double(a->x) - pos.x, double(b->x) - a->x) && clip(double(a->y) - pos.y, double(b->y) - a->y);
+}
+
 // Leaning over an edge, a player still stands on the floor next door.
 int ledgeUnderfoot(DukePlayer_t const& p)
 {
@@ -8518,10 +11665,10 @@ int ledgeUnderfoot(DukePlayer_t const& p)
     if (!p.on_ground || p.spritebridge || p.jetpack_on || p.jumping_counter
         || int64_t(getflorzofslope(p.cursectnum, p.pos.x, p.pos.y)) - feet <= (24 << 8)) return p.cursectnum;
     int best = p.cursectnum;
-    double nearest = 172.;
+    double nearest = INT32_MAX;
     for (int w = pit.wallptr, end = w + pit.wallnum; w < end; ++w)
     {
-        if (!validSector(wall[w].nextsector)) continue;
+        if (!validSector(wall[w].nextsector) || !holdsUp((uwallptr_t)&wall[w], (uwallptr_t)&wall[wall[w].point2], p.pos)) continue;
         auto const& a = wall[w];
         auto const& b = wall[a.point2];
         double const range = segmentDistance({ a.x, a.y, 0 }, { b.x, b.y, 0 }, p.pos.x, p.pos.y);
@@ -8529,6 +11676,48 @@ int ledgeUnderfoot(DukePlayer_t const& p)
             nearest = range, best = a.nextsector;
     }
     return best;
+}
+
+// A hop in place doesn't lead away from the ledge.
+int standingRoom(SlotState& state, DukePlayer_t const& p)
+{
+    int const room = ledgeUnderfoot(p);
+    if (room != p.cursectnum)
+    {
+        state.ledge = room;
+        state.ledgePit = p.cursectnum;
+        return room;
+    }
+    if (p.jetpack_on || p.cursectnum != state.ledgePit || !validSector(state.ledge) || (p.on_ground && !p.jumping_counter))
+    {
+        state.ledge = state.ledgePit = -1;
+        return room;
+    }
+    auto const& pit = sector[p.cursectnum];
+    if (int64_t(p.pos.z) + PHEIGHT > int64_t(getflorzofslope(state.ledge, p.pos.x, p.pos.y)) + (8 << 8)) return room;
+    for (int w = pit.wallptr, end = w + pit.wallnum; w < end; ++w)
+        if (wall[w].nextsector == state.ledge && holdsUp((uwallptr_t)&wall[w], (uwallptr_t)&wall[wall[w].point2], p.pos)) return state.ledge;
+    return room;
+}
+
+// Does the straight line to a point outside this room leave it right into the
+// other room?
+bool leadsBack(int sectorNum, int other, vec3_t const& from, vec3_t const& to)
+{
+    double const dx = double(to.x) - from.x, dy = double(to.y) - from.y;
+    double nearest = 1.;
+    int next = -1;
+    for (int w = sector[sectorNum].wallptr, end = w + sector[sectorNum].wallnum; w < end; ++w)
+    {
+        auto const& a = wall[w];
+        auto const& b = wall[a.point2];
+        double const x = double(a.x) - from.x, y = double(a.y) - from.y, u = double(b.x) - a.x, v = double(b.y) - a.y;
+        double const cross = dx * y - dy * x, d = dx * v - dy * u, t = x * v - y * u;
+        if (cross * (cross + d) > 0. || t * (t - d) >= 0. || t / d >= nearest) continue;
+        nearest = t / d;
+        next = a.cstat & 1 ? -1 : a.nextsector;
+    }
+    return next == other;
 }
 
 void observe(Snapshot& world, int slot)
@@ -8541,7 +11730,7 @@ void observe(Snapshot& world, int slot)
     if (!E_SpriteIsValid(p.i)) return;
     bot.sprite = p.i;
     bot.health = sprite[p.i].extra;
-    bot.sector = !validSector(p.cursectnum) ? -1 : DUKE && rules::coop() ? ledgeUnderfoot(p) : p.cursectnum;
+    bot.sector = !validSector(p.cursectnum) ? -1 : DUKE && rules::coop() ? standingRoom(slotStates[slot], p) : p.cursectnum;
     if (bot.health <= 0 || bot.sector < 0 || bot.down || bot.out) return;
     bot.angle = normalizeAngle(fix16_to_int(p.q16ang));
     bot.pos = p.pos;
@@ -8558,11 +11747,11 @@ void observe(Snapshot& world, int slot)
     bot.thrown = bot.windingUp || (ownBomb(p) && (p.gotweapon & BIT(HANDBOMB_WEAPON)) && currentTick - slotStates[slot].thrownAt < 20 * TickRate);
     bot.farAmbush = slotStates[slot].plan.longThrow;
     bot.inFlight = bot.thrown && !bot.windingUp && currentTick - slotStates[slot].thrownAt < 3 * TickRate / 2;
-    if (world.duke && world.coop && bot.thrown) findShelter(world, bot, p);
+    if (world.duke && world.coop && bot.thrown) findShelter(world, bot, p, slot);
     bot.accessMask = p.got_access;
     // The pickup scripts check width, while movement and firing check height.
     bot.shrunk = world.duke ? (sprite[p.i].xrepeat < 32 || sprite[p.i].yrepeat < 32) : sprite[p.i].xrepeat < 8;
-    if (world.duke && bot.shrunk && sector[bot.sector].floorz - sector[bot.sector].ceilingz >= PHEIGHT) bot.shrunkFor = shrunkFor(p);
+    if (world.duke && bot.shrunk && (slotStates[slot].alone || sector[bot.sector].floorz - sector[bot.sector].ceilingz >= PHEIGHT)) bot.shrunkFor = shrunkFor(p);
     bot.jetpack = p.jetpack_on != 0;
     bot.underwater = sector[bot.sector].lotag == ST_2_UNDERWATER;
     bot.air = p.airleft + p.inv_amount[GET_SCUBA];
@@ -8575,6 +11764,7 @@ void observe(Snapshot& world, int slot)
     bot.step = bot.surfaceWater || p.spritebridge ? p.autostep_sbw : p.autostep;
     bot.shielded = rules::spawnProtected(slot);
     bot.exiting = world.coop && (p.timebeforeexit || p.fist_incs);
+    bot.exitIn = world.duke && bot.exiting && !p.fist_incs ? p.timebeforeexit : 0;
     auto const& state = slotStates[slot];
     if (world.rooms[bot.sector].train >= 0 && world.rooms[bot.sector].moving)
     {
@@ -8594,35 +11784,73 @@ void observe(Snapshot& world, int slot)
     bot.rides = state.rides;
     if (world.tick - state.trainTick < 45 * TickRate && state.trainAccess == bot.accessMask)
         bot.lastTrain = state.lastTrain;
+    bot.alighting = bot.lastTrain >= 0 && world.tick - state.trainTick < 8 * TickRate;
     auto const& turn = state.plan.turn;
     if (turn.sector == bot.sector && int32_t(turn.until - world.tick) > 0) bot.turningTo = state.plan.portal;
+    // Finish opening a door, but don't try forever.
+    if (state.plan.innerDoor < 0) slotStates[slot].innerDoorAt = world.tick;
+    if (world.coop && state.plan.innerDoor >= 0 && world.tick - state.innerDoorAt < 6 * TickRate) bot.innerDoor = state.plan.innerDoor;
     if (bot.sector != turn.sector && validSector(turn.sector)
         && int32_t(turn.until - world.tick) > 0
-        && p.on_ground && world.coop && sector[bot.sector].floorz == sector[turn.sector].floorz
-        && (turn.rounded || distance(bot.pos, turn.first) < 2 * ProbeDistance)
+        && p.on_ground && world.coop && (sector[bot.sector].floorz == sector[turn.sector].floorz
+            || (!(world.mask & ~BIT(slot)) && std::abs(getflorzofslope(bot.sector, bot.pos.x, bot.pos.y)
+                - getflorzofslope(turn.sector, bot.pos.x, bot.pos.y)) <= p.autostep))
+        && (turn.rounded || distance(bot.pos, turn.first) < 2 * ProbeDistance
+            || (!(world.mask & ~BIT(slot)) && leadsBack(bot.sector, turn.sector, bot.pos, turn.first)))
         && distance(bot.pos, turn.second) > 84.)
         bot.turn = turn;
     bot.usedControls = state.usedControls;
+    bot.controlUses = state.controlUses;
     bot.headingFor = state.plan.headingFor;
+    bot.doorstep = state.plan.doorstep;
+    bot.warped = p.transporter_hold > 0 && world.rooms[bot.sector].warpPad;
+    bot.boarding = -1;
+    for (auto const& edge : world.rooms[bot.sector].portals)
+        if (edge.id == state.plan.portal) bot.boarding = edge.destination;
     bot.fleeing = state.plan.fleeing;
     bot.bossRefuge = state.plan.refuge;
     bot.fetching = state.plan.pickupSprite;
+    bot.retreating = state.plan.retreating;
+    bot.spring = state.plan.spring;
+    for (auto const& well : state.dryWells)
+        if (int32_t(well.second - world.tick) > 0) bot.dryWells.push_back(well.first);
+    bot.leaving = state.plan.leaving;
+    bot.thirsty = slotStates[slot].thirsty = (state.thirsty || state.plan.drinking) && bot.health > 0 && bot.health < bot.maxHealth;
+    bot.lastObjective = state.plan.objective;
+    if (state.plan.hunting != state.hunting) slotStates[slot].hunting = state.plan.hunting, slotStates[slot].huntingSince = world.tick;
+    else if (state.hunting >= 0 && world.tick - state.huntingSince > 20 * TickRate) slotStates[slot].spared.push_back(state.hunting), slotStates[slot].hunting = -1;
+    bot.spared = slotStates[slot].spared;
     bot.discovered = state.discovered;
     bot.lostWay = world.tick - state.knewWayAt;
     bot.age = world.tick - state.revivedAt;
     bot.restocking = state.restocked ? world.tick - state.restockedFrom : 0;
     bot.known = state.known;
     bot.furthest = state.furthest;
+    bot.gainedAt = state.gainedAt;
     bot.crossing = state.plan.crossing;
     bot.crossingUntil = state.plan.crossingUntil;
-    bot.idle = world.tick - state.lastObjectiveAt > 4 * TickRate;
+    // Having decided to call a lift again, give it the time to get to the switch.
+    if (world.tick - state.lastObjectiveAt > 4 * TickRate) slotStates[slot].idleUntil = world.tick + 20 * TickRate;
+    bot.idle = int32_t(state.idleUntil - world.tick) > 0;
     bot.outOfIdeas = world.tick - state.lastObjectiveAt > 60 * TickRate;
     // Rather risk a life than wait forever on a ledge which is too high.
     if (bot.outOfIdeas) slotStates[slot].desperateUntil = world.tick + 20 * TickRate;
-    bot.desperate = world.duke && world.coop && int32_t(state.desperateUntil - world.tick) > 0;
+    bot.resigned = world.coop && !(world.mask & ~BIT(slot)) && world.tick - state.newsAt > 150 * TickRate;
+    bot.desperate = world.duke && world.coop && (bot.resigned || int32_t(state.desperateUntil - world.tick) > 0);
     bot.cautious = state.cautious;
     bot.firstLife = state.firstLife;
     bot.engagedTarget = state.plan.targetId;
+    if (world.duke && world.coop)
+    {
+        auto& own = slotStates[slot];
+        if (own.plan.defensiveFire && own.plan.weapon >= 0 && own.plan.weapon != own.drawn)
+        {
+            own.drawn = own.plan.weapon;
+            own.drawnAt = world.tick;
+        }
+        if (p.curr_weapon == own.drawn && p.kickback_pic > 0) own.drawnAt = 0;
+        bot.drawn = own.drawnAt && world.tick - own.drawnAt < 45 ? own.drawn : -1;
+    }
     bot.enteredFrom = state.enteredFrom;
     bot.enteredAt = state.enteredAt;
     bool const underFire = bot.underFire = int32_t(state.hitscanFireUntil - world.tick) > 0;
@@ -8642,6 +11870,10 @@ void observe(Snapshot& world, int slot)
     if (world.duke && validSector(state.plan.patrol) && state.plan.tick / (3 * TickRate) == world.tick / (3 * TickRate))
         bot.patrol = state.plan.patrol;
     bot.grounded = p.on_ground && !p.jumping_counter && !p.jumping_toggle;
+    // Each step of a staircase leaves the player in the air for a moment, and so
+    // does each hop over slime. That's no reason to forget about a fight.
+    bot.footing = bot.grounded || (!p.jetpack_on && p.truefz - p.pos.z <= PHEIGHT + 2 * JumpRise
+        && (!p.jumping_counter || currentTick - slotStates[slot].hoppedAt < TickRate));
     bot.standingClearance = int64_t(p.truefz) - p.truecz >= world.height;
     bool const justUsedControl = state.plan.controlSprite == state.lastUsedControl
         && world.tick - state.usedDoorAt < TickRate / 2;
@@ -8655,11 +11887,32 @@ void observe(Snapshot& world, int slot)
         bot.jumpSpeed = state.plan.speed;
         bot.landing = state.plan.approach;
     }
+    else if (world.duke && world.coop && state.plan.jumpTo >= 0 && !p.on_ground && !p.jetpack_on && world.tick - state.plan.tick <= PlanLifetime)
+    {
+        // Above the landing, but not down yet. Leave the rest to landOn().
+        bot.jumpTo = state.plan.jumpTo;
+        bot.jumpSpeed = state.plan.speed;
+        bot.landing = state.plan.approach;
+    }
     if (state.plan.pool == bot.sector && world.rooms[bot.sector].flatSlime && !world.rooms[bot.sector].moving
         && world.tick - state.enteredAt < 2 * TickRate && world.tick - state.plan.tick <= PlanLifetime)
         bot.shore = state.plan.shore;
-    if (world.coop && world.rooms[bot.sector].concave && !bot.underwater && (!bot.jetpack || world.rooms[bot.sector].deepPit))
-        observeBends(bot, bot.sector, bot.pos.z, bot.step, state.immediateReturns >= 4, world.coop && !(world.mask & ~BIT(slot)));
+    if (world.duke && world.coop && bot.jetpack && !(world.mask & ~BIT(slot)) && !world.rooms[bot.sector].deepPit)
+    {
+        if (world.rooms[bot.sector].concave) observeBends(bot, bot.sector, bot.pos.z, bot.step, false, true, true);
+    }
+    else if (world.coop && !bot.underwater && (!bot.jetpack || world.rooms[bot.sector].deepPit))
+    {
+        bool const alone = !(world.mask & ~BIT(slot));
+        Layout props;
+        if (alone && world.duke) addProps(props, bot.sector, bot.pos, bot.step);
+        if (world.rooms[bot.sector].concave || !props.outline.empty())
+            observeBends(bot, bot.sector, bot.pos.z, bot.step, state.immediateReturns >= 4, alone);
+        if (alone && world.duke) addOpeningLeaves(bot, bot.sector, bot.pos);
+        if (alone && world.duke && !bot.bends.empty()) observeBeyond(bot, bot.step);
+        bot.outline.insert(bot.outline.end(), props.outline.begin(), props.outline.end());
+        bot.bends.insert(bot.bends.end(), props.bends.begin(), props.bends.end());
+    }
     if (world.duke) observeApproach(world, bot, state.plan);
     if (world.duke && (state.plan.detour.obstacle.sprite >= 0 || state.plan.detour.obstacle.sector >= 0))
     {
@@ -8759,6 +12012,7 @@ void observe(Snapshot& world, int slot)
         bool const protectedTarget = rules::spawnProtected(enemy);
         bot.threats.push_back({ aim, velocity(other), other.i, other.cursectnum, sprite[other.i].extra,
                                 seen, protectedTarget, attackUntil(other.i, firingAtBot), stompable });
+        bot.threats.back().drift = velocity(other);
         if (underFire && other.i == state.hitscanAttacker && seen && !bot.shielded && !protectedTarget)
             observeCover(bot, other.pos, other.cursectnum);
     }
@@ -8777,10 +12031,18 @@ void observe(Snapshot& world, int slot)
                 auto const& s = sprite[i];
                 // The small ones may let bullets pass, but can still be stomped.
                 bool const prey = bot.unsupported && s.extra > 0 && shrunkEnemy(s);
-                if (!aliveEnemy(i) || !s.xrepeat || !s.yrepeat || (world.coop && !prey && (s.cstat & 33024) != 256) || !A_CheckEnemySprite(&s) || !validSector(s.sectnum)) continue;
+                if (!aliveEnemy(i) || !s.xrepeat || !s.yrepeat || (world.coop && !prey && (s.cstat & 33024) != 256) || !enemySprite(s) || !validSector(s.sectnum)) continue;
                 auto const aim = spriteCenter(i);
                 if (distance(bot.pos, aim) > (bot.unsupported && bossTile(s.picnum) ? 25000. : 16000.)) continue;
                 bool seen = visible(bot.pos, bot.sector, aim, s.sectnum);
+                if (!seen && bot.unsupported && smallLord(i))
+                {
+                    // It is wide enough to fight without its middle in sight.
+                    vec3_t part{};
+                    Threat lord{};
+                    lord.pos = aim, lord.id = i, lord.sector = s.sectnum;
+                    seen = exposedEdge(bot.pos, bot.sector, lord, part) >= 80.;
+                }
                 // Windows on a passing car are transparent but can block bullets.
                 if (seen && world.rooms[s.sectnum].train >= 0 && bot.sector != s.sectnum)
                 {
@@ -8788,24 +12050,49 @@ void observe(Snapshot& world, int slot)
                     hitscan(&bot.pos, bot.sector, aim.x - bot.pos.x, aim.y - bot.pos.y, aim.z - bot.pos.z, &hit, CLIPMASK1);
                     seen = hit.sprite == i;
                 }
+                seen &= !world.coop || i != state.standoff.futile;
+                // Every shot at someone who can't be hurt yet is wasted. Only
+                // get ready for those who are about to wake up close by.
+                bool const dormant = seen && bot.unsupported && untouchable(i) && distance(bot.pos, aim) > 4500.;
+                seen &= !dormant;
                 // A boss can rise into the arena on a lift. Keep clear of the pit
                 // while it comes up, but wait for an actual line of fire to shoot.
                 bool const boss = !s.pal && bossTile(s.picnum)
                     && (seen || visible(bot.pos, bot.sector, { aim.x, aim.y, bot.pos.z }, s.sectnum));
                 bot.threats.push_back({ aim, velocity(s), i, s.sectnum, std::max<int>(1, s.extra), seen, false, attackUntil(i, false), false, boss, s.picnum == EGG,
                                         s.pal && (bossTile(s.picnum) || s.picnum == BOSS1STAYPUT), DUKE && s.picnum == DRONE,
-                                        shrinkableEnemy(s), DUKE && (s.picnum == COMMANDER || s.picnum == COMMANDERSTAYPUT), shrunkEnemy(s),
+                                        shrinkableEnemy(s) && s.xrepeat >= SmallestShrinkable, DUKE && (s.picnum == COMMANDER || s.picnum == COMMANDERSTAYPUT), shrunkEnemy(s),
                                         shrinkingEnemy(i), DUKE && i == state.rayTarget && rayUnderway(p, i),
                                         DUKE && (s.picnum == LIZMAN || s.picnum == LIZMANSTAYPUT || s.picnum == LIZMANSPITTING || s.picnum == LIZMANJUMP),
                                         DUKE && (s.picnum == PIGCOP || s.picnum == PIGCOPSTAYPUT || s.picnum == PIGCOPDIVE),
-                                        DUKE && s.picnum >= GREENSLIME && s.picnum < GREENSLIME + 8 });
+                                        DUKE && s.picnum >= GREENSLIME && s.picnum < GREENSLIME + 8, raisedGun(i) });
+                bot.threats.back().drift = drift(i);
+                bot.threats.back().stays = DUKE && s.picnum == BOSS1STAYPUT;
+                bot.threats.back().dormant = dormant;
+                auto& met = slotStates[slot].metLords;
+                if (seen && bot.threats.back().miniboss && std::find(met.begin(), met.end(), i) == met.end()) met.push_back(i);
+                if (bot.unsupported && bot.threats.back().miniboss && (bot.threats.back().shrunk || bot.threats.back().shrinking))
+                {
+                    constexpr int ShrunkTime = 270; // Ticks, counted by the script of the actor
+                    bot.threats.back().smallFor = std::max(0, ShrunkTime - actor[i].t_data[0]);
+                    vec3_t spot = s.xyz;
+                    int16_t end = -1;
+                    bot.threats.back().straight = seen && walkTo(p, bot.pos, bot.sector, spot, end);
+                }
                 if (!bot.bossNearby && boss && seen && bot.unsupported && underFire)
                     observeCover(bot, aim, s.sectnum);
                 bot.bossNearby |= boss;
             }
         }
     }
+    for (int const lord : slotStates[slot].metLords)
+        if (aliveEnemy(lord) && sprite[lord].pal && bossTile(sprite[lord].picnum) && !shrunkEnemy(sprite[lord])) bot.lords.push_back(sprite[lord].xyz);
+    bot.poor = world.duke && world.coop && bot.unsupported && usableAmmo(bot, world.weaponIds[SHRINKER_WEAPON__STATIC]) < 3
+        && firepower(world, bot) - 5. * usableAmmo(bot, world.weaponIds[PISTOL_WEAPON__STATIC]) < 1000.;
+    slotStates[slot].alone = bot.unsupported;
     bot.launchBlocked = int32_t(slotStates[slot].noLaunchUntil - world.tick) > 0;
+    bot.boltBlocked = int32_t(slotStates[slot].noBoltUntil - world.tick) > 0 ? slotStates[slot].noBoltTarget : -1;
+    bot.rayFutile = int32_t(slotStates[slot].blockedRay.until - world.tick) > 0 ? slotStates[slot].blockedRay.target : -1;
     if (bot.bossNearby) slotStates[slot].bossUntil = world.tick + 10 * TickRate;
     bot.bossFight = world.bossEncounter && (!bot.unsupported || int32_t(slotStates[slot].bossUntil - world.tick) > 0);
     bool const nearExit = world.coop && bot.unsupported && std::any_of(world.objectives.begin(), world.objectives.end(),
@@ -8819,6 +12106,21 @@ void observe(Snapshot& world, int slot)
         auto const aim = spriteCenter(target);
         if (visible(bot.pos, bot.sector, aim, sprite[target].sectnum))
             for (auto& probe : bot.probes) probe.losesTarget = validSector(probe.sector) && !visible(probe.pos, probe.sector, aim, sprite[target].sectnum);
+        // Don't wake up a battlelord while fighting someone else.
+        if (world.coop && !bot.bossFight)
+            for (auto const& lord : bot.threats)
+            {
+                if (!lord.miniboss || lord.id == target || lord.visible || lord.dormant || lord.health <= 0 || lord.shrunk || lord.shrinking || distance(bot.pos, lord.pos) > 11000.) continue;
+                for (int i = 0; i < Directions; ++i)
+                {
+                    auto& probe = bot.probes[i];
+                    int const angle = i * 2048 / Directions;
+                    vec3_t spot{ bot.pos.x + mulscale14(800, sintable[(angle + 512) & 2047]), bot.pos.y + mulscale14(800, sintable[angle]), bot.pos.z };
+                    int16_t sectorNum = int16_t(bot.sector);
+                    probe.losesTarget |= (validSector(probe.sector) && visible(probe.pos, probe.sector, lord.pos, lord.sector))
+                        || (walkTo(p, bot.pos, bot.sector, spot, sectorNum) && visible(spot, sectorNum, lord.pos, lord.sector));
+                }
+            }
     }
     if (world.duke && bot.unsupported && !bot.bossFight)
     {
@@ -8843,6 +12145,28 @@ void observe(Snapshot& world, int slot)
         if (int32_t(futile.until - world.tick) > 0)
             for (auto& enemy : bot.threats)
                 if (enemy.id == futile.ignored) enemy.protectedTarget = true;
+        // The same with someone who can't be hurt from here, despite all the shooting.
+        auto& vain = slotStates[slot].vain;
+        for (auto& enemy : bot.threats)
+        {
+            auto entry = std::find_if(vain.begin(), vain.end(), [&](auto const& e) { return e.id == enemy.id; });
+            if (enemy.id == target && enemy.visible && !enemy.miniboss && !enemy.boss)
+            {
+                if (entry == vain.end()) entry = vain.insert(vain.end(), { enemy.id, enemy.health, 0, world.tick, world.tick });
+                if (enemy.health != entry->health || enemy.shrunk || enemy.shrinking || world.tick - entry->seenAt > 30 * TickRate) entry->ticks = 0;
+                else entry->ticks += std::min<uint32_t>(world.tick - entry->seenAt, TickRate / 4);
+                entry->health = enemy.health;
+                entry->seenAt = world.tick;
+                if (entry->ticks > 15 * TickRate)
+                {
+                    entry->ticks = 0;
+                    entry->until = world.tick + 30 * TickRate;
+                }
+            }
+            if (entry != vain.end() && int32_t(entry->until - world.tick) > 0) enemy.protectedTarget = true;
+        }
+        vain.erase(std::remove_if(vain.begin(), vain.end(), [&](auto const& e) {
+            return int32_t(e.until - world.tick) <= 0 && world.tick - e.seenAt > 30 * TickRate; }), vain.end());
     }
     auto& peek = slotStates[slot].peek;
     if (world.duke && bot.unsupported && !bot.bossFight)
@@ -8890,6 +12214,21 @@ void observe(Snapshot& world, int slot)
             bot.laneEnds[i] = sectorNum;
         }
     }
+    if (world.duke && world.coop && bot.unsupported && world.bossEncounter)
+    {
+        auto& state = slotStates[slot];
+        int const level = ud.volume_number * 64 + ud.level_number;
+        if (bossGround && bossGround->level != level) bossGround.reset();
+        // Gates open and walls break while the fight goes on.
+        if (bot.bossNearby && bot.grounded && !bot.shrunk && int32_t(world.tick - state.groundAt) >= 0)
+        {
+            auto const found = exploreBossGround(bot.pos, bot.sector);
+            // A side room is not where the fight takes place.
+            if (!bossGround || found->size >= bossGround->size) bossGround = found;
+            state.groundAt = world.tick + 5 * TickRate;
+        }
+        world.ground = bossGround;
+    }
     if (world.duke && bot.unsupported && world.bossEncounter)
     {
         // Out of medkits, there is nothing to gain from running for good. Each
@@ -8908,10 +12247,11 @@ void observe(Snapshot& world, int slot)
             state.standUntil = world.tick + 20 * TickRate;
         }
         bot.standGround = int32_t(state.standUntil - world.tick) > 0;
+        if (world.coop) observeDepths(world, bot, p, slot);
     }
+    if (world.duke && bot.unsupported && !bot.bossFight) observeHoldout(world, bot, slot);
     if (world.duke && world.coop && bot.unsupported && !bot.bossFight) observeDuel(world, bot, slot);
-    if (world.duke && bot.unsupported && !world.bossEncounter) observeHoldout(world, bot, slot);
-    if (slotStates[slot].ambushAt && bot.thrown && !bot.windingUp && inOwnBlast(p, p.pos, p.cursectnum)
+    if ((slotStates[slot].ambushAt || bot.unsupported) && bot.thrown && !bot.windingUp && inOwnBlast(p, p.pos, p.cursectnum)
         && std::any_of(bot.threats.begin(), bot.threats.end(), [](Threat const& t) { return t.visible && !t.shrunk && t.health > 0; }))
     {
         // Someone came around the corner too early. Forget about the bomb and
@@ -8977,7 +12317,7 @@ int lastMineInSight(DukePlayer_t const& p, int target)
 }
 
 // The floor there, or a bridge made of sprites.
-int footing(DukePlayer_t const& p, vec3_t pos, int sectorNum, int width = 32)
+int footing(DukePlayer_t const& p, vec3_t pos, int sectorNum, int width)
 {
     auto& body = sprite[p.i];
     auto const cstat = body.cstat;
@@ -8989,6 +12329,112 @@ int footing(DukePlayer_t const& p, vec3_t pos, int sectorNum, int width = 32)
 }
 
 int16_t preciseMovement(int32_t position, int32_t target, int32_t velocity, bool hurry);
+
+// A closed sector which keeps turning crushes whoever its walls catch. Go
+// around the circle it sweeps, wherever the way leads.
+void passRotors(DukePlayer_t const& p, input_t& command)
+{
+    constexpr double Clearance = 230.;
+    for (int i = headspritestat[STAT_EFFECTOR]; i >= 0; i = nextspritestat[i])
+    {
+        auto const& effect = sprite[i];
+        if (effect.lotag != SE_0_ROTATING_SECTOR || !validSector(effect.sectnum) || !E_SpriteIsValid(effect.owner) || effect.sectnum == p.cursectnum) continue;
+        auto const& sec = sector[effect.sectnum];
+        auto const& pivot = sprite[effect.owner];
+        if (sec.lotag == ST_30_ROTATE_RISE_BRIDGE || actor[effect.owner].t_data[0] != 1 || !(sec.extra >> 3)
+            || sec.floorz - sec.ceilingz >= (48 << 8)) continue;
+        double inner = Unreachable, reach = 0.;
+        bool beside = false, blade = true;
+        for (int w = sec.wallptr, end = w + sec.wallnum; w < end; ++w)
+        {
+            blade &= wall[w].nextsector == wall[sec.wallptr].nextsector;
+            double const radius = std::hypot(double(wall[w].x) - pivot.x, double(wall[w].y) - pivot.y);
+            inner = std::min(inner, radius);
+            reach = std::max(reach, radius);
+            beside |= wall[w].nextsector == p.cursectnum;
+        }
+        double x = double(p.pos.x) - pivot.x, y = double(p.pos.y) - pivot.y;
+        double const away = std::hypot(x, y);
+        // Those within a single room have been taken care of. There may be no
+        // other way than between their arms.
+        if (!beside || blade || away < std::max(inner, 1.)) continue;
+        x /= away, y /= away;
+        double const room = away - reach - Clearance;
+        double const approach = std::max(0., -(x * (double(p.pos.x) - p.opos.x) + y * (double(p.pos.y) - p.opos.y)));
+        if (room > 200. + 4. * approach) continue;
+        double const strongest = std::max(std::abs(int(command.fvel)), std::abs(int(command.svel)));
+        double u = command.fvel, v = command.svel;
+        double const size = std::hypot(u, v);
+        if (size >= 1.) u /= size, v /= size;
+        double const inward = -(u * x + v * y);
+        if (inward <= 0. && room > 0.) continue;
+        if (inward > 0.)
+        {
+            u += inward * x, v += inward * y;
+            // Heading for the very middle, follow the way it turns.
+            if (std::hypot(u, v) < .15)
+            {
+                double const side = pivot.ang > 1024 ? -1. : 1.;
+                u = -y * side, v = x * side;
+            }
+        }
+        double const push = clamp((200. - room) / 400. + approach / 100., 0., 3.);
+        double const along = std::max(std::hypot(u, v), .001);
+        u = u / along + x * push, v = v / along + y * push;
+        double const longest = std::max({ std::abs(u), std::abs(v), .001 }), drive = std::max<double>(strongest, room < 0. ? BotRunInput : 0);
+        command.fvel = int(u / longest * drive);
+        command.svel = int(v / longest * drive);
+        return;
+    }
+}
+
+// Whoever drops back into the water comes out at the same place in the room
+// underneath. Right across the edge of the pool there is only rock.
+void stayOverPool(DukePlayer_t const& p, input_t& command)
+{
+    constexpr int Margin = 48;
+    int const pool = sprite[p.i].sectnum;
+    if (p.jetpack_on || !validSector(pool) || sector[pool].lotag != ST_1_ABOVE_WATER) return;
+    auto const sinks = [&](double x, double y) {
+        for (int i = headspritesect[pool]; i >= 0; i = nextspritesect[i])
+        {
+            auto const& link = sprite[i];
+            if (link.statnum != STAT_TRANSPORT || !E_SpriteIsValid(link.owner) || !validSector(sprite[link.owner].sectnum)) continue;
+            auto const& far = sprite[link.owner];
+            if (sector[far.sectnum].lotag != ST_2_UNDERWATER) continue;
+            for (int side = 0; side < 4; ++side)
+            {
+                int const u = int(x) + (side & 1 ? Margin : -Margin), v = int(y) + (side & 2 ? Margin : -Margin);
+                if (!inside_p(u, v, pool) || !inside_p(u - link.x + far.x, v - link.y + far.y, far.sectnum)) return false;
+            }
+            return true;
+        }
+        return true; // Too shallow to dive.
+    };
+    double x = p.pos.x, y = p.pos.y;
+    double const dx = double(p.pos.x) - p.opos.x, dy = double(p.pos.y) - p.opos.y;
+    if ((command.bits & BIT(SK_CROUCH)) && (!sinks(x, y) || !sinks(x + dx, y + dy))) command.bits &= ~BIT(SK_CROUCH);
+    if (p.on_ground && p.vel.z <= 2048) return;
+    int64_t z = p.pos.z, speed = p.vel.z;
+    int const surface = getflorzofslope(pool, p.pos.x, p.pos.y);
+    for (int tick = 0; tick < 5; ++tick)
+    {
+        x += dx, y += dy;
+        speed = std::min<int64_t>(speed + g_spriteGravity + 80, 4096 + 2048);
+        z += speed;
+        if (z < surface - PHEIGHT || speed <= 2048) continue;
+        // Come down on dry land or well inside.
+        if (sinks(x, y)) return;
+        int16_t landing = p.cursectnum;
+        updatesector(int(x), int(y), &landing);
+        if (tick > 2 && validSector(landing) && landing != pool && sector[landing].lotag != ST_1_ABOVE_WATER) return;
+        double const longest = std::max({ std::abs(dx), std::abs(dy), .001 });
+        if (longest < 8.) return;
+        command.fvel = int(-dx / longest * BotRunInput);
+        command.svel = int(-dy / longest * BotRunInput);
+        return;
+    }
+}
 
 // Get past the beams of tripmines: under them if they are high enough, over
 // them if a jump from here clears all of them, or stop.
@@ -9221,6 +12667,50 @@ void passWires(DukePlayer_t const& p, SlotState& state, input_t& command)
     }
 }
 
+// The key only works on what is level with the eyes, or a little below them. A
+// switch above that can be used at the top of a jump.
+bool jumpForControl(DukePlayer_t const& p, int controlSprite)
+{
+    if (!DUKE || !rules::coop() || !E_SpriteIsValid(controlSprite) || p.jetpack_on || sprite[p.i].yrepeat < 32
+        || !validSector(p.cursectnum) || sector[p.cursectnum].lotag == ST_2_UNDERWATER || distance(p.pos, sprite[controlSprite].xyz) > 1100.) return false;
+    int height = 0;
+    int const bottom = sprite[controlSprite].z + spriteheightofs(controlSprite, &height, 1);
+    if (!p.on_ground) return p.jumping_counter > 0 && p.pos.z > bottom - height / 2;
+    // The knees give way on landing. That is no reason to jump again.
+    int const eyes = std::min<int>(p.pos.z, getflorzofslope(p.cursectnum, p.pos.x, p.pos.y) - PHEIGHT);
+    return eyes > bottom && eyes - bottom < JumpRise - (1 << 8)
+        && bottom - (6 << 8) > getceilzofslope(p.cursectnum, p.pos.x, p.pos.y);
+}
+
+// How high the eyes will be after this tick of a jump.
+int eyesAhead(DukePlayer_t const& p)
+{
+    return DUKE && rules::coop() && !p.on_ground && !p.jetpack_on && validSector(p.cursectnum) && sector[p.cursectnum].lotag != ST_2_UNDERWATER
+        ? 2 * p.pos.z - p.opos.z : p.pos.z;
+}
+
+// The player moves before the game looks for something to use, but it still
+// goes by the angle from before the turn. It is easy to miss a switch while
+// running past it.
+bool controlAhead(DukePlayer_t const& p, int controlSprite)
+{
+    if (!DUKE || !rules::coop() || !E_SpriteIsValid(controlSprite) || !validSector(p.cursectnum) || sector[p.cursectnum].lotag == ST_2_UNDERWATER) return true;
+    vec3_t const next{ 2 * p.pos.x - p.opos.x, 2 * p.pos.y - p.opos.y, eyesAhead(p) };
+    int16_t there = p.cursectnum;
+    updatesector(next.x, next.y, &there);
+    if (!validSector(there)) return true;
+    int const angle = normalizeAngle(fix16_to_int(p.q16ang));
+    for (int height : { 0, ZOFFSET3, ZOFFSET2 })
+    {
+        int16_t hitSector = -1, hitWall = -1, hitSprite = -1;
+        int32_t nearDistance = 0;
+        neartag(next.x, next.y, next.z + height, there, angle, &hitSector, &hitWall, &hitSprite, &nearDistance, 1280, 1, nullptr);
+        if (hitSprite >= 0) return hitSprite == controlSprite;
+        if (hitWall >= 0 || hitSector >= 0) return false;
+    }
+    return false;
+}
+
 bool reachableDoor(DukePlayer_t const& p, int wallNum, int doorSector, int controlSprite, int controlTag)
 {
     // Another player may have started opening the door since we planned.
@@ -9258,7 +12748,7 @@ bool reachableDoor(DukePlayer_t const& p, int wallNum, int doorSector, int contr
     {
         int16_t hitSector = -1, hitWall = -1, hitSprite = -1;
         int32_t nearDistance = 0;
-        neartag(p.pos.x, p.pos.y, p.pos.z + height, p.cursectnum, angle,
+        neartag(p.pos.x, p.pos.y, eyesAhead(p) + height, p.cursectnum, angle,
                 &hitSector, &hitWall, &hitSprite, &nearDistance, 1280, 1, nullptr);
         if (DUKE && rules::coop() && controlSprite >= 0 && hitWall < 0 && hitSprite < 0
             && (hitSector >= 0 || height == ZOFFSET2) && sector[p.cursectnum].lotag == ST_2_UNDERWATER)
@@ -9327,7 +12817,7 @@ int enemyUnderfoot(DukePlayer_t const& p)
     if ((floorHit & 0xc000) != 0xc000) return -1;
     int const i = floorHit & 0x3fff;
     // Troopers which play dead have no health left but still bear the bot.
-    return A_CheckEnemySprite(&sprite[i]) ? i : -1;
+    return enemySprite(sprite[i]) ? i : -1;
 }
 
 // In player duels and direct boss fights, delay firing while dropping
@@ -9359,12 +12849,25 @@ bool doorClosingAhead(DukePlayer_t const& player, int look, double reach)
     return false;
 }
 
+// How far beyond the reach of its blast does a rocket have to burst? It takes a
+// moment to leave, and the player keeps running until then. The small rockets
+// of the devastator hardly scratch.
+double launchMargin(DukePlayer_t const& player, int look, int radius)
+{
+    constexpr double Widest = 850.;
+    constexpr int Flight = 6; // Ticks
+    if (!DUKE || !rules::coop()) return Widest;
+    double const ahead = ((double(player.pos.x) - player.opos.x) * sintable[(look + 512) & 2047]
+                          + (double(player.pos.y) - player.opos.y) * sintable[look & 2047]) / 16384.;
+    return std::min(Widest, (radius < g_rpgRadius ? 150. : 450.) + Flight * std::max(0., ahead));
+}
+
 bool rocketClearance(DukePlayer_t const& player, vec3_t const& aim, int look, int radius)
 {
     if (!radius) return true;
-    if (doorClosingAhead(player, look, radius + 850.)) return false;
     double const range = distance(player.pos, aim);
-    double const safeRange = radius + 850.;
+    double const safeRange = radius + launchMargin(player, look, radius);
+    if (doorClosingAhead(player, look, safeRange)) return false;
     if (range <= safeRange) return false;
 
     vec3_t muzzle = player.pos;
@@ -9395,6 +12898,307 @@ bool rocketClearance(DukePlayer_t const& player, vec3_t const& aim, int look, in
     return true;
 }
 
+// How far does a projectile get? The game moves it in long steps, each of them
+// at the height it began with, and not along a straight line. That catches the
+// top or the sill of a small window. Returns the reach if nothing is in the way.
+// In that case, it also tells where the projectile stops otherwise.
+struct Impact
+{
+    vec3_t pos{};
+    int16_t sector = -1;
+    int hit = 0;
+};
+double flightRange(DukePlayer_t const& player, vec3_t pos, int16_t sectorNum, int look, int zvel, int size, double reach, int ticks = 0, int speed = RocketSpeed,
+                   Impact* impact = nullptr)
+{
+    constexpr double OwnBody = 256. + 127. + 40.;
+    vec3_t const start = pos;
+    int const x = (speed * sintable[(look + 512) & 2047]) >> 14, y = (speed * sintable[look & 2047]) >> 14;
+    for (double covered = 0.; covered < reach; covered += speed)
+    {
+        vec3_t next = pos;
+        next.z -= 1 << 8;
+        int32_t ceiling, ceilingHit, floor, floorHit;
+        getzrange(&next, sectorNum, &ceiling, &ceilingHit, &floor, &floorHit, 4, CLIPMASK0);
+        // Close to the shooter, who may run along below it, the game ignores the slope of the floor.
+        double const x1 = player.pos.x + double(player.pos.x - player.opos.x) * ticks, y1 = player.pos.y + double(player.pos.y - player.opos.y) * ticks;
+        ++ticks;
+        if (floorHit == (49152 | player.i) || (DUKE && rules::coop() && std::max(std::abs(pos.x - x1), std::abs(pos.y - y1)) < OwnBody))
+            floor = std::min(floor, sector[sectorNum].floorz);
+        next.z = pos.z - size;
+        int const hit = clipmove(&next, &sectorNum, x << 14, y << 14, 8, 4 << 8, 4 << 8, CLIPMASK1);
+        // It ends in front of a wall, but right at the body of whoever it hits.
+        if (impact) *impact = { (hit & 49152) == 32768 ? pos : vec3_t{ next.x, next.y, clamp(pos.z + zvel / 2, ceiling, floor) }, sectorNum, hit };
+        pos.x = next.x, pos.y = next.y;
+        if (!validSector(sectorNum) || (hit && hit != (49152 | player.i))) return distance(start, pos);
+        pos.z += zvel / 2;
+        if (pos.z <= ceiling || pos.z > floor) return distance(start, pos);
+        // Someone carried along by a conveyor belt is faster than a rocket, and runs into it.
+        if (DUKE && rules::coop())
+        {
+            double const behindX = player.pos.x + double(player.pos.x - player.opos.x) * ticks - pos.x;
+            double const behindY = player.pos.y + double(player.pos.y - player.opos.y) * ticks - pos.y;
+            double const along = (behindX * x + behindY * y) / speed, aside = std::abs(behindX * y - behindY * x) / speed;
+            if (along > -64. && aside < 300.) return distance(start, pos);
+        }
+    }
+    return reach;
+}
+
+// Where will the player be a few ticks from now? Someone who slides along a wall
+// keeps the speed towards it, and shoots around its corner all of a sudden.
+vec3_t drifted(DukePlayer_t const& player, int ticks, input_t const* command = nullptr)
+{
+    vec3_t pos = player.pos;
+    int16_t sectorNum = player.cursectnum;
+    if (ticks <= 0 || !validSector(sectorNum)) return pos;
+    auto& body = sprite[player.i];
+    auto const cstat = body.cstat;
+    body.cstat = 0;
+    double x = player.vel.x, y = player.vel.y;
+    for (int i = 0; i < ticks && validSector(sectorNum); ++i)
+    {
+        if (command)
+        {
+            x = (x + command->fvel * 256.) * player.runspeed / 65536.;
+            y = (y + command->svel * 256.) * player.runspeed / 65536.;
+        }
+        clipmove(&pos, &sectorNum, int(x), int(y), 164, 4 << 8, player.autostep, CLIPMASK0);
+        pos.z = player.pos.z;
+    }
+    body.cstat = cstat;
+    return pos;
+}
+
+// The muzzle of a rocket or an ice bolt, a few ticks from now.
+double flightRange(DukePlayer_t const& player, int ticks, int side, int look, int horizon, bool freeze, double reach, input_t const* command = nullptr,
+                   Impact* impact = nullptr)
+{
+    bool const crystal = DUKE && freeze && player.curr_weapon == SHRINKER_WEAPON;
+    vec3_t from = drifted(player, ticks, command);
+    from.x += (crystal ? 0 : sintable[(look + 348 + 512) & 2047] / 448) + mulscale14(side, sintable[(look + 1024) & 2047]);
+    from.y += (crystal ? 0 : sintable[(look + 348) & 2047] / 448) + mulscale14(side, sintable[(look + 512) & 2047]);
+    from.z += player.pyoff + ((freeze ? 6 : 3) << 8) + (player.on_ground ? 0 : (player.pos.z - player.opos.z) * ticks);
+    int16_t sectorNum = player.cursectnum;
+    updatesector(from.x, from.y, &sectorNum);
+    if (!validSector(sectorNum)) return 0.;
+    if (crystal) return flightRange(player, from, sectorNum, look, (100 - horizon) * 98, 2 * tilesiz[SHRINKSPARK].y * 28, reach, ticks, ShrinkerSpeed, impact);
+    int const size = 2 * tilesiz[freeze ? FREEZEBLAST : RPG].y * (freeze ? 7 : 14);
+    return flightRange(player, from, sectorNum, look, (100 - horizon) * 81 - (freeze ? 32 : 0), size, reach, ticks);
+}
+
+int horizonOf(DukePlayer_t const& player) { return fix16_to_int(player.q16horiz) + fix16_to_int(player.q16horizoff); }
+
+// A crystal which hits someone does nothing. Only its small blast shrinks, and
+// that has to get from there to their feet. A window sill in between protects
+// them, even if their upper body leans out of the window.
+double blastDistance(Impact const& impact, int target, vec3_t const& feet)
+{
+    constexpr int Low = 8 << 8, High = 12 << 8;
+    double const miss = std::hypot(std::hypot(double(impact.pos.x) - feet.x, double(impact.pos.y) - feet.y), (double(impact.pos.z) - feet.z) / 16.);
+    if (sprite[target].statnum == STAT_ZOMBIEACTOR || !validSector(impact.sector) || !validSector(sprite[target].sectnum)) return miss;
+    return cansee(feet.x, feet.y, feet.z - Low, sprite[target].sectnum, impact.pos.x, impact.pos.y, impact.pos.z - High, impact.sector) ? miss : Unreachable;
+}
+
+// Ice bolts bounce back from a window frame or a railing right in front of the
+// player, and a shrink ray gets lost there.
+bool boltClear(DukePlayer_t const& player, vec3_t const& target, int id)
+{
+    bool const ray = player.curr_weapon == SHRINKER_WEAPON;
+    double const range = distance(player.pos, target), reach = ray ? range - 400. : std::min(range - 400., 3000.);
+    int const look = fix16_to_int(player.q16ang) & 2047;
+    for (int side : { -32, 0, 32 })
+        if (flightRange(player, 0, side, look, horizonOf(player), true, reach) < reach) return false;
+    if (!ray || range < 200.) return true;
+    // Does the small blast of a ray which hits the ground in front of them still reach their feet?
+    Impact impact;
+    return flightRange(player, 0, 0, look, horizonOf(player), true, range + 400., nullptr, &impact) >= range + 400.
+        || blastDistance(impact, id, sprite[id].xyz) < 640.;
+}
+
+// A hard landing pushes the view down for a moment. Whatever leaves the weapon
+// just then goes into the ground.
+bool landingSpoilsShot(DukePlayer_t const& p, int ticks)
+{
+    constexpr int Hard = 6144 >> 1;
+    if (p.on_ground || p.jetpack_on || !validSector(p.cursectnum) || sector[p.cursectnum].lotag == ST_2_UNDERWATER) return false;
+    int const floor = p.truefz - PHEIGHT;
+    int z = p.pos.z, speed = p.vel.z;
+    for (int tick = 0; tick <= ticks; ++tick)
+    {
+        speed = std::min(speed + g_spriteGravity + 80, 4096 + 2048);
+        z += speed;
+        if (z >= floor) return speed > Hard;
+    }
+    return false;
+}
+
+// How far from the feet of the target does a crystal go off which leaves from
+// there in a few ticks?
+double crystalMiss(DukePlayer_t const& player, vec3_t const& from, int target, int ticks)
+{
+    auto const& foe = sprite[target];
+    vec3_t const way = drift(target);
+    int16_t sectorNum = player.cursectnum;
+    updatesector(from.x, from.y, &sectorNum);
+    if (!validSector(sectorNum)) return Unreachable;
+    vec3_t const then{ foe.x + way.x * ticks, foe.y + way.y * ticks, foe.z };
+    auto const lead = leadOffset(from, then, way, ShrinkerSpeed);
+    vec3_t const feet{ then.x + lead.x, then.y + lead.y, foe.z };
+    double const range = distance(from, feet);
+    if (range < 400.) return 0.;
+    int const look = getangle(feet.x - from.x, feet.y - from.y);
+    double best = Unreachable;
+    for (int up : { 8, 16, 24 })
+    {
+        double const drop = double(from.z) + player.pyoff + (6 << 8) - (feet.z - (up << 8));
+        int const horizon = int(clamp(drop * 2. * ShrinkerSpeed / 98. / range + 100., double(HORIZ_MIN), double(HORIZ_MAX)));
+        Impact impact;
+        // They will have moved until it gets there.
+        auto& body = sprite[target];
+        vec3_t const now = body.xyz;
+        body.x = feet.x, body.y = feet.y;
+        vec3_t const muzzle{ from.x, from.y, from.z + player.pyoff + (6 << 8) };
+        double const flown = flightRange(player, muzzle, sectorNum, look, (100 - horizon) * 98, 2 * tilesiz[SHRINKSPARK].y * 28, range + 400., ticks, ShrinkerSpeed, &impact);
+        body.xyz = now;
+        if (flown >= range + 400.) return 0.;
+        best = std::min(best, blastDistance(impact, target, feet));
+    }
+    return best;
+}
+
+// The same for a player who moves like that until the wind-up is over.
+double crystalMiss(DukePlayer_t const& player, int target, int ticks, input_t const& command)
+{
+    return crystalMiss(player, drifted(player, ticks, &command), target, ticks);
+}
+
+// A crystal takes ten ticks to leave. Whoever backs away in the meantime ends up
+// behind a ledge or a window sill, and that's as far as it gets.
+void saveCrystal(DukePlayer_t const& player, int target, input_t& command)
+{
+    constexpr int Launch = 12;
+    constexpr double Blast = 600.;
+    int const ticks = Launch - player.kickback_pic;
+    if (player.curr_weapon != SHRINKER_WEAPON || !player.kickback_pic || ticks < 1 || (!player.on_ground && !player.jetpack_on) || !E_SpriteIsValid(target)
+        || sprite[target].xrepeat < SmallestShrinkable || crystalMiss(player, target, ticks, command) < Blast) return;
+    double const dx = double(sprite[target].x) - player.pos.x, dy = double(sprite[target].y) - player.pos.y, length = std::max(1., std::hypot(dx, dy));
+    double const ax = dx / length * BotRunInput, ay = dy / length * BotRunInput;
+    // Keep moving, if possible. Otherwise stay where the shot was fine, or go closer.
+    bool const left = command.fvel * -ay + command.svel * ax >= 0.;
+    double const sign = left ? 1. : -1.;
+    input_t trial = command, best = command;
+    double least = crystalMiss(player, target, ticks, command);
+    for (auto const& move : { vec2d_t{ -ay * sign, ax * sign }, vec2d_t{ ay * sign, -ax * sign }, vec2d_t{ (ax - ay * sign) * .7, (ay + ax * sign) * .7 },
+                              vec2d_t{ (ax + ay * sign) * .7, (ay - ax * sign) * .7 }, vec2d_t{ ax, ay },
+                              vec2d_t{ -player.vel.x / (64. * TICSPERFRAME), -player.vel.y / (64. * TICSPERFRAME) } })
+    {
+        trial.fvel = clamp(int(move.x), -BotRunInput, BotRunInput);
+        trial.svel = clamp(int(move.y), -BotRunInput, BotRunInput);
+        double const miss = crystalMiss(player, target, ticks, trial);
+        if (miss >= least) continue;
+        least = miss;
+        best = trial;
+        if (miss < Blast) break;
+    }
+    command.fvel = best.fvel, command.svel = best.svel;
+}
+
+// The rocket leaves a few ticks after pulling the trigger, and nothing can stop
+// it. If something got in the way in the meantime, aim it somewhere else.
+void saveLaunch(DukePlayer_t const& player, input_t& command)
+{
+    constexpr int Launch = 4;
+    int const ticks = Launch - player.kickback_pic;
+    if (!DUKE || !rules::coop() || player.curr_weapon != RPG_WEAPON || ticks < 1 || ticks >= Launch) return;
+    double const safe = g_rpgRadius + 200.;
+    int const angle = fix16_to_int(player.q16ang), horizon = horizonOf(player);
+    auto const range = [&](int turn, int pitch) {
+        double least = safe;
+        for (int side : { -16 * ticks, 0, 16 * ticks })
+            least = std::min(least, flightRange(player, ticks, side, (angle + turn) & 2047, clamp(horizon + pitch, HORIZ_MIN, HORIZ_MAX), false, least, &command));
+        return least;
+    };
+    int const planned = fix16_to_int(command.q16avel), raised = fix16_to_int(command.q16horz);
+    double best = range(planned, raised);
+    if (best >= safe) return;
+    // Holding still, or slowing down, doesn't spoil the aim.
+    double const speed = std::hypot(double(player.vel.x), double(player.vel.y));
+    int const fvel = command.fvel, svel = command.svel;
+    int keptX = fvel, keptY = svel;
+    for (int brake : { 0, 1 })
+    {
+        double const force = brake && speed > 0. ? std::min(speed / 256., 2560.) / speed : 0.;
+        command.fvel = int(-player.vel.x * force);
+        command.svel = int(-player.vel.y * force);
+        double const reach = range(planned, raised);
+        if (reach <= best + 32.) continue;
+        best = reach;
+        keptX = command.fvel, keptY = command.svel;
+        if (best >= safe) break;
+    }
+    command.fvel = keptX, command.svel = keptY;
+    if (best >= safe) return;
+    for (int step = 1; step <= 4 * ticks && best < safe; ++step)
+        for (auto const& offset : { std::pair<int, int>{ 28 * step, 0 }, { -28 * step, 0 }, { 0, 6 * step }, { 0, -6 * step },
+                                    { 28 * step, 6 * step }, { -28 * step, 6 * step } })
+        {
+            double const reach = range(offset.first, offset.second);
+            if (reach <= best + 32.) continue;
+            best = reach;
+            command.q16avel = fix16_from_int(clamp(offset.first, -112, 112));
+            command.q16horz = fix16_from_int(clamp(offset.second, -24, 24));
+            if (best >= safe) break;
+        }
+}
+
+// Don't run after a rocket into its blast. One which hits a monster does twice
+// the harm, to everyone around.
+void trailRocket(DukePlayer_t const& player, bool grounded, input_t& command)
+{
+    if (!DUKE || !rules::coop()) return;
+    for (int i = headspritestat[STAT_PROJECTILE]; i >= 0; i = nextspritestat[i])
+    {
+        auto const& s = sprite[i];
+        if (s.picnum != RPG || s.owner != player.i || !validSector(s.sectnum)) continue;
+        double const ax = sintable[(s.ang + 512) & 2047] / 16384., ay = sintable[s.ang & 2047] / 16384.;
+        double const x = double(s.x) - player.pos.x, y = double(s.y) - player.pos.y;
+        double const along = x * ax + y * ay, aside = std::abs(x * ay - y * ax);
+        bool const small = s.xrepeat < 10; // Those of the devastator.
+        double const blast = (small ? g_rpgRadius / 2 : g_rpgRadius) + 150.;
+        if (along < 0. || along > blast + (small ? 1000. : 2500.) || aside > 900.) continue;
+        // Where will it burst, and how far can the player get until then?
+        constexpr double Pace = 165.;
+        hitdata_t hit{};
+        hitscan(&s.xyz, s.sectnum, sintable[(s.ang + 512) & 2047], sintable[s.ang & 2047], s.zvel * (16384 / std::max<int>(s.xvel, 1)), &hit, CLIPMASK1);
+        double const flight = hit.sect < 0 ? 0. : std::hypot(double(hit.x) - s.x, double(hit.y) - s.y);
+        double const ticks = flight / std::max(1., s.xvel / 2.);
+        bool const body = !small && E_SpriteIsValid(hit.sprite) && enemySprite(sprite[hit.sprite]);
+        double burst = along + flight;
+        if (body)
+        {
+            // It comes to meet the rocket, and the player doesn't stop at once.
+            auto const step = velocity(sprite[hit.sprite]);
+            burst -= ticks * std::max(0., -(step.x * ax + step.y * ay)) + (sprite[hit.sprite].clipdist << 2);
+            constexpr double Slide = .8;
+            double const pace = std::max(0., ((double(player.pos.x) - player.opos.x) * ax + (double(player.pos.y) - player.opos.y) * ay));
+            double const coast = pace * Slide * (1. - std::pow(Slide, std::max(1., ticks))) / (1. - Slide);
+            if (burst - coast < blast)
+            {
+                command.fvel = int(-ax * BotRunInput) + player.fric.x;
+                command.svel = int(-ay * BotRunInput) + player.fric.y;
+                continue;
+            }
+        }
+        if (!grounded || burst - Pace * ticks > blast) continue;
+        double const fvel = command.fvel - player.fric.x, svel = command.svel - player.fric.y;
+        double const ahead = fvel * ax + svel * ay;
+        if (ahead <= 0.) continue;
+        command.fvel -= int(ahead * ax);
+        command.svel -= int(ahead * ay);
+    }
+}
+
 // Follow the rocket the way it would fly from the current aim, which can be
 // a little off the ideal line. A door frame, a step or a railing sets it off.
 bool launchClear(DukePlayer_t const& player, int radius, double reach = Unreachable)
@@ -9402,17 +13206,17 @@ bool launchClear(DukePlayer_t const& player, int radius, double reach = Unreacha
     if (!radius) return true;
     constexpr int LaunchDelay = 4, Margin = 96, Headroom = 6 << 8, RocketSpeed = 644;
     // A wall which has to go only needs an open line of fire.
-    double const safeRange = std::min(radius + 850., reach);
     int const look = fix16_to_int(player.q16ang) & 2047;
+    double const safeRange = std::min(radius + launchMargin(player, look, radius), reach);
     if (doorClosingAhead(player, look, safeRange)) return false;
     int const climb = -(fix16_to_int(player.q16horiz) + fix16_to_int(player.q16horizoff) - 100) * 81;
     for (int ticks : { 0, LaunchDelay })
         for (auto const& offset : { std::pair<int, int>{ -Margin, 0 }, { 0, 0 }, { Margin, 0 }, { 0, -Headroom }, { 0, Headroom } })
         {
             int const side = offset.first, height = offset.second;
-            vec3_t from = player.pos;
-            from.x += sintable[(look + 348 + 512) & 2047] / 448 + (player.pos.x - player.opos.x) * ticks + mulscale14(side, sintable[(look + 1024) & 2047]);
-            from.y += sintable[(look + 348) & 2047] / 448 + (player.pos.y - player.opos.y) * ticks + mulscale14(side, sintable[(look + 512) & 2047]);
+            vec3_t from = drifted(player, ticks);
+            from.x += sintable[(look + 348 + 512) & 2047] / 448 + mulscale14(side, sintable[(look + 1024) & 2047]);
+            from.y += sintable[(look + 348) & 2047] / 448 + mulscale14(side, sintable[(look + 512) & 2047]);
             from.z += height + player.pyoff + (3 << 8) + (player.on_ground ? 0 : (player.pos.z - player.opos.z) * ticks);
             int16_t sectorNum = player.cursectnum;
             updatesector(from.x, from.y, &sectorNum);
@@ -9421,24 +13225,37 @@ bool launchClear(DukePlayer_t const& player, int radius, double reach = Unreacha
             hitscan(&from, sectorNum, sintable[(look + 512) & 2047], sintable[look], climb * (16384 / RocketSpeed), &hit, CLIPMASK1);
             if (hit.sect >= 0 && distance(player.pos, { hit.x, hit.y, hit.z }) <= safeRange) return false;
         }
+    if (!DUKE || !rules::coop() || reach != Unreachable) return true;
+    for (int ticks : { 0, LaunchDelay })
+        for (int side : { -48, 0, 48 })
+            if (flightRange(player, ticks, side, look, horizonOf(player), false, safeRange) < safeRange) return false;
     return true;
 }
 
 // Could someone walk into the rocket right after its launch?
-bool enemyAhead(DukePlayer_t const& player, int look, double range)
+bool enemyAhead(DukePlayer_t const& player, int look, int radius)
 {
+    constexpr int Flight = 6; // Ticks
+    bool const big = DUKE && rules::coop() && radius >= g_rpgRadius;
+    double const pace = std::max(0., ((double(player.pos.x) - player.opos.x) * sintable[(look + 512) & 2047]
+                                      + (double(player.pos.y) - player.opos.y) * sintable[look & 2047]) / 16384.);
+    // Hitting a body doubles the strength of the blast.
+    double const range = radius + (big ? 150. + 7.5 * pace : launchMargin(player, look, radius));
     for (int i = headspritestat[STAT_ACTOR]; i >= 0; i = nextspritestat[i])
     {
         auto const& s = sprite[i];
-        if (s.extra <= 0 || !(s.cstat & CSTAT_SPRITE_BLOCK) || !A_CheckEnemySprite(&s)
+        if (s.extra <= 0 || !(s.cstat & CSTAT_SPRITE_BLOCK) || !enemySprite(s)
             || std::abs(int64_t(s.z) - player.pos.z) > (90 << 8)) continue;
         double const x = double(s.x) - player.pos.x, y = double(s.y) - player.pos.y;
         double const along = (x * sintable[(look + 512) & 2047] + y * sintable[look & 2047]) / 16384.;
         double const aside = std::abs(x * sintable[look & 2047] - y * sintable[(look + 512) & 2047]) / 16384.;
-        // The rocket bursts as soon as it touches the body, and the larger
-        // the enemy, the farther it lunges in a single step.
+        // The rocket bursts as soon as it touches the body, and they come
+        // closer while it is on its way.
         double const bulk = s.clipdist << 2;
-        if (along > 0. && along < range + 2. * bulk && aside < std::max(500., bulk + 200.)) return true;
+        auto const step = velocity(s);
+        double const closing = -(double(step.x) * sintable[(look + 512) & 2047] + double(step.y) * sintable[look & 2047]) / 16384.;
+        double const flight = big ? 4. + along / 322. : double(Flight);
+        if (along > 0. && along < range + bulk + flight * std::max(0., closing) && aside < std::max(500., bulk + 200.)) return true;
     }
     return false;
 }
@@ -9489,6 +13306,14 @@ bool rocketFloorAim(DukePlayer_t const& player, vec3_t const& projectedTarget, i
     if (pitch < HORIZ_MIN || pitch > HORIZ_MAX) return false;
     int const floorHorizon = int(std::lround(pitch));
     int const zVelocity = (100 - floorHorizon) * PitchVelocity;
+    if (weapon == DEVISTATOR_WEAPON__STATIC)
+    {
+        // Its rockets spread. From far away half of them would burst on the
+        // floor long before they get there. Aim for the body then.
+        constexpr double Spread = 256.;
+        double const range = distance(muzzle, floor);
+        if (zVelocity > 0 && range * Spread / (zVelocity + Spread) > radius * .5) return false;
+    }
 
     // Trace the nominal Devastator shot. A_Shoot still applies its native spread.
     hitdata_t hit{};
@@ -9515,6 +13340,38 @@ bool rocketFloorAim(DukePlayer_t const& player, vec3_t const& projectedTarget, i
     look = floorLook;
     horizon = floorHorizon;
     return true;
+}
+
+// The rockets of the devastator spread. If the target stands next to a corner,
+// aim for its other side, so that fewer of them end up in the wall.
+int clearOfCorners(DukePlayer_t const& player, vec3_t const& target, int targetSprite, int look)
+{
+    constexpr int Spread = 16;
+    auto const& enemy = sprite[targetSprite];
+    double const range = distance(player.pos, target), halfWidth = std::max<int>(enemy.clipdist, 32) * 4.;
+    if (range < 2500.) return look;
+    int const widest = int(std::atan2(halfWidth, range) * 1024. / fPI);
+    int best = look, most = -1;
+    auto const from = rocketMuzzle(player, look, DEVISTATOR_WEAPON__STATIC);
+    auto const arrives = [&](int angle) {
+        // Where does it pass the target, and does it get that far?
+        double const dx = sintable[(angle + 512) & 2047] / 16384., dy = sintable[angle & 2047] / 16384.;
+        double const x = double(target.x) - from.x, y = double(target.y) - from.y, along = x * dx + y * dy;
+        if (std::abs(x * dy - y * dx) > halfWidth) return false;
+        hitdata_t hit{};
+        hitscan(&from, player.cursectnum, sintable[(angle + 512) & 2047], sintable[angle & 2047], int((double(target.z) - from.z) * 16384. / std::max(1., along)), &hit, CLIPMASK1);
+        return hit.sprite == targetSprite || (hit.sect >= 0 && distance(from, hit.xyz) > along - halfWidth);
+    };
+    for (int offset : { 0, -1, 1, -2, 2, -3, 3, -4, 4 })
+    {
+        int const aim = look + offset * widest / 4;
+        int hits = 0;
+        for (int deviation : { -Spread, -Spread / 2, 0, Spread / 2, Spread }) hits += arrives(aim + deviation);
+        if (hits <= most) continue;
+        most = hits;
+        best = aim;
+    }
+    return best & 2047;
 }
 
 int16_t preciseMovement(int32_t position, int32_t target, int32_t velocity, bool hurry)
@@ -9637,6 +13494,33 @@ void timePistons(DukePlayer_t const& p, input_t& command)
 
 // Wedged into a gap too narrow for the player, would a hop over the low
 // counter or step beside it get any further?
+bool controlAhead(DukePlayer_t const& p, int controlSprite);
+
+// Something unseen can lie between the player and a switch, and catch every
+// attempt to use it. Try again from a bit further to the left or to the right.
+void stepAside(DukePlayer_t const& p, SlotState& state, Plan const& plan, bool shooting, input_t& command)
+{
+    if (currentTick >= state.asideUntil)
+    {
+        // Give the gun for a switch the time to come up.
+        if (shooting && (p.curr_weapon != plan.weapon || p.weapon_pos))
+        {
+            state.stuck = 0;
+            return;
+        }
+        if (state.stuck < 10 || controlAhead(p, plan.controlSprite)) return;
+        state.aside = state.aside > 0 ? -1 : 1;
+        state.asideUntil = currentTick + 6;
+    }
+    int const angle = (plan.look + 512 * state.aside) & 2047;
+    vec3_t const beside{ p.pos.x + mulscale14(250, sintable[(angle + 512) & 2047]), p.pos.y + mulscale14(250, sintable[angle]), p.pos.z };
+    int16_t sec = p.cursectnum;
+    updatesector(beside.x, beside.y, &sec);
+    if (!validSector(sec) || std::abs(getflorzofslope(sec, beside.x, beside.y) - getflorzofslope(p.cursectnum, p.pos.x, p.pos.y)) > (16 << 8)) return;
+    command.fvel = mulscale14(BotRunInput, sintable[(angle + 512) & 2047]) + p.fric.x;
+    command.svel = mulscale14(BotRunInput, sintable[angle]) + p.fric.y;
+}
+
 bool hopFree(DukePlayer_t const& p, input_t const& command)
 {
     double const speed = std::hypot(double(command.fvel), command.svel);
@@ -9657,13 +13541,60 @@ bool hopFree(DukePlayer_t const& p, input_t const& command)
         && int64_t(getflorzofslope(beyond, hopped.x, hopped.y)) - p.truefz < LongDrop;
 }
 
+// Slime only burns the feet of those who stand in it, and a hop takes as far
+// as running does. Touch the floor as rarely as possible.
+bool hopOverSlime(DukePlayer_t const& p, input_t const& command)
+{
+    if (!p.on_ground || p.jetpack_on || p.jumping_counter || p.inv_amount[GET_BOOTS] > 0 || !validSector(p.cursectnum)
+        || !(command.fvel || command.svel)) return false;
+    int const floor = sector[p.cursectnum].floorpicnum;
+    // On a ledge above it, the player's feet stay dry.
+    if (int64_t(getflorzofslope(p.cursectnum, p.pos.x, p.pos.y)) - p.truefz > (4 << 8)) return false;
+    return (floor == FLOORSLIME || floor == HURTRAIL || floor == FLOORPLASMA) && std::abs(int64_t(p.pos.z) - p.truefz) <= PHEIGHT + (2 << 8);
+}
+
+// A door that shuts from above or below on someone standing next to it pushes
+// them out, and be it into another room which only happens to be there on the map.
+void leaveClosingDoor(DukePlayer_t const& p, Plan const& plan, input_t& command)
+{
+    constexpr double Body = 190.;
+    if (p.jetpack_on || !validSector(p.cursectnum) || sprite[p.i].xrepeat < 32) return;
+    auto const& here = sector[p.cursectnum];
+    for (int w = here.wallptr, end = w + here.wallnum; w < end; ++w)
+    {
+        int const next = wall[w].nextsector;
+        if (!validSector(next)) continue;
+        auto const& door = sector[next];
+        int const ceiling = GetAnimationGoal(&door.ceilingz), floor = GetAnimationGoal(&door.floorz);
+        if (ceiling < 0 && floor < 0) continue;
+        int const top = ceiling >= 0 ? g_animateGoal[ceiling] : door.ceilingz, bottom = floor >= 0 ? g_animateGoal[floor] : door.floorz;
+        if (bottom - top >= PHEIGHT || bottom - top >= door.floorz - door.ceilingz) continue;
+        // Whoever is on the way through still makes it for as long as it is open wide.
+        int const speed = (ceiling >= 0 ? std::abs(g_animateVel[ceiling]) : 0) + (floor >= 0 ? std::abs(g_animateVel[floor]) : 0);
+        if (plan.portal >= 0 && plan.portal < numwalls && wall[plan.portal].nextsector == next
+            && door.floorz - door.ceilingz - speed * 8 > PHEIGHT + (8 << 8)) continue;
+        auto const& a = wall[w];
+        auto const& b = wall[a.point2];
+        double const x = double(b.x) - a.x, y = double(b.y) - a.y, length = x * x + y * y;
+        if (length < 1.) continue;
+        double const part = clamp(((double(p.pos.x) - a.x) * x + (double(p.pos.y) - a.y) * y) / length, 0., 1.);
+        double const dx = p.pos.x - a.x - x * part, dy = p.pos.y - a.y - y * part, apart = std::hypot(dx, dy);
+        if (apart >= Body) continue;
+        // Straight back into the room, whose walls run clockwise.
+        double const span = std::sqrt(length);
+        command.fvel = int(-y / span * BotRunInput) + p.fric.x;
+        command.svel = int(x / span * BotRunInput) + p.fric.y;
+        return;
+    }
+}
+
 // The leaf of a swinging door crushes anyone it catches against a wall. Step
 // out of its way in time.
 void dodgeSwingingDoor(DukePlayer_t const& p, input_t& command)
 {
     constexpr double Body = 190.;
     if (p.jetpack_on || !validSector(p.cursectnum)) return;
-    struct Leaf { int sectorNum, turn, ticks; vec2_t pivot; double clearance; std::vector<std::pair<double, double>> path; };
+    struct Leaf { int sectorNum, turn, ticks; vec2_t pivot; double clearance; std::vector<std::pair<double, double>> path; int pause = 0; };
     std::vector<Leaf> leaves;
     int Ticks = 0;
     for (int i = headspritestat[STAT_EFFECTOR]; i >= 0; i = nextspritestat[i])
@@ -9681,7 +13612,9 @@ void dodgeSwingingDoor(DukePlayer_t const& p, input_t& command)
             // It stops after a quarter turn.
             int const left = turn > 0 ? 512 - actor[i].t_data[4] : 511 + actor[i].t_data[4];
             leaves.push_back({ s.sectnum, turn, clamp(left / std::abs(turn) + 1, 1, 60), s.xy, Body, {} });
-            Ticks = std::max(Ticks, leaves.back().ticks);
+            // It has bumped into someone and waits before it tries again.
+            leaves.back().pause = std::max(0, actor[i].t_data[5]);
+            Ticks = std::max(Ticks, leaves.back().pause + leaves.back().ticks);
         }
     }
     // The same goes for a ring which turns to open another way through.
@@ -9727,7 +13660,7 @@ void dodgeSwingingDoor(DukePlayer_t const& p, input_t& command)
     if (leaves.empty()) return;
     auto const gap = [](Leaf const& leaf, vec3_t const& pos, int t) {
         // Turn the player back instead of the leaf forward.
-        int const back = normalizeAngle(-leaf.turn * std::min(t, leaf.ticks));
+        int const back = normalizeAngle(-leaf.turn * clamp(t - leaf.pause, 0, leaf.ticks));
         double const c = sintable[(back + 512) & 2047] / 16384., d = sintable[back & 2047] / 16384.;
         double u = double(pos.x) - leaf.pivot.x, v = double(pos.y) - leaf.pivot.y;
         if (!leaf.path.empty())
@@ -9750,7 +13683,7 @@ void dodgeSwingingDoor(DukePlayer_t const& p, input_t& command)
     // Brushing against a leaf is fine as long as it comes no closer.
     for (auto& leaf : leaves) leaf.clearance = std::min(Body, gap(leaf, p.pos, 0) - 8.);
     // How long until a leaf touches the player?
-    auto const contact = [&](int fvel, int svel) {
+    auto const contact = [&](int fvel, int svel) -> double {
         vec3_t pos = p.pos;
         int16_t sectorNum = p.cursectnum;
         int64_t vx = p.vel.x, vy = p.vel.y;
@@ -9764,7 +13697,7 @@ void dodgeSwingingDoor(DukePlayer_t const& p, input_t& command)
         }
         return Ticks + 1;
     };
-    int const planned = contact(command.fvel, command.svel);
+    double const planned = contact(command.fvel, command.svel);
     // There is time to follow the plan as long as a block is not close.
     if (planned > (blocks ? 18 : Ticks)) return;
     int const wanted = getangle(command.fvel, command.svel);
@@ -9782,13 +13715,15 @@ void dodgeSwingingDoor(DukePlayer_t const& p, input_t& command)
 }
 
 // Returns whether a deadly fall lies ahead.
-bool brakeAtHazard(DukePlayer_t const& p, input_t& command, int pool, int jetpackLanding)
+bool brakeAtHazard(DukePlayer_t const& p, input_t& command, int pool, int jetpackLanding, bool staying = false)
 {
     int const sect = p.cursectnum;
     if (static_cast<size_t>(sect) >= hazardRegions.size()) return false;
     // A long fall kills as surely as lava does. Mind the edge during a hop, too.
     // On a bridge of planks or in the air above it, the floor of the sector is that of the pit.
-    int const support = DUKE && rules::coop() && !p.jetpack_on ? std::min(p.truefz, footing(p, p.pos, p.cursectnum, 163)) : p.truefz;
+    int support = DUKE && rules::coop() && !p.jetpack_on ? std::min(p.truefz, footing(p, p.pos, p.cursectnum, 163)) : p.truefz;
+    // The feet can still rest on the end of a plank with nothing below the rest of the body.
+    if (DUKE && rules::coop() && p.on_ground && !p.jetpack_on && int64_t(support) - p.pos.z - PHEIGHT > LongDrop) support = p.pos.z + PHEIGHT;
     bool const height = DUKE && rules::coop() && !p.jetpack_on
         && (p.on_ground || int64_t(support) - p.pos.z - PHEIGHT < 3 * LongDrop); // Railings make a good springboard.
     if (hazardRegions[sect] != HazardRegion::Adjacent && !height) return false;
@@ -9807,8 +13742,8 @@ bool brakeAtHazard(DukePlayer_t const& p, input_t& command, int pool, int jetpac
     int const ledge = height ? ledgeUnderfoot(p) : sect;
     auto const stand = ledge == sect || !validSector(ledge) ? support : getflorzofslope(ledge, p.pos.x, p.pos.y);
     auto const drop = int64_t(getflorzofslope(end, pos.x, pos.y)) - stand;
-    bool fatal = height && drop > LongDrop && sector[end].lotag != ST_1_ABOVE_WATER
-        && !warpShafts[end] && fallDamage(int(drop)) * (sector[end].floorstat & 2 ? 3 : 2) / 2 >= sprite[p.i].extra; // A slope hurts twice.
+    bool fatal = height && drop > LongDrop && (staying || sector[end].lotag != ST_1_ABOVE_WATER)
+        && !warpShafts[end] && (staying || fallDamage(int(drop)) * (sector[end].floorstat & 2 ? 3 : 2) / 2 >= (deadEnds[end] ? 20 : sprite[p.i].extra)); // A slope hurts twice.
     if (fatal)
     {
         // Planks can carry a walkway across the pit, but the ledge which the
@@ -9827,6 +13762,244 @@ bool brakeAtHazard(DukePlayer_t const& p, input_t& command, int pool, int jetpac
     command.fvel = clamp(-p.vel.x / (64 * TICSPERFRAME), -BotRunInput, BotRunInput);
     command.svel = clamp(-p.vel.y / (64 * TICSPERFRAME), -BotRunInput, BotRunInput);
     return fatal && (!entering || landing);
+}
+
+// Would someone who keeps running this way, and possibly jumps after a few
+// ticks, come down beyond the hole ahead? The game carries whoever is fast
+// enough over a short gap, and lifts them onto an edge up to a step above.
+bool clearsHole(DukePlayer_t const& p, vec3_t pos, int angle, int delay, double speed = -1.)
+{
+    int16_t sect = p.cursectnum;
+    int const x = sintable[(angle + 512) & 2047], y = sintable[angle & 2047], longest = std::max({ std::abs(x), std::abs(y), 1 });
+    double const thrustX = double(x) / longest * BotRunInput * 64. * TICSPERFRAME, thrustY = double(y) / longest * BotRunInput * 64. * TICSPERFRAME;
+    double vx = speed < 0. ? p.vel.x : x * speed, vy = speed < 0. ? p.vel.y : y * speed;
+    int const level = p.on_ground ? footing(p, pos, sect, 163) : p.pos.z + PHEIGHT;
+    int64_t vz = speed < 0. ? p.vel.z : 0;
+    int counter = 0;
+    bool aloft = false;
+    for (int tick = 0; tick < 48; ++tick)
+    {
+        if (!validSector(sect)) return false;
+        auto& body = sprite[p.i];
+        auto const cstat = body.cstat;
+        body.cstat = 0;
+        int32_t ceiling, ceilingHit, floor, floorHit;
+        getzrange(&pos, sect, &ceiling, &ceilingHit, &floor, &floorHit, 163, CLIPMASK0);
+        body.cstat = cstat;
+        bool const plank = (floorHit & 49152) == 49152;
+        if (pos.z < floor - (40 << 8))
+        {
+            vz = std::min<int64_t>(vz + g_spriteGravity + 80, 4096 + 2048);
+            aloft |= floor - level > LongDrop;
+        }
+        else
+        {
+            if (aloft) return std::abs(floor - level) <= (24 << 8);
+            if (floor - level > (24 << 8)) return false;
+            pos.z += (floor - (40 << 8) - pos.z) >> 1;
+            vz = std::max<int64_t>(0, vz - 768);
+            if (tick == delay && floor - ceiling > (56 << 8)) counter = 1;
+        }
+        if (counter && counter < 768)
+        {
+            vz -= sintable[(2048 - 128 + counter) & 2047] / 12;
+            counter += 180;
+        }
+        else if (counter) counter = 0, vz = 0;
+        pos.z += int(vz);
+        if (pos.z < ceiling + (4 << 8))
+        {
+            counter = 0;
+            if (vz < 0) vx = vy = 0.;
+            vz = 128;
+            pos.z = ceiling + (4 << 8);
+        }
+        // Too far down to get back up.
+        if (pos.z + (40 << 8) - level > (24 << 8)) return false;
+        vx = (vx + thrustX) * p.runspeed / 65536.;
+        vy = (vy + thrustY) * p.runspeed / 65536.;
+        vec3_t const last = pos;
+        body.cstat = 0;
+        clipmove(&pos, &sect, int(vx), int(vy), 164, 4 << 8, plank ? p.autostep_sbw : p.autostep, CLIPMASK0);
+        body.cstat = cstat;
+        if (tick > 2 && distance(last, pos) < 24.) return false;
+    }
+    return false;
+}
+
+// A grate in the floor breaks as soon as someone fires at whoever stands on it.
+struct FlimsyFloors
+{
+    std::vector<std::pair<int, int>> planks;
+    FlimsyFloors(DukePlayer_t const& p)
+    {
+        for (int i = headspritestat[STAT_DEFAULT]; i >= 0; i = nextspritestat[i])
+            if (sprite[i].picnum == GRATE1 && (sprite[i].cstat & (CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_ALIGNMENT)) == (CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_ALIGNMENT_FLOOR)
+                && distance(sprite[i].xyz, p.pos) < 2500.)
+                planks.emplace_back(i, sprite[i].cstat);
+        for (auto const& plank : planks) sprite[plank.first].cstat = 0;
+    }
+    ~FlimsyFloors() { for (auto const& plank : planks) sprite[plank.first].cstat = plank.second; }
+};
+
+// Someone in the air doesn't set off a touch plate. Does a running jump after a
+// few ticks lead right over that room? Without one, does the way through the next
+// room lead into it?
+bool jumpsOver(DukePlayer_t const& p, int room, int angle, int delay, int via = -1)
+{
+    constexpr int Ahead = 24; // Ticks
+    vec3_t pos = p.pos;
+    int16_t sect = p.cursectnum;
+    int const x = sintable[(angle + 512) & 2047], y = sintable[angle & 2047], longest = std::max({ std::abs(x), std::abs(y), 1 });
+    double const thrustX = double(x) / longest * BotRunInput * 64. * TICSPERFRAME, thrustY = double(y) / longest * BotRunInput * 64. * TICSPERFRAME;
+    double vx = p.vel.x, vy = p.vel.y;
+    int const level = pos.z;
+    int64_t vz = 0;
+    int counter = 0;
+    bool grounded = true, jumped = false, over = false, underway = via < 0 || via == room;
+    auto& body = sprite[p.i];
+    for (int tick = 0; tick < (delay < 0 ? Ahead : 60); ++tick)
+    {
+        if (!validSector(sect)) return false;
+        auto const cstat = body.cstat;
+        body.cstat = 0;
+        int32_t ceiling, ceilingHit, floor, floorHit;
+        getzrange(&pos, sect, &ceiling, &ceilingHit, &floor, &floorHit, 163, CLIPMASK0);
+        body.cstat = cstat;
+        int const height = floor - (40 << 8) - pos.z;
+        over |= sect == room;
+        underway |= sect == via;
+        if (!counter && grounded && height > 0)
+        {
+            // Run down a slope, or off an edge.
+            if ((sector[sect].floorstat & 2) && height <= (16 << 8)) pos.z += height;
+            else grounded = false;
+        }
+        if (!counter && !grounded)
+        {
+            vz = std::min<int64_t>(vz + g_spriteGravity + 80, 4096 + 2048);
+            grounded = pos.z + vz >= floor - (40 << 8);
+            if (grounded) vz = 0;
+        }
+        if (grounded)
+        {
+            if (sect == room) return delay < 0 && underway;
+            if (jumped) return over && std::abs(floor - (40 << 8) - level) < LongDrop && sector[sect].lotag != ST_1_ABOVE_WATER
+                && (static_cast<size_t>(sect) >= hazardRegions.size() || hazardRegions[sect] != HazardRegion::Inside);
+            pos.z += (floor - (40 << 8) - pos.z) / 2;
+            if (tick == delay && floor - ceiling > (56 << 8)) counter = 1, jumped = true, grounded = false;
+        }
+        if (counter && counter < 768)
+        {
+            vz -= sintable[(2048 - 128 + counter) & 2047] / 12;
+            counter += 180;
+        }
+        else if (counter) counter = 0, vz = 0;
+        pos.z += int(vz);
+        if (pos.z < ceiling + (4 << 8))
+        {
+            counter = 0;
+            if (vz < 0) vx = vy = 0.;
+            vz = 128;
+            pos.z = ceiling + (4 << 8);
+        }
+        vx = (vx + thrustX) * p.runspeed / 65536.;
+        vy = (vy + thrustY) * p.runspeed / 65536.;
+        body.cstat = 0;
+        clipmove(&pos, &sect, int(vx), int(vy), 164, 4 << 8, p.autostep, CLIPMASK0);
+        body.cstat = cstat;
+    }
+    return false;
+}
+
+// Touching down on the plate is no better than walking onto it. Hold back in the
+// air, and jump over it from the ground.
+void landShort(DukePlayer_t const& p, input_t& command)
+{
+    if (p.on_ground || p.jetpack_on || p.jumping_counter || sprite[p.i].yrepeat < 32 || !validSector(p.cursectnum)
+        || sector[p.cursectnum].lotag == ST_2_UNDERWATER) return;
+    int const heading = std::hypot(double(command.fvel), double(command.svel)) < 200. ? getangle(p.vel.x, p.vel.y) : getangle(command.fvel, command.svel);
+    for (int room : trapRooms())
+    {
+        if (room == p.cursectnum || !jumpsOver(p, room, heading, -1)) continue;
+        int const back = getangle(-p.vel.x, -p.vel.y);
+        for (int offset : { 0, 256, -256, 512, -512 })
+        {
+            int const angle = (back + offset) & 2047;
+            if (jumpsOver(p, room, angle, -1)) continue;
+            int const x = sintable[(angle + 512) & 2047], y = sintable[angle], longest = std::max({ std::abs(x), std::abs(y), 1 });
+            command.fvel = int(double(x) / longest * BotRunInput);
+            command.svel = int(double(y) / longest * BotRunInput);
+            return;
+        }
+    }
+}
+
+// Leave the battlelords where they are instead of walking into the trap.
+bool skipTrap(DukePlayer_t const& p, SlotState& state, Plan const& plan, input_t const& command)
+{
+    if (plan.portal < 0 || plan.portal >= numwalls || !validSector(wall[plan.portal].nextsector)) return false;
+    int const heading = getangle(command.fvel, command.svel);
+    for (int room : trapRooms())
+    {
+        if (room == p.cursectnum || !jumpsOver(p, room, heading, -1, wall[plan.portal].nextsector)) continue;
+        for (int offset : { 0, 48, -48, 112, -112, 176, -176 })
+            for (int delay : { 1, 0, 2 })
+            {
+                int const angle = (heading + offset) & 2047;
+                if (!jumpsOver(p, room, angle, delay)) continue;
+                state.leapAngle = angle;
+                state.leapDelay = delay;
+                state.leapAt = currentTick;
+                state.leapAloft = false;
+                return true;
+            }
+    }
+    return false;
+}
+
+// Cross a hole in the way instead of stopping in front of it, and stick to that
+// in midair whatever happens in the meantime.
+bool crossHole(DukePlayer_t const& p, SlotState& state, Plan const& plan, input_t const& command, int pool)
+{
+    if (state.leapAngle >= 0)
+    {
+        state.leapAloft |= !p.on_ground;
+        if (currentTick - state.leapAt < 2 * TickRate && sprite[p.i].extra > 0 && !(state.leapAloft && p.on_ground)) return true;
+        state.leapAngle = -1;
+    }
+    if (!p.on_ground || p.jetpack_on || p.jumping_counter || sprite[p.i].yrepeat < 32 || !validSector(p.cursectnum)
+        || sector[p.cursectnum].lotag == ST_1_ABOVE_WATER || sector[p.cursectnum].lotag == ST_2_UNDERWATER
+        || (plan.portal < 0 && plan.pickupSprite < 0 && plan.objective < 0)) return false;
+    double const longest = std::hypot(double(command.fvel), double(command.svel));
+    if (longest < 1000.) return false;
+    if (state.alone && skipTrap(p, state, plan, command)) return true;
+    FlimsyFloors const without(p);
+    input_t probe = command;
+    if (!brakeAtHazard(p, probe, pool, -1)) return false;
+    int const heading = getangle(command.fvel, command.svel);
+    for (int offset : { 0, 24, -24, 48, -48, 80, -80, 112, -112 })
+        for (int delay : { -1, 0, 1, 2 })
+        {
+            int const angle = (heading + offset) & 2047;
+            if (!clearsHole(p, p.pos, angle, delay)) continue;
+            state.leapAngle = angle;
+            state.leapDelay = delay;
+            state.leapAt = currentTick;
+            state.leapAloft = false;
+            return true;
+        }
+    return false;
+}
+
+void driveLeap(DukePlayer_t const& p, SlotState const& state, input_t& command)
+{
+    int const x = sintable[(state.leapAngle + 512) & 2047], y = sintable[state.leapAngle & 2047], longest = std::max({ std::abs(x), std::abs(y), 1 });
+    command.fvel = int(double(x) / longest * BotRunInput);
+    command.svel = int(double(y) / longest * BotRunInput);
+    int const ticks = int(currentTick - state.leapAt);
+    command.bits &= ~(BIT(SK_JUMP) | BIT(SK_CROUCH));
+    if (state.leapDelay >= 0 && ticks >= state.leapDelay && ticks < state.leapDelay + 8 && (p.on_ground || p.jumping_counter)) command.bits |= BIT(SK_JUMP);
 }
 
 // The way on from a shaft can start far below its rim. Let go of the rim
@@ -9851,13 +14024,297 @@ void letGoOfRim(DukePlayer_t const& p, int portal, input_t& command)
         }
 }
 
+// Where would a pipebomb thrown from below the water go? It keeps its speed when it
+// breaks the surface, and bounces off walls and the floor. Follows the movement of
+// the real one. How close does it get to the target once the detonator is ready?
+double bombFlight(vec3_t const& from, int sectorNum, int angle, int horizon, int hold, vec3_t const& target)
+{
+    constexpr int Ready = 19, Longest = 150, Span = 24;
+    int speed = 140 + (hold << 5), rise = -512 - (horizon - 100) * 20, bounces = 0, walls = 0;
+    vec3_t pos{ from.x + (sintable[(angle + 512) & 2047] >> 6), from.y + (sintable[angle & 2047] >> 6), from.z };
+    int16_t sect = int16_t(sectorNum);
+    bool out = false;
+    double closest = Unreachable;
+    std::array<double, Span> recent;
+    recent.fill(4000.);
+    for (int tick = 0; tick < Longest; ++tick)
+    {
+        int const pace = std::abs(rise), lotag = sector[sect].lotag;
+        if (pace && ((lotag == ST_2_UNDERWATER && pos.z < sector[sect].ceilingz + pace) || (lotag == ST_1_ABOVE_WATER && pos.z > sector[sect].floorz - pace)))
+            for (int i = headspritesect[sect]; i >= 0; i = nextspritesect[i])
+            {
+                if (sprite[i].statnum != STAT_TRANSPORT || !E_SpriteIsValid(sprite[i].owner) || sprite[i].owner == i) continue;
+                // Back in the water, it is of no use, and too close.
+                if (lotag == ST_1_ABOVE_WATER) return closest < Unreachable ? closest : double(Unreachable);
+                auto const& exit = sprite[sprite[i].owner];
+                pos.x += exit.x - sprite[i].x;
+                pos.y += exit.y - sprite[i].y;
+                pos.z = sector[exit.sectnum].floorz - pace;
+                sect = exit.sectnum;
+                out = true;
+                break;
+            }
+        bool const wet = sector[sect].lotag == ST_2_UNDERWATER;
+        int const floor = getflorzofslope(sect, pos.x, pos.y), ceiling = getceilzofslope(sect, pos.x, pos.y);
+        if (pos.z < floor - 256)
+        {
+            if (wet && rise > 3122) rise = 3144;
+            rise = rise < 6144 ? rise + (wet ? g_spriteGravity / 6 : g_spriteGravity) : 6144;
+            pos.z += rise;
+        }
+        if (pos.z >= floor - 256) pos.z = floor - 256, rise = 0;
+        if (sector[sect].lotag != ST_1_ABOVE_WATER && pos.z >= floor - 256 && bounces < 3)
+        {
+            rise = -((4 - bounces) << 8);
+            if (wet) rise >>= 2;
+            ++bounces;
+        }
+        if (pos.z < ceiling) pos.z = ceiling + (3 << 8), rise = 0;
+        if (speed > 0)
+        {
+            vec3_t at{ pos.x, pos.y, pos.z - 2 * tilesiz[HEAVYHBOMB].y * 9 };
+            int16_t end = sect;
+            // Nobody can rely on the target to be there and stop it.
+            int const hit = clipmove(&at, &end, ((speed * sintable[(angle + 512) & 2047]) >> 14) << 13, ((speed * sintable[angle & 2047]) >> 14) << 13,
+                                     0, 4 << 8, 4 << 8, CLIPMASK0 & 0xffff);
+            pos.x = at.x;
+            pos.y = at.y;
+            if (validSector(end)) sect = end;
+            speed = std::max(0, speed - (wet ? 15 : 5));
+            if ((hit & 49152) == 32768)
+            {
+                auto const& side = wall[hit & (MAXWALLS - 1)];
+                int const along = getangle(wall[side.point2].x - side.x, wall[side.point2].y - side.y);
+                angle = ((along << 1) - angle) & 2047;
+                speed >>= 1;
+                if (++walls > 2) break;
+            }
+        }
+        int const next = pos.z + rise / 2;
+        if (next > ceiling && next <= floor) pos.z = next;
+        if (sector[sect].lotag == ST_1_ABOVE_WATER && !rise) break;
+        if (!out || tick < Ready) continue;
+        // The target moves as well. A short moment nearby doesn't help.
+        double const range = std::hypot(distance(pos, target), (double(pos.z) - target.z) / 16.);
+        bool const rests = !speed && bounces >= 3;
+        if (rests) recent.fill(range);
+        else recent[tick % Span] = range;
+        closest = std::min(closest, std::accumulate(recent.begin(), recent.end(), 0.) / Span);
+        if (rests) break;
+    }
+    return closest;
+}
+
+int bossSprite()
+{
+    if (!DUKE) return -1;
+    for (int i = headspritestat[STAT_ACTOR]; i >= 0; i = nextspritestat[i])
+        if (bossTile(sprite[i].picnum) && !sprite[i].pal && sprite[i].extra > 0 && sprite[i].xrepeat && validSector(sprite[i].sectnum)) return i;
+    return -1;
+}
+
+// Nobody can be shot at or stepped on through the surface of the water, but a
+// pipebomb gets out. Once the launchers are empty, that is the safest way to
+// finish a boss off.
+void observeDepths(Snapshot const& world, BotState& bot, DukePlayer_t const& p, int slot)
+{
+    auto& depths = slotStates[slot].depths;
+    int const boss = bossSprite();
+    bool const live = ownBomb(p);
+    bool const wanted = boss >= 0 && !bot.shrunk && !bot.jetpack && !bot.down && !bot.out && bot.health > 0
+        && !armed(bot, world.weaponIds[DEVISTATOR_WEAPON__STATIC]) && !armed(bot, world.weaponIds[RPG_WEAPON__STATIC])
+        && ((usableAmmo(bot, world.weaponIds[HANDBOMB_WEAPON__STATIC]) >= (depths.link >= 0 ? 1 : 3)) || (live && depths.link >= 0))
+        && int32_t(world.tick - depths.restUntil) >= 0;
+    if (bot.bossNearby) depths.metAt = world.tick;
+    if (!wanted || !depths.metAt || (depths.link < 0 && world.tick - depths.metAt > 30 * TickRate))
+    {
+        depths.link = -1;
+        return;
+    }
+    if (depths.link < 0)
+    {
+        double nearest = Unreachable;
+        for (int i = headspritestat[STAT_TRANSPORT]; i >= 0; i = nextspritestat[i])
+        {
+            auto const& link = sprite[i];
+            if (!validSector(link.sectnum) || sector[link.sectnum].lotag != ST_1_ABOVE_WATER || !E_SpriteIsValid(link.owner) || link.owner == i
+                || !validSector(sprite[link.owner].sectnum) || sector[sprite[link.owner].sectnum].lotag != ST_2_UNDERWATER) continue;
+            if (distance(link.xyz, sprite[boss].xyz) > 11000. || std::abs(link.z - sprite[boss].z) > (128 << 8) || world.rooms[link.sectnum].damaging) continue;
+            double const range = distance(link.xyz, bot.pos);
+            if (range < nearest) nearest = range, depths.link = i;
+        }
+        if (depths.link < 0) return;
+        depths.boss = boss;
+        depths.hasStand = false;
+        depths.failures = 0;
+        depths.since = world.tick;
+    }
+    bot.depths = sprite[depths.link].sectnum;
+    bot.depthsPos = world.rooms[bot.depths].center;
+}
+
+// Take part in the fight from below: stay just under the surface, throw, wait until
+// the bomb is next to the boss, and set it off. Come up only to breathe.
+void fightFromDepths(DukePlayer_t const& p, SlotState& state, input_t& command)
+{
+    auto& depths = state.depths;
+    if (!state.alone || depths.link < 0 || !E_SpriteIsValid(depths.link) || !E_SpriteIsValid(sprite[depths.link].owner) || !validSector(p.cursectnum)) return;
+    int const boss = bossSprite();
+    if (boss < 0) return;
+    auto const& above = sprite[depths.link];
+    auto const& below = sprite[above.owner];
+    int const pool = above.sectnum, water = below.sectnum;
+    vec2_t const shift{ above.x - below.x, above.y - below.y };
+    bool const submerged = sector[p.cursectnum].lotag == ST_2_UNDERWATER;
+    if (p.jetpack_on || (submerged ? distance(p.pos, below.xyz) > 6000. : p.cursectnum != pool)) return;
+    auto const roomy = [&](int x, int y, int margin) {
+        for (int side = 0; side < 4; ++side)
+        {
+            int const u = x + (side & 1 ? margin : -margin), v = y + (side & 2 ? margin : -margin);
+            if (!inside_p(u, v, pool) || !inside_p(u - shift.x, v - shift.y, water)) return false;
+        }
+        return true;
+    };
+    vec3_t const target{ sprite[boss].x, sprite[boss].y, sprite[boss].z };
+    if (!depths.hasStand || (!p.kickback_pic && currentTick - depths.standAt > 4 * TickRate && depths.tries > 200))
+    {
+        // Below a place from which there is a free way to the boss.
+        double best = -Unreachable;
+        vec2_t low{ INT32_MAX, INT32_MAX }, high{ INT32_MIN, INT32_MIN };
+        for (int w = sector[pool].wallptr, end = w + sector[pool].wallnum; w < end; ++w)
+        {
+            low.x = std::min(low.x, wall[w].x), low.y = std::min(low.y, wall[w].y);
+            high.x = std::max(high.x, wall[w].x), high.y = std::max(high.y, wall[w].y);
+        }
+        int const step = std::max(192, std::max(high.x - low.x, high.y - low.y) / 16);
+        bool const again = depths.hasStand;
+        depths.hasStand = false;
+        for (int x = low.x + step / 2; x < high.x; x += step)
+            for (int y = low.y + step / 2; y < high.y; y += step)
+            {
+                if (!roomy(x, y, 200)) continue;
+                double const range = std::hypot(double(x) - target.x, double(y) - target.y);
+                if (range < 1900.) continue; // It has to come up for air there.
+                vec3_t const at{ x, y, sector[pool].floorz - (24 << 8) };
+                double score = -.3 * std::hypot(double(x) - shift.x - p.pos.x, double(y) - shift.y - p.pos.y);
+                for (int side : { -96, 0, 96 })
+                {
+                    double const ax = double(target.y - y) / range * side, ay = double(x - target.x) / range * side;
+                    if (visible(at, pool, { int(target.x + ax * 4.), int(target.y + ay * 4.), target.z - (24 << 8) }, sprite[boss].sectnum)) score += 1500.;
+                }
+                if (again && std::hypot(double(x) - shift.x - depths.stand.x, double(y) - shift.y - depths.stand.y) < 300.) score -= 2500.;
+                if (score <= best) continue;
+                best = score;
+                depths.stand = { x - shift.x, y - shift.y, 0 };
+                depths.hasStand = true;
+            }
+        depths.standAt = currentTick;
+        depths.tries = 0;
+        depths.best = {};
+        if (!depths.hasStand || ++depths.failures > 4)
+        {
+            depths.link = -1;
+            depths.restUntil = currentTick + 30 * TickRate;
+            return;
+        }
+    }
+    bool const live = ownBomb(p);
+    if (live && submerged && inOwnBlast(p, p.pos, p.cursectnum)) return; // It fell back in. Get away from it first.
+    command.bits = 0;
+    command.fvel = command.svel = 0;
+    vec2_t const spot = submerged ? vec2_t{ depths.stand.x, depths.stand.y } : vec2_t{ depths.stand.x + shift.x, depths.stand.y + shift.y };
+    double const dx = double(spot.x) - p.pos.x, dy = double(spot.y) - p.pos.y, off = std::hypot(dx, dy);
+    if (off > 24.)
+    {
+        double const thrust = BotRunInput * std::min(1., off / 200.) / off;
+        command.fvel = int(dx * thrust);
+        command.svel = int(dy * thrust);
+    }
+    if (!submerged)
+    {
+        if (roomy(p.pos.x, p.pos.y, 170)) command.bits |= BIT(SK_CROUCH);
+    }
+    else
+    {
+        int const depth = p.pos.z - getceilzofslope(p.cursectnum, p.pos.x, p.pos.y);
+        bool const breathless = p.airleft < 40 && p.inv_amount[GET_SCUBA] <= 0;
+        if (breathless ? off < 300. : depth > (15 << 8)) command.bits |= BIT(SK_JUMP);
+        else if (depth < (10 << 8)) command.bits |= BIT(SK_CROUCH);
+    }
+    int look = getangle(target.x - shift.x - p.pos.x, target.y - shift.y - p.pos.y), horizon = 200;
+    if (!submerged) look = getangle(target.x - p.pos.x, target.y - p.pos.y);
+    auto const near = [&](vec3_t const& pos) { return std::hypot(distance(pos, target), (double(pos.z) - target.z) / 16.); };
+    if (live && !p.kickback_pic)
+    {
+        double range = Unreachable;
+        bool rests = true;
+        for (int i = headspritestat[STAT_ACTOR]; i >= 0; i = nextspritestat[i])
+        {
+            auto const& bomb = sprite[i];
+            if (bomb.picnum != HEAVYHBOMB || bomb.owner != p.i || !bomb.xrepeat) continue;
+            range = std::min(range, near(bomb.xyz));
+            rests &= !bomb.xvel;
+        }
+        // It walks up and down over there, so one which lies close enough can wait a little for it.
+        bool const passing = range > depths.nearest + 30. && range < 1650.;
+        depths.nearest = std::min(depths.nearest, range);
+        if (!rests) depths.restsAt = currentTick;
+        if (p.curr_weapon == HANDREMOTE_WEAPON && !p.weapon_pos
+            && (range < 750. || passing || (rests && currentTick - depths.restsAt > (range < 3000. ? 2 * TickRate : 0)) || currentTick - state.thrownAt > 6 * TickRate)) command.bits |= BIT(SK_FIRE);
+        depths.tries = 0;
+        depths.best = {};
+    }
+    else if (p.curr_weapon == HANDBOMB_WEAPON && submerged && p.ammo_amount[HANDBOMB_WEAPON] > 0)
+    {
+        depths.nearest = Unreachable;
+        auto& best = depths.best;
+        if (!p.kickback_pic && off < 80.)
+        {
+            for (int n = 0; n < 12; ++n, ++depths.tries)
+            {
+                // All over the place at first, then around the best one so far.
+                WaterThrow shot;
+                int const seed = depths.tries * 7919;
+                if (depths.tries < 120 || best.closest > 3000.)
+                    shot = { look + (seed % 33 - 16) * 12, 130 + (seed / 33) % 8 * 24, (seed / 264) % 10, Unreachable };
+                else
+                    shot = { best.angle + seed % 11 - 5, best.horizon + (seed / 11) % 7 * 4 - 12, best.hold + (seed / 77) % 3 - 1, Unreachable };
+                shot.angle &= 2047;
+                shot.horizon = clamp(shot.horizon, HORIZ_MIN, HORIZ_MAX);
+                shot.hold = clamp(shot.hold, 0, 9);
+                vec3_t const ahead{ p.pos.x + mulscale14(700, sintable[(shot.angle + 512) & 2047]), p.pos.y + mulscale14(700, sintable[shot.angle]), p.pos.z };
+                int16_t there = p.cursectnum;
+                updatesector(ahead.x, ahead.y, &there);
+                // Right in front of a wall, it comes back.
+                if (!validSector(there) || !visible(p.pos, p.cursectnum, ahead, there)) continue;
+                shot.closest = bombFlight(p.pos, p.cursectnum, shot.angle, shot.horizon, shot.hold, target);
+                if (shot.closest < best.closest) best = shot;
+            }
+        }
+        if (best.closest < Unreachable) look = best.angle, horizon = best.horizon;
+        bool const aimed = std::abs(angleDifference(fix16_to_int(p.q16ang), look)) <= 3 && std::abs(horizon - fix16_to_int(p.q16horiz) - fix16_to_int(p.q16horizoff)) <= 3;
+        if (p.kickback_pic ? p.kickback_pic < 12 && p.kickback_pic != 6 && p.hbomb_hold_delay < best.hold
+                           : !p.weapon_pos && aimed && off < 80. && p.airleft > 40 && ((best.closest < 600. && depths.tries > 60) || (best.closest < 1500. && depths.tries >= 240)))
+        {
+            command.bits |= BIT(SK_FIRE);
+            depths.failures = 0;
+        }
+    }
+    else if (!live && p.curr_weapon != HANDBOMB_WEAPON && p.curr_weapon != HANDREMOTE_WEAPON && !p.interface_toggle_flag && !p.kickback_pic)
+        command.bits |= uint32_t(HANDBOMB_WEAPON + 1) << SK_WEAPON_BITS;
+    int const turn = angleDifference(fix16_to_int(p.q16ang), look), pitch = horizon - fix16_to_int(p.q16horiz) - fix16_to_int(p.q16horizoff);
+    command.q16avel = fix16_from_int(clamp(turn, -112, 112));
+    command.q16horz = fix16_from_int(clamp(pitch, -24, 24));
+}
+
 // The way leads over a deadly drop. With a jetpack, float out and sink down.
 void flyDown(DukePlayer_t const& p, SlotState& state, bool edge, input_t& command)
 {
     constexpr uint32_t Patience = 12 * TickRate;
     if (!p.jetpack_on)
     {
-        if (edge && state.plan.portal >= 0 && !state.plan.climb && p.on_ground && p.inv_amount[GET_JETPACK] > 200
+        if (edge && state.plan.portal >= 0 && !state.plan.climb && p.on_ground
+            && p.inv_amount[GET_JETPACK] > (int32_t(state.desperateUntil - currentTick) > 0 ? 200 : AbyssFuel)
             && sprite[p.i].yrepeat >= 32 && !p.interface_toggle_flag)
         {
             command.bits |= BIT(SK_JETPACK);
@@ -9880,6 +14337,65 @@ void flyDown(DukePlayer_t const& p, SlotState& state, bool edge, input_t& comman
     if (state.overDrop) command.bits |= BIT(SK_CROUCH);
 }
 
+// The way through a room is planned on the map, but a bridge or a railing in
+// the air can be in the way of the jetpack. Fly over it, or below it.
+void flyAround(DukePlayer_t const& p, SlotState& state, input_t& command)
+{
+    constexpr int Step = 16 << 8;
+    constexpr double Ahead = 512.;
+    if (!state.alone || !p.jetpack_on || p.on_ground || !validSector(p.cursectnum))
+    {
+        state.hoverAt = 0;
+        state.flyOverUntil = currentTick;
+        return;
+    }
+    if (int32_t(state.flyOverUntil - currentTick) <= 0)
+    {
+        double const speed = std::hypot(double(command.fvel), command.svel);
+        if (speed < BotRunInput / 2 || !state.hoverAt || distance(p.pos, state.hoverPos) > 200. || std::abs(p.pos.z - state.hoverPos.z) > (12 << 8))
+        {
+            state.hoverPos = p.pos;
+            state.hoverAt = currentTick;
+            return;
+        }
+        if (currentTick - state.hoverAt < 20) return;
+        state.flyOver = { command.fvel / speed, command.svel / speed };
+        state.flyOverUntil = currentTick + 4 * TickRate;
+        state.hoverAt = 0;
+    }
+    auto const& way = state.flyOver;
+    auto const open = [&](int z, vec2d_t const& way) {
+        vec3_t to{ p.pos.x, p.pos.y, z };
+        int16_t end = p.cursectnum;
+        clipmove(&to, &end, int32_t(way.x * Ahead) << 14, int32_t(way.y * Ahead) << 14, 164, 4 << 8, 4 << 8, CLIPMASK0);
+        return (to.x - p.pos.x) * way.x + (to.y - p.pos.y) * way.y > Ahead * .8;
+    };
+    // Past the obstacle, go on as planned.
+    double const wish = std::hypot(double(command.fvel), command.svel);
+    if (wish >= BotRunInput / 2 && distance(p.pos, state.hoverPos) > 300. && open(p.pos.z, { command.fvel / wish, command.svel / wish }))
+    {
+        state.flyOverUntil = currentTick;
+        return;
+    }
+    vec3_t pos = p.pos;
+    int32_t ceiling, ceilingHit, floor, floorHit;
+    getzrange(&pos, p.cursectnum, &ceiling, &ceilingHit, &floor, &floorHit, 163, CLIPMASK0);
+    int target = INT32_MAX;
+    for (int off = 0; off < 40 && target == INT32_MAX; ++off)
+        for (int sign : { -1, 1 })
+        {
+            int const z = p.pos.z + sign * off * Step;
+            if (z < ceiling + (12 << 8) || z > floor - PHEIGHT || !open(z, way)) continue;
+            target = z;
+            break;
+        }
+    command.bits &= ~(BIT(SK_JUMP) | BIT(SK_CROUCH) | BIT(SK_JETPACK));
+    double ahead = target == INT32_MAX ? -1. : std::abs(target - p.pos.z) < Step ? 1. : 0.;
+    if (ahead == 0.) command.bits |= BIT(target < p.pos.z ? SK_JUMP : SK_CROUCH);
+    command.fvel = int(way.x * ahead * BotRunInput) + (ahead ? p.fric.x : 0);
+    command.svel = int(way.y * ahead * BotRunInput) + (ahead ? p.fric.y : 0);
+}
+
 // The eyes of a crouching player are too low to step onto a plank which lies
 // level with the floor. Between a low ceiling and the floor, stand up for it.
 bool standForPlank(DukePlayer_t const& p, input_t const& command)
@@ -9898,6 +14414,21 @@ bool standForPlank(DukePlayer_t const& p, input_t const& command)
     };
     int const crouched = floor - (18 << 8), upright = std::max(floor - PHEIGHT, ceiling + (4 << 8));
     return upright < crouched && blocked(crouched) && !blocked(upright);
+}
+
+// Crouching in shallow water can leave the eyes below the floor of a duct in
+// its bank. Come up a little to climb in.
+bool sunkBelowDuct(DukePlayer_t const& p, input_t const& command)
+{
+    double const speed = std::hypot(double(command.fvel), command.svel);
+    if (!DUKE || !rules::coop() || p.jetpack_on || speed < 1. || !validSector(p.cursectnum)
+        || sector[p.cursectnum].lotag != ST_1_ABOVE_WATER) return false;
+    int16_t beyond = p.cursectnum;
+    updatesector(p.pos.x + int(command.fvel * 280. / speed), p.pos.y + int(command.svel * 280. / speed), &beyond);
+    if (!validSector(beyond) || beyond == p.cursectnum) return false;
+    auto const& duct = sector[beyond];
+    return duct.floorz - duct.ceilingz >= (24 << 8) && duct.floorz - duct.ceilingz < PHEIGHT
+        && duct.floorz < sector[p.cursectnum].floorz && p.pos.z > duct.floorz - p.autostep_sbw - (2 << 8);
 }
 
 void retryPortalLater(SlotState& state, int portal, uint32_t tick)
@@ -9928,6 +14459,111 @@ void setAside(std::vector<Failure>& failures, int id, uint32_t tick, uint32_t de
     if (entry == failures.end()) entry = failures.insert(failures.end(), Failure{ id });
     entry->until = tick + (delay << std::min(entry->count, 3));
     ++entry->count;
+}
+
+// The place near a spot which is farthest from the edges of its room.
+vec3_t roomiest(int room, vec3_t const& spot)
+{
+    constexpr int Step = 96, Enough = 260;
+    auto const& sec = sector[room];
+    vec3_t best = spot;
+    double most = -1.;
+    for (int dx = -4; dx <= 4; ++dx)
+        for (int dy = -4; dy <= 4; ++dy)
+        {
+            vec3_t const at{ spot.x + dx * Step, spot.y + dy * Step, spot.z };
+            if (!inside_p(at.x, at.y, room)) continue;
+            double clearance = Enough;
+            for (int w = sec.wallptr, end = w + sec.wallnum; w < end; ++w)
+            {
+                auto const& a = wall[w];
+                auto const& b = wall[a.point2];
+                clearance = std::min(clearance, segmentDistance({ a.x, a.y, 0 }, { b.x, b.y, 0 }, at.x, at.y));
+            }
+            double const score = clearance - .25 * std::hypot(double(dx), double(dy)) * Step;
+            if (score > most) most = score, best = at;
+        }
+    return best;
+}
+
+// A running jump easily carries the player past a narrow landing, and the way
+// there may be over a pit. Follow the flight to its end, and steer for the
+// middle of the landing if there would be no floor to come down or stop on.
+void landOn(DukePlayer_t const& p, Plan const& plan, input_t& command)
+{
+    int const landing = plan.jumpTo;
+    if (!validSector(landing) || p.jetpack_on) return;
+    vec3_t const goal = roomiest(landing, plan.approach);
+    auto const stop = [&] {
+        command.fvel = preciseMovement(p.pos.x, goal.x, p.vel.x, false) + p.fric.x;
+        command.svel = preciseMovement(p.pos.y, goal.y, p.vel.y, false) + p.fric.y;
+    };
+    double const keep = p.runspeed / 65536., push = 64. * TICSPERFRAME;
+    // Where does the player stop after touching down?
+    auto const stopped = [&](double x, double y, double vx, double vy) {
+        for (int i = 0; i < 20 && std::hypot(vx, vy) > 20. * 16384.; ++i)
+        {
+            double const largest = std::max(std::abs(vx), std::abs(vy));
+            vx = (vx - vx / largest * BotRunInput * push) * keep;
+            vy = (vy - vy / largest * BotRunInput * push) * keep;
+            x += vx / 16384.;
+            y += vy / 16384.;
+        }
+        // Stay clear of an edge to fall off.
+        if (!inside_p(int(x), int(y), landing)) return false;
+        int const here = getflorzofslope(landing, int(x), int(y));
+        for (int w = sector[landing].wallptr, end = w + sector[landing].wallnum; w < end; ++w)
+        {
+            auto const& a = wall[w];
+            auto const& b = wall[a.point2];
+            if (validSector(a.nextsector) && int64_t(getflorzofslope(a.nextsector, a.x, a.y)) - here > LongDrop
+                && segmentDistance({ a.x, a.y, 0 }, { b.x, b.y, 0 }, int(x), int(y)) < 164.) return false;
+        }
+        return true;
+    };
+    if (p.on_ground)
+    {
+        if (!plan.jump && p.cursectnum == landing) stop();
+        return;
+    }
+    int const floor = getflorzofslope(landing, goal.x, goal.y) - (40 << 8);
+    int64_t z = p.pos.z, vz = p.vel.z;
+    int counter = p.jumping_counter, ticks = 0;
+    bool above = false;
+    constexpr int Longest = 60;
+    for (; ticks < Longest; ++ticks)
+    {
+        vz = std::min<int64_t>(vz + g_spriteGravity + 80, 4096 + 2048);
+        above |= z < floor;
+        if (above && !counter && z + vz >= floor) break;
+        if (counter && counter < 1024 + 256)
+        {
+            vz -= sintable[(2048 - 128 + counter) & 2047] / 12;
+            counter += 180;
+        }
+        else if (counter) counter = 0, vz = 0;
+        z += vz;
+        if (!counter && !above && vz > 0) return;
+    }
+    if (ticks == Longest) return;
+    ticks += 2; // It takes another moment to come to rest on the floor.
+    double x = p.pos.x, y = p.pos.y, vx = p.vel.x, vy = p.vel.y;
+    double glide = 0., drift = 0., reach = 0., pace = 0.;
+    for (int i = 0; i < ticks; ++i)
+    {
+        vx = (vx + command.fvel * push) * keep;
+        vy = (vy + command.svel * push) * keep;
+        x += vx / 16384.;
+        y += vy / 16384.;
+        glide = i ? glide * keep : keep;
+        drift += glide / 16384.;
+        pace = (pace + push) * keep;
+        reach += pace / 16384.;
+    }
+    // Still short of the middle, or room to stop: carry on at full speed.
+    if ((goal.x - x) * vx + (goal.y - y) * vy > 0. || (inside_p(int(x), int(y), landing) && stopped(x, y, vx, vy))) return;
+    command.fvel = int(clamp((goal.x - p.pos.x - p.vel.x * drift) / reach, -double(BotRunInput), double(BotRunInput)));
+    command.svel = int(clamp((goal.y - p.pos.y - p.vel.y * drift) / reach, -double(BotRunInput), double(BotRunInput)));
 }
 
 // Bobbing in water or sliding along a wall can look like progress. Limit the
@@ -10014,7 +14650,8 @@ void aimAtPipebomb(DukePlayer_t const& p, Plan& plan)
         for (auto const& weapon : { std::pair<int, int>{ RPG_WEAPON, RPG_WEAPON__STATIC }, { DEVISTATOR_WEAPON, DEVISTATOR_WEAPON__STATIC } })
         {
             if (!(p.gotweapon & BIT(weapon.first)) || !p.ammo_amount[weapon.first]
-                || range <= projectileSplashRadius(weapon.second, g_rpgRadius) + 850.) continue;
+                || range <= (rules::coop() ? mineLaunchRange(weapon.second, g_rpgRadius)
+                                           : projectileSplashRadius(weapon.second, g_rpgRadius) + 850.)) continue;
             plan.blocker = i;
             plan.weapon = weapon.first;
             plan.precise = true;
@@ -10044,6 +14681,9 @@ void rememberControl(SlotState& state, int tag)
     auto const used = std::find_if(state.usedControls.begin(), state.usedControls.end(),
         [tag](auto const& entry) { return entry.first == tag; });
     if (state.plan.lastResort) state.lastObjectiveAt = currentTick;
+    auto const uses = std::find_if(state.controlUses.begin(), state.controlUses.end(), [tag](auto const& entry) { return entry.first == tag; });
+    if (uses == state.controlUses.end()) state.controlUses.emplace_back(tag, 1);
+    else if (used == state.usedControls.end() || currentTick - used->second > TickRate) ++uses->second;
     if (used != state.usedControls.end()) used->second = currentTick;
     else
     {
@@ -10053,16 +14693,29 @@ void rememberControl(SlotState& state, int tag)
     }
 }
 
-// A press can go unnoticed, e.g. while turning or pushed aside. Look at the
-// switch, and forget having used it if it did not change.
-void confirmControl(SlotState& state)
+void watchControl(SlotState& state)
+{
+    int const i = state.plan.controlSprite;
+    if (!DUKE || !rules::coop() || !E_SpriteIsValid(i)) return;
+    state.pressed.sprite = i;
+    state.pressed.picture = sprite[i].picnum;
+    state.pressed.tag = state.plan.controlTag;
+    state.pressed.at = currentTick;
+}
+
+// A press can go unnoticed, e.g. while turning or pushed aside, and a shot at
+// a switch can miss. Look at it, and forget having used it if it did not change.
+void confirmControl(SlotState& state, DukePlayer_t const& p)
 {
     auto& pressed = state.pressed;
     if (pressed.sprite < 0 || currentTick - pressed.at < TickRate / 5) return;
     int running = 0;
     bool const trains = sendsTrains(pressed.tag, running);
     if (trains && running && currentTick - pressed.at < TickRate) return;
-    if (E_SpriteIsValid(pressed.sprite) && (sprite[pressed.sprite].picnum == pressed.picture || (trains && !running))
+    // Swiping a card takes a moment and doesn't change how the switch looks.
+    if (E_SpriteIsValid(pressed.sprite) && switchAccessMask(sprite[pressed.sprite]) > 0
+        ? !p.access_incs && ++pressed.tries < 5
+        : E_SpriteIsValid(pressed.sprite) && (sprite[pressed.sprite].picnum == pressed.picture || (trains && !running))
         && !G_CheckActivatorMotion(pressed.tag) && ++pressed.tries < 5)
         state.usedControls.erase(std::remove_if(state.usedControls.begin(), state.usedControls.end(),
             [&](auto const& entry) { return entry.first == pressed.tag && entry.second == pressed.at; }), state.usedControls.end());
@@ -10075,15 +14728,20 @@ void controlUsed(SlotState& state)
 {
     state.lastUsedControl = state.plan.controlSprite;
     if (!DUKE || !rules::coop()) return;
+    // An ordinary door makes no difference anywhere else.
+    auto const& plan = state.plan;
+    int const door = plan.controlSprite >= 0 || plan.panelWall >= 0 || plan.controlTag > 0 ? -1 : validSector(plan.doorSector) ? plan.doorSector
+        : plan.portal >= 0 && plan.portal < numwalls ? wall[plan.portal].nextsector : -1;
     for (auto& failed : state.failedPortals)
-        if (int32_t(failed.until - currentTick) > 0) failed.until = currentTick;
+        if (int32_t(failed.until - currentTick) > 0 && (door < 0 || (failed.id >= 0 && failed.id < numwalls
+            && (wall[failed.id].nextsector == door || sectorofwall(failed.id) == door)))) failed.until = currentTick;
 }
 
 void advance(SlotState& state, int visit, uint32_t tick)
 {
     if (visit <= state.furthest) return;
     state.furthest = visit;
-    state.advancedAt = tick;
+    state.advancedAt = state.newsAt = state.gainedAt = tick;
 }
 
 void trackPortalEntry(SlotState& state, int sectorNum, uint32_t tick)
@@ -10098,8 +14756,15 @@ void trackPortalEntry(SlotState& state, int sectorNum, uint32_t tick)
             state.discoveries = state.known = state.furthest = 0;
         }
         auto& visit = state.discovered[sectorNum];
-        if (!visit) visit = ++state.discoveries;
+        if (!visit)
+        {
+            visit = ++state.discoveries;
+            state.newsAt = tick;
+        }
         if (visit <= state.known) advance(state, visit, tick);
+        // What is left of the way of the previous life doesn't matter anymore once
+        // this one has led to more places than that where nobody has been before.
+        else if (state.discoveries - state.known >= std::max(4, state.known - state.furthest)) advance(state, state.known, tick);
     }
     state.attempts.clear();
     for (auto& failed : state.failedPortals)
@@ -10118,6 +14783,40 @@ void trackPortalEntry(SlotState& state, int sectorNum, uint32_t tick)
     if (sectorNum == state.enteredFrom && tick - state.enteredAt < TickRate)
         state.immediateReturns = std::min(state.immediateReturns + 1, 4u);
     else state.immediateReturns = 0;
+    // Each of two rooms can look like part of the shorter way from the other
+    // one. After walking to and fro time and again, try another way out.
+    if (DUKE && rules::coop())
+    {
+        state.pacing = sectorNum == state.enteredFrom && tick - state.enteredAt < 3 * TickRate && plan.targetId < 0 ? state.pacing + 1 : 0;
+        if (state.pacing >= 10 && plan.portal >= 0 && plan.portal < numwalls && wall[plan.portal].nextsector == sectorNum)
+        {
+            retryPortalLater(state, plan.portal, tick);
+            state.pacing = 0;
+        }
+    }
+    // What draws the bot back through a teleporter can lose out to something else
+    // as soon as it is on the other side. Forget about it for a while then.
+    if (DUKE && state.alone && validSector(sectorNum) && validSector(state.lastSector))
+    {
+        auto const& sec = sector[state.lastSector];
+        bool adjacent = false;
+        for (int w = sec.wallptr, end = w + sec.wallnum; w < end; ++w) adjacent |= wall[w].nextsector == sectorNum;
+        if (!adjacent)
+        {
+            bool const back = sectorNum == state.warp.from && state.lastSector == state.warp.to && tick - state.warp.at < 10 * TickRate;
+            state.warp.returns = back ? state.warp.returns + 1 : 0;
+            if (!back) state.warp.pickup = -1;
+            if (plan.pickupSprite >= 0) state.warp.pickup = plan.pickupSprite;
+            state.warp.from = state.lastSector;
+            state.warp.to = sectorNum;
+            state.warp.at = tick;
+            if (state.warp.returns >= 4 && state.warp.pickup >= 0)
+            {
+                setAside(state.failedPickups, state.warp.pickup, tick, 90 * TickRate);
+                state.warp.returns = 0;
+            }
+        }
+    }
     state.enteredAt = tick;
     state.enteredFrom = state.lastSector;
     state.enteredBy = walking && plan.alternateEntry && plan.walkTo == sectorNum ? plan.portal : -1;
@@ -10130,6 +14829,7 @@ void trackPortalEntry(SlotState& state, int sectorNum, uint32_t tick)
 void update(uint32_t tick, uint32_t botMask)
 {
     currentTick = tick;
+    trackMonsters();
     Decisions result;
     if (worker.take(result))
     {
@@ -10186,7 +14886,8 @@ void update(uint32_t tick, uint32_t botMask)
             {
                 state.known = state.discoveries;
                 state.furthest = 0;
-                state.advancedAt = state.revivedAt = tick;
+                state.restocked = false;
+                state.advancedAt = state.revivedAt = state.newsAt = state.gainedAt = tick;
             }
             if (DUKE && rules::coop() && health <= 0 && state.health > 0 && state.firstLife == FirstLife::Active)
                 state.firstLife = player.inv_amount[GET_SHIELD] ? FirstLife::DiedWithArmor : FirstLife::DiedWithoutArmor;
@@ -10237,7 +14938,24 @@ void update(uint32_t tick, uint32_t botMask)
             }
         }
         else if (tick - state.pickupProgress > NavigationRetryDelay) state.nearbyPickup = -1;
-        if ((DUKE && rules::coop() && player.on_crane >= 0)
+        // Trying a switch from the left and from the right looks like progress as
+        // well. If it doesn't work after a while, it is out of reach from here.
+        int const control = state.plan.controlSprite;
+        if (DUKE && rules::coop() && state.plan.open && control >= 0 && control == state.plan.objective && state.plan.targetId < 0
+            && E_SpriteIsValid(control) && distance(pos, sprite[control].xyz) < 1500.)
+        {
+            if (control != state.facedControl || tick - state.facedAt > 2 * TickRate || tick - state.usedDoorAt < 2 * TickRate)
+                state.facedControl = control, state.facedSince = tick;
+            state.facedAt = tick;
+            if (tick - state.facedSince >= 6 * TickRate)
+            {
+                setAside(state.failedObjectives, control, tick, 60 * TickRate);
+                state.facedControl = -1;
+            }
+        }
+        // Neither is it the fault of the next way out that the bot stood in cover before.
+        bool const settled = DUKE && rules::coop() && state.plan.portal < 0 && state.plan.objective < 0 && state.plan.pickupSprite < 0;
+        if ((DUKE && rules::coop() && player.on_crane >= 0) || settled
             || distance(pos, state.progressPos) >= 768.
             || ((player.jetpack_on || (DUKE && rules::coop() && (state.plan.open || (validSector(player.cursectnum) && liftTag(sector[player.cursectnum].lotag)))))
                 && std::abs(double(pos.z) - state.progressPos.z) >= (20 << 8)))
@@ -10285,10 +15003,17 @@ void update(uint32_t tick, uint32_t botMask)
         addSlimeCrossings(snapshot);
     }
     addPickups(snapshot);
+    addSprings(snapshot);
     if (snapshot.coop) addLayouts(snapshot);
     if (snapshot.coop) addRims(snapshot);
-    if (snapshot.duke && snapshot.coop) addCarousels(snapshot);
+    if (snapshot.duke && snapshot.coop) addCarousels(snapshot), addRings(snapshot);
     if (snapshot.coop) addObjectives(snapshot);
+    if (DUKE && snapshot.coop)
+        snapshot.objectives.erase(std::remove_if(snapshot.objectives.begin(), snapshot.objectives.end(), [&snapshot](Objective const& objective) {
+            return objective.task == Task::Switch && (objective.gate == GateUse::Ordinary || objective.gate == GateUse::WallSwitch)
+                && shutsOut(snapshot, objective.sector, objective.tag); }), snapshot.objectives.end());
+    deadEnds.assign(numsectors, false);
+    if (snapshot.coop && snapshot.duke) markDeadEnds(snapshot), markWaysOut(snapshot);
     if (snapshot.duke && snapshot.bossEncounter) addOpenSpots(snapshot);
     for (int p = 0; p < MAXPLAYERS; ++p)
         if ((botMask & BIT(p)) && g_player[p].ps) observe(snapshot, p);
@@ -10300,7 +15025,7 @@ double nearestHunter(DukePlayer_t const& p)
 {
     double nearest = Unreachable;
     for (int i = headspritestat[STAT_ACTOR]; i >= 0; i = nextspritestat[i])
-        if (sprite[i].extra > 0 && A_CheckEnemySprite(&sprite[i]) && validSector(sprite[i].sectnum)
+        if (sprite[i].extra > 0 && enemySprite(sprite[i]) && validSector(sprite[i].sectnum)
             && std::abs(int64_t(sprite[i].z) - p.truefz) <= PHEIGHT)
             nearest = std::min(nearest, distance(sprite[i].xyz, p.pos));
     return nearest;
@@ -10326,7 +15051,7 @@ void growClear(DukePlayer_t const& p, Plan& plan)
     for (int w = sec.wallptr, end = w + sec.wallnum; w < end; ++w)
         if (validSector(wall[w].nextsector)) consider(wall[w].nextsector);
     for (int i = headspritestat[STAT_ACTOR]; i >= 0; i = nextspritestat[i])
-        if (sprite[i].extra > 0 && A_CheckEnemySprite(&sprite[i]) && std::abs(int64_t(sprite[i].z) - p.truefz) <= PHEIGHT)
+        if (sprite[i].extra > 0 && enemySprite(sprite[i]) && std::abs(int64_t(sprite[i].z) - p.truefz) <= PHEIGHT)
             solids.push_back({ sprite[i].xyz, 164. + (sprite[i].clipdist << 2) });
     // Anything in motion can come closer. Enemies surely will.
     double const Margin = hunted ? 1000. : 320.;
@@ -10358,23 +15083,295 @@ void growClear(DukePlayer_t const& p, Plan& plan)
     }
 }
 
+// The boss of a level crushes whoever comes within its reach, whatever their
+// health. Would the player get that close to it soon? Then run elsewhere.
+void shunBoss(DukePlayer_t const& p, input_t& command)
+{
+    constexpr double Alert = 4800., Charge = 140.;
+    double safe = 1900.; // Its reach is 1280, even through a wall.
+    constexpr int Horizon = 14; // Ticks
+    if (sprite[p.i].extra <= 0 || p.jetpack_on || !validSector(p.cursectnum)) return;
+    int boss = -1;
+    double nearest = Alert;
+    for (int i = headspritestat[STAT_ACTOR]; i >= 0; i = nextspritestat[i])
+    {
+        auto const& s = sprite[i];
+        if (!bossTile(s.picnum) || (s.pal && s.picnum != BOSS4) || s.extra <= 0 || !(s.cstat & CSTAT_SPRITE_BLOCK)) continue;
+        double const range = distance(s.xyz, p.pos);
+        if (range < nearest) nearest = range, boss = i;
+    }
+    if (boss < 0) return;
+    auto const& s = sprite[boss];
+    double const pace = s.xvel > 32 ? Charge : Charge / 2.;
+    auto& body = sprite[p.i];
+    auto const cstat = body.cstat;
+    bool apart = false;
+    auto const closest = [&](double fvel, double svel) {
+        vec3_t pos = p.pos;
+        int16_t sect = p.cursectnum;
+        double vx = p.vel.x, vy = p.vel.y, least = Unreachable;
+        // It can't get through a closed door either.
+        vec3_t chaser{ s.x, s.y, s.z - (32 << 8) };
+        int16_t chaserSector = s.sectnum;
+        int const floor = p.truefz;
+        for (int i = 0; i < Horizon; ++i)
+        {
+            vx = (vx + fvel * 64. * TICSPERFRAME) * p.runspeed / 65536.;
+            vy = (vy + svel * 64. * TICSPERFRAME) * p.runspeed / 65536.;
+            clipmove(&pos, &sect, int(vx), int(vy), 164, 4 << 8, p.autostep, CLIPMASK0);
+            pos.z = p.pos.z;
+            if (!validSector(sect) || int64_t(getflorzofslope(sect, pos.x, pos.y)) - floor > LongDrop) return -1.;
+            double const dx = double(pos.x) - chaser.x, dy = double(pos.y) - chaser.y, gap = std::hypot(dx, dy), step = std::min(gap, pace) / std::max(gap, 1.);
+            if (validSector(chaserSector))
+                clipmove(&chaser, &chaserSector, int(dx * step * 16384.), int(dy * step * 16384.), s.clipdist << 2, 4 << 8, 4 << 8, CLIPMASK0);
+            least = std::min(least, distance(pos, chaser));
+        }
+        apart = validSector(chaserSector) && !cansee(chaser.x, chaser.y, chaser.z, chaserSector, pos.x, pos.y, pos.z, sect);
+        return least;
+    };
+    auto const solid = s.cstat;
+    body.cstat = sprite[boss].cstat = 0;
+    double best = closest(command.fvel, command.svel);
+    // With a closed door in between there is no need to allow for a surprise.
+    if (apart && !cansee(s.x, s.y, s.z - (32 << 8), s.sectnum, p.pos.x, p.pos.y, p.pos.z, p.cursectnum)) safe = 1450.;
+    if (best < safe)
+    {
+        double const start = best;
+        int chosen = -1;
+        for (int angle = 0; angle < 2048; angle += 128)
+        {
+            int const x = sintable[(angle + 512) & 2047], y = sintable[angle], longest = std::max({ std::abs(x), std::abs(y), 1 });
+            double const least = closest(double(x) / longest * BotRunInput, double(y) / longest * BotRunInput);
+            if (least > best) best = least, chosen = angle;
+        }
+        if (chosen >= 0 && best > start + 50.)
+        {
+            int const x = sintable[(chosen + 512) & 2047], y = sintable[chosen], longest = std::max({ std::abs(x), std::abs(y), 1 });
+            command.fvel = int(double(x) / longest * BotRunInput);
+            command.svel = int(double(y) / longest * BotRunInput);
+        }
+    }
+    body.cstat = cstat;
+    sprite[boss].cstat = solid;
+}
+
+// A solid block which turns crushes whoever leans against it. Go round it
+// without touching.
+void shunGears(DukePlayer_t const& p, input_t& command)
+{
+    constexpr int Horizon = 8, Margin = 212; // Ticks, and the width of the player with some space.
+    if (sprite[p.i].extra <= 0 || !validSector(p.cursectnum) || (!command.fvel && !command.svel)
+        || int64_t(getflorzofslope(p.cursectnum, p.pos.x, p.pos.y)) - p.truefz > p.autostep) return; // Not on a bridge.
+    for (int i = headspritestat[STAT_EFFECTOR]; i >= 0; i = nextspritestat[i])
+    {
+        auto const& s = sprite[i];
+        if (s.lotag != SE_0_ROTATING_SECTOR || !validSector(s.sectnum) || s.sectnum == p.cursectnum || !E_SpriteIsValid(s.owner)
+            || sector[s.sectnum].lotag == ST_30_ROTATE_RISE_BRIDGE || actor[s.owner].t_data[0] != 1) continue;
+        auto const& block = sector[s.sectnum];
+        auto const& pivot = sprite[s.owner];
+        if (inside(pivot.x, pivot.y, s.sectnum) != 1 || distance(pivot.xyz, p.pos) > 6000.) continue;
+        // Can the player walk onto it, or below?
+        if (block.floorz >= p.truefz - p.autostep && block.ceilingz < p.pos.z) continue;
+        double reach = 0.;
+        for (int w = block.wallptr; w < block.wallptr + block.wallnum; ++w)
+            reach = std::max(reach, std::hypot(double(wall[w].x) - pivot.x, double(wall[w].y) - pivot.y));
+        auto const closest = [&](double fvel, double svel) {
+            double x = p.pos.x, y = p.pos.y, vx = p.vel.x / 16384., vy = p.vel.y / 16384., least = Unreachable;
+            int16_t room = p.cursectnum;
+            for (int tick = 0; tick < Horizon; ++tick)
+            {
+                vx = (vx + fvel * 64. * TICSPERFRAME / 16384.) * p.runspeed / 65536.;
+                vy = (vy + svel * 64. * TICSPERFRAME / 16384.) * p.runspeed / 65536.;
+                least = std::min(least, std::hypot((x += vx) - pivot.x, (y += vy) - pivot.y));
+                updatesector(int(x), int(y), &room);
+                if (room < 0) break; // Into a wall.
+                if (room != s.sectnum && int64_t(getflorzofslope(room, int(x), int(y))) - p.truefz > LongDrop) return -Unreachable;
+            }
+            return least - reach;
+        };
+        if (closest(command.fvel, command.svel) >= Margin) continue;
+        int const wanted = getangle(command.fvel, command.svel);
+        double best = -Unreachable;
+        int chosen = -1;
+        for (int turn = 0; turn < 2048; turn += 64)
+        {
+            int const angle = turn & 64 ? (wanted + (turn + 64) / 2) & 2047 : (wanted - turn / 2) & 2047;
+            int const x = sintable[(angle + 512) & 2047], y = sintable[angle], longest = std::max({ std::abs(x), std::abs(y), 1 });
+            // Far enough is good enough. Then the first one is closest to the way it wants to go.
+            double const least = std::min<double>(Margin, closest(double(x) / longest * BotRunInput, double(y) / longest * BotRunInput));
+            if (least > best + 1.) best = least, chosen = angle;
+        }
+        if (chosen < 0) return;
+        int const x = sintable[(chosen + 512) & 2047], y = sintable[chosen], longest = std::max({ std::abs(x), std::abs(y), 1 });
+        command.fvel = int(double(x) / longest * BotRunInput);
+        command.svel = int(double(y) / longest * BotRunInput);
+        return;
+    }
+}
+
+// Enemies with guns shoot where they face, and turn towards a player by a quarter
+// of the way in each tick. Their shots pass behind someone running across, as
+// long as he doesn't slow down. Sentry drones are slower than a running player, and
+// can't turn during a charge. Look ahead for the run which costs the least.
+bool outrunAim(DukePlayer_t const& p, SlotState& state, Plan const& plan, input_t& command)
+{
+    constexpr int Gunfire = 20, Charge = 28;
+    constexpr double Push = 40., Friction = .8118, Spread = 32., HalfWidth = 170., Fuse = 1596., Blast = 2048.;
+    struct Gunner { vec3_t pos; int ang; int16_t sectorNum; double weight; };
+    std::vector<Gunner> gunners;
+    struct Drone { double x, y; int z, ang; double speed; bool charging; int16_t sectorNum; vec3_t from; };
+    std::vector<Drone> drones;
+    for (int status : { STAT_ACTOR, STAT_ZOMBIEACTOR, STAT_STANDABLE })
+        for (int i = headspritestat[status]; i >= 0; i = nextspritestat[i])
+        {
+            auto const& s = sprite[i];
+            if (s.picnum == TRIPBOMB && distance(s.xyz, p.pos) < 4000.) return false;
+            if (s.picnum == DRONE && s.pal != 1 && aliveEnemy(i) && validSector(s.sectnum) && distance(s.xyz, p.pos) < 6000. && drones.size() < 6
+                && visible(p.pos, p.cursectnum, spriteCenter(i), s.sectnum))
+                drones.push_back({ double(s.x), double(s.y), s.z, s.ang & 2047, std::abs(s.xvel) / 2., s.xvel > 150, s.sectnum, s.xyz });
+            bool const enforcer = s.picnum == LIZMAN || s.picnum == LIZMANSTAYPUT || s.picnum == LIZMANSPITTING || s.picnum == LIZMANJUMP;
+            bool const pig = s.picnum == PIGCOP || s.picnum == PIGCOPSTAYPUT || s.picnum == PIGCOPDIVE;
+            bool const trooper = s.picnum >= LIZTROOP && s.picnum < LIZTROOP + 72;
+            if ((!enforcer && !pig && !trooper) || s.xrepeat < 24 || s.pal == 1 || !aliveEnemy(i) || !validSector(s.sectnum)) continue;
+            if (distance(s.xyz, p.pos) > 9000. || !visible(p.pos, p.cursectnum, spriteCenter(i), s.sectnum)) continue;
+            gunners.push_back({ s.xyz, s.ang & 2047, s.sectnum, enforcer ? 1.25 : pig ? 1. : .4 });
+        }
+    if (gunners.empty() && drones.empty()) return false;
+    int const Ahead = drones.empty() ? Gunfire : Charge;
+    std::sort(gunners.begin(), gunners.end(), [&](Gunner const& a, Gunner const& b) { return distance(a.pos, p.pos) < distance(b.pos, p.pos); });
+    if (gunners.size() > 4) gunners.resize(4);
+
+    bool const aiming = E_SpriteIsValid(plan.targetId) && aliveEnemy(plan.targetId);
+    vec3_t const target = aiming ? spriteCenter(plan.targetId) : p.pos;
+    double nearest = 1100., farthest = 3200.;
+    if (plan.weaponKind == PISTOL_WEAPON__STATIC || plan.weaponKind == CHAINGUN_WEAPON__STATIC) nearest = 1500., farthest = 4500.;
+    if (explosiveSpeed(plan.weaponKind)) nearest = projectileSplashRadius(plan.weaponKind, g_rpgRadius) + 900., farthest = 6000.;
+    auto& body = sprite[p.i];
+    auto const cstat = body.cstat;
+    body.cstat = 0;
+    // Runs either in one direction, or in a circle around the closest one.
+    struct Run { double x, y; int angle; };
+    auto const thrust = [&](vec3_t const& from, int angle, bool circle) {
+        vec3_t const& centre = gunners.empty() ? drones[0].from : gunners[0].pos;
+        if (circle) angle += getangle(centre.x - from.x, centre.y - from.y);
+        double const x = sintable[(angle + 512) & 2047] / 16384., y = sintable[angle & 2047] / 16384., longest = std::max(std::abs(x), std::abs(y));
+        return Run{ x / longest, y / longest, angle & 2047 };
+    };
+    auto const cost = [&](int angle, bool circle) {
+        vec3_t spot = p.pos;
+        int16_t sectorNum = p.cursectnum;
+        double vx = p.vel.x / 16384., vy = p.vel.y / 16384., total = 0., weight = 1.;
+        std::array<int, 4> facing{};
+        for (size_t i = 0; i < gunners.size(); ++i) facing[i] = gunners[i].ang;
+        auto chasers = drones;
+        int const footing = p.truefz;
+        for (int t = 1; t <= Ahead; ++t, weight *= .95)
+        {
+            auto const run = angle < 0 ? Run{ 0., 0., 0 } : thrust(spot, angle, circle);
+            vx = (vx + run.x * Push) * Friction;
+            vy = (vy + run.y * Push) * Friction;
+            clipmove(&spot, &sectorNum, int32_t(vx * 16384.), int32_t(vy * 16384.), 164, 4 << 8, p.autostep, CLIPMASK0);
+            if (!validSector(sectorNum)) return 1000.;
+            int const pic = sector[sectorNum].floorpicnum;
+            if (sectorNum != p.cursectnum && (pic == HURTRAIL || pic == FLOORSLIME || pic == FLOORPLASMA
+                || int64_t(getflorzofslope(sectorNum, spot.x, spot.y)) - footing > LongDrop
+                || (size_t(sectorNum) < hazardRegions.size() && hazardRegions[sectorNum] == HazardRegion::Inside)))
+                return total + 60. * weight;
+            bool const look = t % 4 == 0;
+            for (auto& drone : chasers)
+            {
+                if (drone.speed < 0.) continue;
+                if (!drone.charging)
+                {
+                    drone.ang = (drone.ang + (angleDifference(drone.ang, getangle(spot.x - int(drone.x), spot.y - int(drone.y))) >> 4)) & 2047;
+                    drone.speed = std::max(drone.speed, 64.);
+                }
+                drone.x += drone.speed * sintable[(drone.ang + 512) & 2047] / 16384.;
+                drone.y += drone.speed * sintable[drone.ang] / 16384.;
+                double const gap = std::hypot(std::hypot(drone.x - spot.x, drone.y - spot.y), (double(drone.z) - spot.z) / 16.);
+                if (gap < Fuse)
+                {
+                    // It goes off once, and does the more harm the closer it is.
+                    total += (6. + 5. * (Fuse - gap) / Fuse) * weight;
+                    drone.speed = -1.;
+                }
+                else if (t == Ahead && gap < Blast + 600.) total += 2.5 * (Blast + 600. - gap) / (Blast + 600. - Fuse) * weight;
+            }
+            for (size_t i = 0; i < gunners.size() && t <= Gunfire; ++i)
+            {
+                auto const& gunner = gunners[i];
+                double const range = std::max(200., distance(gunner.pos, spot));
+                int const towards = getangle(spot.x - gunner.pos.x, spot.y - gunner.pos.y);
+                int const lag = angleDifference(facing[i], towards);
+                // How much of the cone of fire does the body fill?
+                double const half = HalfWidth / range * 1024. / 3.14159;
+                double const hit = std::max(0., std::min(lag + Spread, half) - std::max(lag - Spread, -half)) / (2. * Spread);
+                total += hit * gunner.weight * weight;
+                int step = lag >> 2;
+                if (step > -8 && step < 0) step = 0;
+                facing[i] = (facing[i] + step) & 2047;
+                if (range < 700.) total += (700. - range) / 700. * weight;
+            }
+            if (look && aiming && !visible(spot, sectorNum, target, sprite[plan.targetId].sectnum)) total += 1.2 * weight;
+        }
+        if (aiming)
+        {
+            double const range = distance(spot, target);
+            total += std::max({ 0., nearest - range, range - farthest }) / 700.;
+        }
+        return total;
+    };
+    bool const steady = currentTick - state.strafe.tick <= 3 && state.strafe.angle >= 0;
+    double best = cost(-1, false);
+    int angle = -1;
+    double const standing = best;
+    auto const consider = [&](int candidate, bool circle) {
+        double total = cost(candidate, circle);
+        int const first = thrust(p.pos, candidate, circle).angle;
+        if (steady) total += std::abs(angleDifference(first, state.strafe.angle)) / 1024. * .8;
+        if (total < best) best = total, angle = first;
+    };
+    for (int i = 0; i < Directions; ++i) consider(i * 2048 / Directions, false);
+    for (int side : { -1, 1 })
+        for (int across : { 384, 512, 640 }) consider(side * across & 2047, true);
+    body.cstat = cstat;
+    state.strafe.angle = angle;
+    state.strafe.tick = currentTick;
+    if (angle < 0)
+    {
+        command.fvel = p.fric.x;
+        command.svel = p.fric.y;
+        return true;
+    }
+    auto const run = thrust(p.pos, angle, false);
+    command.fvel = int(run.x * BotRunInput) + p.fric.x;
+    command.svel = int(run.y * BotRunInput) + p.fric.y;
+    return true;
+}
+
 // Rockets take a while to arrive. Run to where the blast does the least harm,
-// which may also be behind a corner.
+// which may also be behind a corner. The balls of an octabrain only hurt those
+// whom they touch, so a few steps aside are enough.
+// The mortar shells of a battlelord fly in an arc, and go off next to a player.
 bool dodgeBlasts(DukePlayer_t const& p, int slot, Plan const& plan, input_t& command)
 {
-    constexpr double Flight = 12000., TopSpeed = 165., Contact = 260., Shortest = 60.;
+    constexpr double Flight = 12000., TopSpeed = 165., Contact = 260., Shortest = 60., Fuse = 900.;
     constexpr int MaxTicks = 34;
-    struct Rocket { double x, y, z, dx, dy, dz; vec3_t blast; int16_t sectorNum; int ticks; };
+    struct Rocket { double x, y, z, dx, dy, dz; vec3_t blast; int16_t sectorNum; int ticks; bool own; double radius, strength; bool ball; std::vector<vec3_t> arc; };
     std::vector<Rocket> rockets;
     auto& body = sprite[p.i];
     for (int i = headspritestat[STAT_PROJECTILE]; i >= 0; i = nextspritestat[i])
     {
         auto const& shot = sprite[i];
-        if (shot.picnum != RPG || shot.xvel <= 0 || shot.owner == p.i || !validSector(shot.sectnum) || distance(shot.xyz, p.pos) > Flight) continue;
-        if (unsigned(shot.owner) < MAXSPRITES && sprite[shot.owner].picnum == APLAYER && !rules::damageAllowed(slot, P_Get(shot.owner))) continue;
+        bool const ball = shot.picnum == COOLEXPLOSION1;
+        if ((shot.picnum != RPG && !ball) || shot.xvel <= 0 || !validSector(shot.sectnum) || distance(shot.xyz, p.pos) > Flight) continue;
+        // Don't run after a rocket of one's own either.
+        bool const own = shot.owner == p.i;
+        if (!own && unsigned(shot.owner) < MAXSPRITES && sprite[shot.owner].picnum == APLAYER && !rules::damageAllowed(slot, P_Get(shot.owner))) continue;
         double const flat = shot.xvel / 2.;
         Rocket rocket{ double(shot.x), double(shot.y), double(shot.z), flat * sintable[(shot.ang + 512) & 2047] / 16384.,
-            flat * sintable[shot.ang & 2047] / 16384., shot.zvel / 2., shot.xyz, shot.sectnum, 0 };
+            flat * sintable[shot.ang & 2047] / 16384., shot.zvel / 2., shot.xyz, shot.sectnum, 0, own,
+            double(shot.xrepeat < 10 ? g_rpgRadius >> 1 : g_rpgRadius), 1., ball, {} };
         auto const cstat = body.cstat;
         body.cstat = 0;
         hitdata_t hit{};
@@ -10387,6 +15384,46 @@ bool dodgeBlasts(DukePlayer_t const& p, int slot, Plan const& plan, input_t& com
         rocket.blast = { int(shot.x + (hit.x - shot.x) * back), int(shot.y + (hit.y - shot.y) * back), int(shot.z + (hit.z - shot.z) * back) };
         rocket.sectorNum = hit.sect;
         rocket.ticks = int(range / flat) + 1;
+        // Only the moment when it flies past matters.
+        if (ball) rocket.ticks = std::min(rocket.ticks, int(distance(shot.xyz, p.pos) / flat) + 4);
+        if (own && shot.xrepeat >= 10 && E_SpriteIsValid(hit.sprite) && enemySprite(sprite[hit.sprite])) rocket.strength = 2.2;
+        rockets.push_back(rocket);
+    }
+    for (int i = headspritestat[STAT_ACTOR]; i >= 0; i = nextspritestat[i])
+    {
+        auto const& shell = sprite[i];
+        if (shell.picnum != MORTER || shell.xvel <= 0 || actor[i].t_data[3] || !validSector(shell.sectnum) || distance(shell.xyz, p.pos) > Flight
+            || unsigned(shell.owner) >= MAXSPRITES || !enemySprite(sprite[shell.owner])) continue;
+        Rocket rocket{ double(shell.x), double(shell.y), double(shell.z), 0., 0., 0., shell.xyz, shell.sectnum, MaxTicks + 1, false,
+            double(g_morterRadius), .5, false, { shell.xyz } };
+        vec3_t pos = shell.xyz;
+        int16_t sectorNum = shell.sectnum;
+        int speed = shell.xvel, climb = shell.zvel, bounces = shell.yvel;
+        for (int t = 1; t <= MaxTicks; ++t)
+        {
+            int const floor = getflorzofslope(sectorNum, pos.x, pos.y) - ZOFFSET, ceiling = getceilzofslope(sectorNum, pos.x, pos.y);
+            if (pos.z < floor) climb += sector[sectorNum].lotag == ST_2_UNDERWATER ? g_spriteGravity / 6 : g_spriteGravity;
+            else
+            {
+                pos.z = floor;
+                climb = bounces < 3 ? -((4 - bounces++) << 8) : 0;
+            }
+            if (pos.z < ceiling) pos.z = ceiling + (3 << 8), climb = 0;
+            vec3_t const next{ pos.x + mulscale14(speed, sintable[(shell.ang + 512) & 2047]), pos.y + mulscale14(speed, sintable[shell.ang & 2047]), pos.z + climb };
+            int16_t nextSector = sectorNum;
+            updatesector(next.x, next.y, &nextSector);
+            if (nextSector < 0 || !cansee(pos.x, pos.y, pos.z, sectorNum, next.x, next.y, std::min(next.z, int(getflorzofslope(nextSector, next.x, next.y)) - 256), nextSector))
+            {
+                rocket.ticks = t;
+                break;
+            }
+            pos = next;
+            sectorNum = nextSector;
+            rocket.arc.push_back(pos);
+            speed = std::max(0, speed - 5);
+        }
+        rocket.blast = pos;
+        rocket.sectorNum = sectorNum;
         rockets.push_back(rocket);
     }
     if (rockets.empty()) return false;
@@ -10433,24 +15470,36 @@ bool dodgeBlasts(DukePlayer_t const& p, int slot, Plan const& plan, input_t& com
         {
             double const limit = std::hypot(end.x - p.pos.x, end.y - p.pos.y);
             bool contact = false;
-            for (int t = 1; t <= std::min(rocket.ticks, MaxTicks) && !contact; ++t)
+            for (size_t t = 1; t < rocket.arc.size() && !contact; ++t)
             {
                 double bx = path[t].x, by = path[t].y;
                 double const run = std::hypot(bx, by);
                 if (share < 1. && run > limit) bx *= limit / std::max(1., run), by *= limit / std::max(1., run);
-                contact = std::hypot(rocket.x + rocket.dx * t - p.pos.x - bx, rocket.y + rocket.dy * t - p.pos.y - by) < Contact
+                double const away = std::abs(rocket.arc[t].x - p.pos.x - bx) + std::abs(rocket.arc[t].y - p.pos.y - by)
+                    + std::abs(double(rocket.arc[t].z) - p.pos.z) / 16.;
+                contact = away < Fuse;
+                if (contact) total += 45. - .01 * away;
+            }
+            if (contact) continue;
+            for (int t = 1; t <= std::min(rocket.ticks, MaxTicks) && !contact && !rocket.own && rocket.arc.empty(); ++t)
+            {
+                double bx = path[t].x, by = path[t].y;
+                double const run = std::hypot(bx, by);
+                if (share < 1. && run > limit) bx *= limit / std::max(1., run), by *= limit / std::max(1., run);
+                double const offX = std::abs(rocket.x + rocket.dx * t - p.pos.x - bx), offY = std::abs(rocket.y + rocket.dy * t - p.pos.y - by);
+                contact = (rocket.ball ? std::max(offX, offY) < 310. : std::hypot(offX, offY) < Contact)
                     && std::abs(rocket.z + rocket.dz * t - p.pos.z - (8 << 8)) < (40 << 8);
             }
             if (contact)
             {
-                total += 150.;
+                total += rocket.ball ? 45. : 150.;
                 continue;
             }
-            if (rocket.ticks > MaxTicks) continue;
+            if (rocket.ticks > MaxTicks || rocket.ball) continue;
             double const range = std::hypot(distance(rocket.blast, end), (double(rocket.blast.z) - end.z) / 16.);
-            if (range < g_rpgRadius + 150. && (visible(end, endSector, rocket.blast, rocket.sectorNum)
+            if (range < rocket.radius + 150. && (visible(end, endSector, rocket.blast, rocket.sectorNum)
                     || visible({ end.x, end.y, end.z + (24 << 8) }, endSector, rocket.blast, rocket.sectorNum)))
-                total += 10. + 90. * (1. - range / (g_rpgRadius + 150.));
+                total += (10. + 90. * (1. - range / (rocket.radius + 150.))) * rocket.strength;
         }
         return total;
     };
@@ -10495,28 +15544,44 @@ bool dodgeBlasts(DukePlayer_t const& p, int slot, Plan const& plan, input_t& com
 
 // The shrinker needs a moment between pulling the trigger and the shot. Spend
 // that out of sight, and step out just in time to aim.
-void windUpInCover(DukePlayer_t const& p, Duel const& duel, input_t& command)
+void windUpInCover(DukePlayer_t const& p, SlotState& state, input_t& command)
 {
     constexpr int Launch = 11, Aiming = 3; // Ticks
+    constexpr double Blast = 600.;
+    auto const& duel = state.duel;
     if (!duel.active || !duel.hidden || !duel.stepOut || !E_SpriteIsValid(duel.foe) || !aliveEnemy(duel.foe)
         || p.curr_weapon != SHRINKER_WEAPON || p.weapon_pos || p.ammo_amount[SHRINKER_WEAPON] <= 0) return;
     auto const& foe = sprite[duel.foe];
     auto const at = spriteCenter(duel.foe);
     if (visible(p.pos, p.cursectnum, at, foe.sectnum)) return;
-    double x = p.pos.x, y = p.pos.y, vx = velocity(p).x, vy = velocity(p).y;
+    vec3_t spot = p.pos;
+    double vx = velocity(p).x, vy = velocity(p).y;
     double const ax = 40. * (command.fvel - p.fric.x) / BotRunInput, ay = 40. * (command.svel - p.fric.y) / BotRunInput;
     int exposed = -1;
     int16_t sectorNum = p.cursectnum;
     for (int tick = 1; tick <= Launch && exposed < 0; ++tick)
     {
-        x += vx = (vx + ax) * .8123;
-        y += vy = (vy + ay) * .8123;
-        vec3_t const spot{ int(x), int(y), p.pos.z };
-        updatesector(spot.x, spot.y, &sectorNum);
+        vx = (vx + ax) * .8123;
+        vy = (vy + ay) * .8123;
+        // A door frame which is in the way holds the player up.
+        clipmove(&spot, &sectorNum, int32_t(vx * 16384.), int32_t(vy * 16384.), 164, 4 << 8, p.autostep, CLIPMASK0);
         if (sectorNum < 0) return;
         if (visible(spot, sectorNum, at, foe.sectnum)) exposed = tick;
     }
     if (exposed < 0) return;
+    if (!p.kickback_pic && state.alone)
+    {
+        // Is there any use in it, over there? If not, take something else.
+        int16_t end = sectorNum;
+        for (int tick = 0; tick < Aiming && end >= 0; ++tick)
+            clipmove(&spot, &end, int32_t(vx * 16384.), int32_t(vy * 16384.), 164, 4 << 8, p.autostep, CLIPMASK0);
+        if (crystalMiss(p, spot, duel.foe, exposed + Aiming) >= Blast)
+        {
+            state.noBoltUntil = currentTick + 4 * TickRate;
+            state.noBoltTarget = duel.foe;
+            return;
+        }
+    }
     if (!p.kickback_pic) command.bits |= BIT(SK_FIRE);
     // Too early. The shot has to wait until there is something to see.
     if (p.kickback_pic + exposed < Launch - Aiming)
@@ -10526,10 +15591,483 @@ void windUpInCover(DukePlayer_t const& p, Duel const& duel, input_t& command)
     }
 }
 
+// Coming around a corner, over a ledge or through a window, the first bullets
+// arrive long before the shrinker goes off. If a battlelord is known to be there,
+// pull the trigger a moment before it comes into view.
+void windUpAhead(DukePlayer_t const& p, SlotState& state, Plan const& plan, input_t& command)
+{
+    constexpr int Launch = 11; // Ticks
+    constexpr double Blast = 600., Reach = 5000.;
+    bool const underway = p.curr_weapon == SHRINKER_WEAPON && p.kickback_pic > 0;
+    if (!underway) state.windUp = -1;
+    if (p.curr_weapon != SHRINKER_WEAPON || p.weapon_pos || state.duel.active || plan.leaving || sprite[p.i].yrepeat < 32 || !validSector(p.cursectnum)
+        || sector[p.cursectnum].lotag == ST_2_UNDERWATER || p.access_incs || p.knee_incs || p.fist_incs || (underway && state.windUp < 0)
+        || (!underway && (p.ammo_amount[SHRINKER_WEAPON] <= 0 || (command.bits & BIT(SK_FIRE)) || int32_t(state.windUpRest - currentTick) > 0))) return;
+    // Where does this lead within the next moments?
+    std::array<std::pair<vec3_t, int16_t>, Launch + 3> path{};
+    int steps = 0;
+    {
+        vec3_t pos = p.pos;
+        int16_t sectorNum = p.cursectnum;
+        double x = p.vel.x, y = p.vel.y;
+        int const eyes = p.on_ground ? footing(p, p.pos, p.cursectnum) - p.pos.z : 40 << 8;
+        bool const up = command.bits & BIT(SK_JUMP), down = command.bits & BIT(SK_CROUCH);
+        int64_t rise = p.on_ground ? 0 : p.vel.z;
+        int jump = p.jumping_counter, jet = p.jetpack_on;
+        bool grounded = p.on_ground && !jet;
+        if (grounded && up && !p.jumping_toggle) jump = 1, grounded = false;
+        auto& body = sprite[p.i];
+        auto const cstat = body.cstat;
+        body.cstat = 0;
+        for (; steps < int(path.size()); ++steps)
+        {
+            x = (x + command.fvel * 256.) * p.runspeed / 65536.;
+            y = (y + command.svel * 256.) * p.runspeed / 65536.;
+            clipmove(&pos, &sectorNum, int(x), int(y), 164, 4 << 8, p.autostep, CLIPMASK0);
+            if (!validSector(sectorNum)) break;
+            int const floor = footing(p, pos, sectorNum), ceiling = getceilzofslope(sectorNum, pos.x, pos.y);
+            if (jet)
+            {
+                // It takes a moment to get going.
+                if (jet < 11) pos.z -= ++jet << 7;
+                pos.z += (down - up) * 2048;
+                pos.z = clamp(pos.z, ceiling + (18 << 8), std::max(floor - (32 << 8), ceiling + (18 << 8)));
+            }
+            else if (grounded && floor - eyes - pos.z < (24 << 8)) pos.z = floor - eyes;
+            else
+            {
+                grounded = false;
+                if (jump && jump < 768)
+                {
+                    rise -= sintable[(2048 - 128 + jump) & 2047] / 12;
+                    jump += 180;
+                }
+                else rise = std::min<int64_t>((jump ? 0 : rise) + g_spriteGravity + 80, 4096 + 2048), jump = 0;
+                pos.z += int(rise);
+                if (pos.z < ceiling + (4 << 8)) pos.z = ceiling + (4 << 8), rise = 128, jump = 0;
+                if (pos.z >= floor - eyes) pos.z = floor - eyes, grounded = true, rise = 0;
+            }
+            path[steps] = { pos, sectorNum };
+        }
+        body.cstat = cstat;
+    }
+    if (!steps) return;
+    auto const shown = [&](int lord) { return visible(p.pos, p.cursectnum, spriteCenter(lord), sprite[lord].sectnum); };
+    // Would it get there from where the player will be when it leaves?
+    auto const hits = [&](int lord, int ticks) { return ticks > 0 && ticks <= steps && crystalMiss(p, path[ticks - 1].first, lord, ticks) < Blast; };
+    int foe = state.windUp;
+    if (underway)
+    {
+        if (!E_SpriteIsValid(foe) || !smallLord(foe) || !validSector(sprite[foe].sectnum)) return;
+        if (p.kickback_pic >= Launch && !shown(foe)) state.windUpRest = currentTick + 3 * TickRate;
+    }
+    else
+    {
+        foe = -1;
+        double nearest = Reach;
+        for (int const lord : state.metLords)
+        {
+            if (!E_SpriteIsValid(lord) || !smallLord(lord) || !aliveEnemy(lord) || untouchable(lord) || !validSector(sprite[lord].sectnum)) continue;
+            double const range = distance(p.pos, sprite[lord].xyz);
+            if (range >= Reach) continue;
+            if (shown(lord)) return;
+            if (range >= nearest || !hits(lord, Launch)) continue;
+            nearest = range;
+            foe = lord;
+        }
+        if (foe < 0) return;
+        state.windUp = foe;
+        command.bits |= BIT(SK_FIRE);
+    }
+    vec3_t aim = sprite[foe].xyz;
+    aim.z -= 16 << 8;
+    int const turn = angleDifference(fix16_to_int(p.q16ang), getangle(aim.x - p.pos.x, aim.y - p.pos.y));
+    int const pitch = aimHorizon(p, aim, SHRINKER_WEAPON) - fix16_to_int(p.q16horiz) - fix16_to_int(p.q16horizoff);
+    command.q16avel = fix16_from_int(clamp(turn, -112, 112));
+    command.q16horz = fix16_from_int(clamp(pitch, -24, 24));
+    if (shown(foe))
+    {
+        saveCrystal(p, foe, command);
+        return;
+    }
+    // Too early? Then the shot has to wait until there is something to see.
+    int const left = Launch - p.kickback_pic;
+    if (p.on_ground && !plan.jump && left > 0 && !hits(foe, left) && (hits(foe, left + 1) || hits(foe, left + 3)))
+    {
+        command.fvel = p.fric.x;
+        command.svel = p.fric.y;
+    }
+}
+
+// Fire at the edge of a battlelord which can't hit back.
+bool snipe(DukePlayer_t const& p, SlotState& state, Plan const& plan, input_t& command)
+{
+    auto& duel = state.duel;
+    int const lotag = sector[p.cursectnum].lotag;
+    if (!duel.sniping || !state.alone || !E_SpriteIsValid(duel.foe) || !aliveEnemy(duel.foe) || untouchable(duel.foe) || shrunkEnemy(sprite[duel.foe]) || sprite[p.i].xrepeat < 32
+        || !p.on_ground || p.jetpack_on || lotag == ST_1_ABOVE_WATER || lotag == ST_2_UNDERWATER || plan.leaving || plan.jump || plan.jumpTo >= 0
+        || plan.takeFall || plan.crossing >= 0 || plan.dashTo >= 0 || plan.mineEscape >= 0 || distance(p.pos, duel.stand) > 3000.) return false;
+    int const kind = p.curr_weapon;
+    Threat enemy{};
+    enemy.pos = spriteCenter(duel.foe);
+    enemy.id = duel.foe;
+    enemy.sector = sprite[duel.foe].sectnum;
+    vec3_t aim = enemy.pos;
+    bool const shown = exposedEdge(p.pos, p.cursectnum, enemy, aim) >= 40.;
+    if (!shown) aim = enemy.pos;
+    // The blast of the ray counts from the feet.
+    bool legs = false;
+    if (kind == SHRINKER_WEAPON && shown)
+    {
+        // What sticks out can be in another sector than the rest of it.
+        int16_t aimSector = int16_t(enemy.sector);
+        updatesector(aim.x, aim.y, &aimSector);
+        for (int up : { 16, 8, 24 })
+        {
+            aim.z = sprite[duel.foe].z - (up << 8);
+            legs = visible(p.pos, p.cursectnum, aim, aimSector);
+            if (legs) break;
+        }
+    }
+    runTo(p, duel.stand, 0., command);
+    if (kind == SHRINKER_WEAPON && shown && !p.kickback_pic)
+    {
+        constexpr int Launch = 12;
+        legs = legs && crystalMiss(p, duel.foe, Launch, command) < 600.;
+        if (!legs && distance(p.pos, duel.stand) < 100.) duel.legsHidden = currentTick + 10 * TickRate;
+    }
+    int const turn = angleDifference(fix16_to_int(p.q16ang), getangle(aim.x - p.pos.x, aim.y - p.pos.y));
+    int const pitch = aimHorizon(p, aim, kind) - fix16_to_int(p.q16horiz) - fix16_to_int(p.q16horizoff);
+    command.q16avel = fix16_from_int(clamp(turn, -112, 112));
+    command.q16horz = fix16_from_int(clamp(pitch, -24, 24));
+    command.bits &= ~(BIT(SK_FIRE) | BIT(SK_JUMP));
+    bool const gun = kind == SHOTGUN_WEAPON || kind == CHAINGUN_WEAPON || kind == PISTOL_WEAPON
+        || (kind == SHRINKER_WEAPON && !p.kickback_pic && !rayUnderway(p, duel.foe) && legs);
+    if (shown && gun && std::abs(turn) <= 112 + 8 && std::abs(pitch) <= 24 + 6 && !p.weapon_pos && p.ammo_amount[kind] > 0) command.bits |= BIT(SK_FIRE);
+    return true;
+}
+
+// Without a crystal, show up in front of a small battlelord only for as long as
+// it takes to fire, and be gone again before its first bullets arrive. Every
+// tick counts, so this can't wait for the next plan.
+void strikeFromCover(DukePlayer_t const& p, SlotState& state, Plan const& plan, input_t& command)
+{
+    constexpr double Sight = 6500.;
+    constexpr int Launch = 4; // Ticks between pulling the trigger and the shot
+    int const Guns[] = { PISTOL_WEAPON, SHOTGUN_WEAPON, CHAINGUN_WEAPON, RPG_WEAPON, DEVISTATOR_WEAPON };
+    auto& strike = state.strike;
+    int const lotag = sector[p.cursectnum].lotag;
+    if (!state.alone || !p.on_ground || p.jetpack_on || sprite[p.i].xrepeat < 32 || lotag == ST_1_ABOVE_WATER || lotag == ST_2_UNDERWATER
+        || plan.leaving || plan.jump || plan.jumpTo >= 0 || plan.takeFall || plan.crossing >= 0 || plan.dashTo >= 0 || plan.mineEscape >= 0 || plan.fleeing)
+    {
+        strike.hidden.clear();
+        strike.seenAt = 0;
+        return;
+    }
+    // Bullets hit whatever sticks out, even if the eyes don't see the gun.
+    auto const exposedTo = [](int i, vec3_t const& pos, int sectorNum) {
+        Threat enemy{};
+        enemy.pos = spriteCenter(i), enemy.id = i, enemy.sector = sprite[i].sectnum;
+        return visible(pos, sectorNum, enemy.pos, enemy.sector) || inLineOfFire(pos, sectorNum, enemy);
+    };
+    int foe = -1;
+    double range = Sight;
+    for (int status : { STAT_ACTOR, STAT_ZOMBIEACTOR })
+        for (int i = headspritestat[status]; i >= 0; i = nextspritestat[i])
+        {
+            if (!smallLord(i) || !aliveEnemy(i) || untouchable(i) || !validSector(sprite[i].sectnum)) continue;
+            double const away = distance(p.pos, spriteCenter(i));
+            if (away >= range || !exposedTo(i, p.pos, p.cursectnum)) continue;
+            range = away;
+            foe = i;
+        }
+    auto const run = [&](vec3_t const& to) {
+        double const x = double(to.x) - p.pos.x, y = double(to.y) - p.pos.y, longest = std::max({ 1., std::abs(x), std::abs(y) });
+        command.fvel = int(x / longest * BotRunInput) + p.fric.x;
+        command.svel = int(y / longest * BotRunInput) + p.fric.y;
+        command.bits &= ~BIT(SK_JUMP);
+    };
+    // It moves as well. Take the last place which is still out of its sight, or
+    // whatever else is close.
+    auto const goBack = [&](int from) {
+        for (auto step = strike.hidden.rbegin(); step != strike.hidden.rend(); ++step)
+            if (!exposedTo(from, step->pos, step->sector))
+            {
+                run(step->pos);
+                return true;
+            }
+        constexpr int Directions = 16;
+        for (int length : { 300, 600, 1000, 1500 })
+            for (int i = 0; i < Directions; ++i)
+            {
+                int const angle = i * 2048 / Directions;
+                vec3_t spot{ p.pos.x + mulscale14(length, sintable[(angle + 512) & 2047]), p.pos.y + mulscale14(length, sintable[angle]), p.pos.z };
+                int16_t sectorNum = p.cursectnum;
+                if (!walkTo(p, p.pos, p.cursectnum, spot, sectorNum, false) || !validSector(sectorNum) || exposedTo(from, spot, sectorNum)) continue;
+                run(spot);
+                return true;
+            }
+        return false;
+    };
+    // Up close it never stops firing. Get out of its sight, or at least away from
+    // it, instead of standing there. But don't let it bar the way forever.
+    auto const evade = [&](int from) {
+        constexpr double Restless = 2700.;
+        auto& flight = state.evasion;
+        auto const at = spriteCenter(from);
+        if (range > Restless || sprite[from].extra > 1000 || int32_t(flight.restUntil - currentTick) > 0) return;
+        if (++flight.spent > 10 * int(TickRate))
+        {
+            flight.spent = 0;
+            flight.restUntil = currentTick + 8 * TickRate;
+            return;
+        }
+        auto const choose = [&](vec3_t const& spot, int16_t sectorNum, unsigned ticks) {
+            flight.spot = spot;
+            flight.sector = sectorNum;
+            flight.foe = from;
+            flight.until = currentTick + ticks;
+            run(spot);
+        };
+        if (flight.foe == from && int32_t(flight.until - currentTick) > 0 && distance(p.pos, flight.spot) > 80.)
+        {
+            run(flight.spot);
+            return;
+        }
+        double const nearest = std::min(range * .8, 1000.);
+        auto const past = [&](vec3_t const& to) {
+            double const x = double(to.x) - p.pos.x, y = double(to.y) - p.pos.y, u = double(at.x) - p.pos.x, v = double(at.y) - p.pos.y;
+            double const part = clamp((x * u + y * v) / std::max(1., x * x + y * y), 0., 1.);
+            return std::hypot(u - x * part, v - y * part) < nearest;
+        };
+        int const away = getangle(p.pos.x - at.x, p.pos.y - at.y);
+        vec3_t farthest{};
+        int16_t farthestSector = -1;
+        double most = range + 200.;
+        for (int length : { 300, 600, 1000, 1500, 2200, 3000 })
+            for (int turn : { 0, 128, -128, 256, -256, 384, -384, 512, -512, 640, -640, 768, -768, 896, -896 })
+            {
+                int const angle = (away + turn) & 2047;
+                vec3_t spot{ p.pos.x + mulscale14(length, sintable[(angle + 512) & 2047]), p.pos.y + mulscale14(length, sintable[angle]), p.pos.z };
+                int16_t sectorNum = p.cursectnum;
+                if (past(spot) || !walkTo(p, p.pos, p.cursectnum, spot, sectorNum, false) || !validSector(sectorNum)) continue;
+                if (!exposedTo(from, spot, sectorNum)) return choose(spot, sectorNum, TickRate);
+                if (length < 1000 || distance(spot, at) <= most) continue;
+                most = distance(spot, at);
+                farthest = spot;
+                farthestSector = sectorNum;
+            }
+        // Around more than one corner, on the way the bot came.
+        auto const& trail = state.trail;
+        for (size_t n = trail.size(); n-- > 0 && distance(trail[n].first, at) > nearest;)
+        {
+            if (!validSector(trail[n].second) || exposedTo(from, trail[n].first, trail[n].second)) continue;
+            for (size_t step = n; step < trail.size(); ++step)
+            {
+                vec3_t spot = trail[step].first;
+                int16_t sectorNum = p.cursectnum;
+                if (distance(p.pos, spot) > 80. && !past(spot) && walkTo(p, p.pos, p.cursectnum, spot, sectorNum, false)) return choose(spot, sectorNum, TickRate / 3);
+            }
+            break;
+        }
+        if (farthestSector >= 0) choose(farthest, farthestSector, TickRate / 3);
+    };
+    int const kind = p.curr_weapon;
+    if ((p.gotweapon & BIT(SHRINKER_WEAPON)) && p.ammo_amount[SHRINKER_WEAPON] > 0)
+    {
+        // One hit from it is worth more than any cover.
+        strike.hidden.clear();
+        strike.seenAt = 0;
+        if (foe < 0 || shrinkingEnemy(foe)) state.steady = 0;
+        else if (state.duel.active) {}
+        else if (kind != SHRINKER_WEAPON || p.weapon_pos) evade(foe);
+        // Something is in the way. That won't change by staying in front of its gun.
+        else if (state.heldFire >= 3 && sprite[foe].statnum != STAT_ZOMBIEACTOR) evade(foe);
+        else if (plan.targetId == foe && plan.weaponKind == SHRINKER_WEAPON__STATIC && !state.heldFire
+                 && (sprite[foe].statnum == STAT_ZOMBIEACTOR || state.wakeShots == 1) && ++state.steady < int(TickRate))
+        {
+            // Don't walk or fall into its room while the crystals are on their way.
+            command.fvel = clamp(-p.vel.x / (64 * TICSPERFRAME), -BotRunInput, BotRunInput);
+            command.svel = clamp(-p.vel.y / (64 * TICSPERFRAME), -BotRunInput, BotRunInput);
+            command.bits &= ~BIT(SK_JUMP);
+        }
+        return;
+    }
+    bool const blast = kind == RPG_WEAPON || kind == DEVISTATOR_WEAPON;
+    bool const gun = blast || kind == SHOTGUN_WEAPON || kind == CHAINGUN_WEAPON || kind == PISTOL_WEAPON;
+    bool const loaded = gun && !p.weapon_pos && p.ammo_amount[kind] > 0;
+    auto const aimAt = [&](int i) {
+        auto const at = spriteCenter(i);
+        int const turn = angleDifference(fix16_to_int(p.q16ang), getangle(at.x - p.pos.x, at.y - p.pos.y));
+        int const pitch = aimHorizon(p, at, kind) - fix16_to_int(p.q16horiz) - fix16_to_int(p.q16horizoff);
+        command.q16avel = fix16_from_int(clamp(turn, -112, 112));
+        command.q16horz = fix16_from_int(clamp(pitch, -24, 24));
+        return std::abs(turn) <= 112 + 16 && std::abs(pitch) <= 24 + 8;
+    };
+    if (foe < 0)
+    {
+        if (state.evasion.spent > 0) --state.evasion.spent;
+        if (strike.seenAt)
+        {
+            // Bullets still fly past the corner.
+            if (!strike.goneAt) strike.goneAt = currentTick;
+            if (currentTick - strike.goneAt < 8 && !strike.hidden.empty() && aliveEnemy(strike.foe))
+            {
+                // Deeper into cover than the first place without a view.
+                if (distance(p.pos, strike.hidden.back().pos) < 200. && strike.hidden.size() > 1) strike.hidden.pop_back();
+                run(strike.hidden.back().pos);
+                return;
+            }
+            strike.seenAt = 0;
+            strike.hidden.clear();
+        }
+        strike.hidden.push_back({ p.pos, p.cursectnum, currentTick });
+        while (currentTick - strike.hidden.front().tick > 12) strike.hidden.erase(strike.hidden.begin());
+        // On the way out. Pellets take a moment to leave the gun.
+        auto const& duel = state.duel;
+        if (!duel.active || !duel.hidden || !duel.stepOut || !loaded || !E_SpriteIsValid(duel.foe) || !aliveEnemy(duel.foe) || !sprite[duel.foe].pal
+            || !bossTile(sprite[duel.foe].picnum)) return;
+        auto const& s = sprite[duel.foe];
+        auto const at = spriteCenter(duel.foe);
+        vec3_t spot = p.pos;
+        int16_t sectorNum = p.cursectnum;
+        double vx = velocity(p).x, vy = velocity(p).y;
+        double const ax = 40. * (command.fvel - p.fric.x) / BotRunInput, ay = 40. * (command.svel - p.fric.y) / BotRunInput;
+        for (int tick = 1; tick <= 6; ++tick)
+        {
+            vx = (vx + ax) * .8123;
+            vy = (vy + ay) * .8123;
+            clipmove(&spot, &sectorNum, int32_t(vx * 16384.), int32_t(vy * 16384.), 164, 4 << 8, p.autostep, CLIPMASK0);
+            if (sectorNum < 0) return;
+            if (!visible(spot, sectorNum, at, s.sectnum)) continue;
+            if (aimAt(duel.foe) && kind == SHOTGUN_WEAPON && tick < Launch && !p.kickback_pic && distance(spot, at) < 5500.) command.bits |= BIT(SK_FIRE);
+            return;
+        }
+        return;
+    }
+    if (!strike.seenAt)
+    {
+        if (strike.hidden.empty() || currentTick - strike.hidden.back().tick > 3 || int32_t(strike.restUntil - currentTick) > 0)
+        {
+            // There is nothing to be won without any ammunition.
+            if (std::any_of(std::begin(Guns), std::end(Guns), [&](int own) { return (p.gotweapon & BIT(own)) && p.ammo_amount[own] > 0; })) evade(foe);
+            return;
+        }
+        strike.idle = foe == strike.foe && sprite[foe].extra == strike.health ? strike.idle + 1 : 0;
+        strike.foe = foe;
+        strike.health = sprite[foe].extra;
+        if (strike.idle >= 6)
+        {
+            strike.idle = 0;
+            strike.restUntil = currentTick + 20 * TickRate;
+            return;
+        }
+        strike.seenAt = currentTick;
+    }
+    strike.goneAt = 0;
+    uint32_t const shown = currentTick - strike.seenAt;
+    if (shown > TickRate || strike.hidden.empty())
+    {
+        // There is no way back.
+        strike.seenAt = 0;
+        strike.hidden.clear();
+        strike.restUntil = currentTick + 3 * TickRate;
+        return;
+    }
+    if (gun)
+    {
+        bool const aligned = aimAt(foe);
+        auto const at = spriteCenter(foe);
+        int const look = getangle(at.x - p.pos.x, at.y - p.pos.y);
+        int const splash = blast ? g_rpgRadius : 0;
+        command.bits &= ~BIT(SK_FIRE);
+        if (loaded && aligned && (kind != SHOTGUN_WEAPON || range < 5500.)
+            && (!blast || (range > splash + 700. && launchClear(p, splash) && rocketClearance(p, at, look, splash) && !enemyAhead(p, look, splash)))) command.bits |= BIT(SK_FIRE);
+    }
+    // Let the shot leave the gun first, unless it fires already.
+    bool const patient = loaded && !raisedGun(foe) && (kind == SHOTGUN_WEAPON ? false : blast ? p.kickback_pic < Launch - 1 && shown < 5 : shown < 3);
+    if (!patient && !goBack(foe))
+    {
+        strike.seenAt = 0;
+        strike.hidden.clear();
+    }
+}
+
+// Whoever hunts the player won't stay where they are until the body is back to full
+// size, and running into a corner is the end. Which way out leaves the most room at
+// that moment? Returns -1 if the way ahead is as good as any.
+int outrun(DukePlayer_t const& p, int ticks, input_t const& command)
+{
+    constexpr int Step = 5, Ways = 16, Hunter = 45, Prey = 37;
+    struct Pursuer { vec3_t pos; double reach; bool alive; };
+    std::vector<Pursuer> all;
+    for (int status : { STAT_DEFAULT, STAT_ACTOR, STAT_ZOMBIEACTOR, STAT_STANDABLE })
+        for (int i = headspritestat[status]; i >= 0; i = nextspritestat[i])
+        {
+            auto const& s = sprite[i];
+            if ((s.cstat & 49) != 1 || !s.xrepeat || !validSector(s.sectnum) || distance(s.xyz, p.pos) > 3500.
+                || std::abs(double(s.z) - p.pos.z) > (90 << 8)) continue;
+            all.push_back({ s.xyz, 4. * s.clipdist + 164. + 20., status == STAT_ACTOR && enemySprite(s) && s.extra > 0 && !shrunkEnemy(s) });
+        }
+    struct Runner { vec3_t pos; int16_t sector; };
+    auto const run = [&](Runner& r, int angle) {
+        vec3_t to{ r.pos.x, r.pos.y, getflorzofslope(r.sector, r.pos.x, r.pos.y) - (8 << 8) };
+        int16_t end = r.sector;
+        clipmove(&to, &end, sintable[(angle + 512) & 2047] * (Prey * Step), sintable[angle & 2047] * (Prey * Step), 164, 4 << 8, 4 << 8, CLIPMASK0);
+        if (!validSector(end)) return;
+        int const floor = getflorzofslope(end, to.x, to.y);
+        int const pic = sector[end].floorpicnum;
+        if (std::abs(floor - getflorzofslope(r.sector, r.pos.x, r.pos.y)) > (20 << 8) || floor - getceilzofslope(end, to.x, to.y) < PHEIGHT
+            || (end != p.cursectnum && (pic == HURTRAIL || pic == FLOORSLIME || pic == FLOORPLASMA))) return;
+        r = { to, end };
+    };
+    int const steps = std::max(2, (ticks + Step - 1) / Step), turn = std::max(1, steps / 2);
+    auto const chase = [&](std::vector<Pursuer>& hunters, vec3_t const& prey) {
+        double least = 1200.;
+        for (auto& hunter : hunters)
+        {
+            double const range = std::max(1., distance(hunter.pos, prey));
+            if (hunter.alive && range > 200.)
+            {
+                double const pace = std::min(range - 200., double(Hunter * Step)) / range;
+                hunter.pos.x += int((prey.x - hunter.pos.x) * pace);
+                hunter.pos.y += int((prey.y - hunter.pos.y) * pace);
+            }
+            least = std::min(least, distance(hunter.pos, prey) - hunter.reach);
+        }
+        return least;
+    };
+    auto const room = [&](int first, int second) {
+        auto hunters = all;
+        Runner r{ p.pos, p.cursectnum };
+        double least = 1200.;
+        for (int n = 0; n < steps; ++n)
+        {
+            run(r, n < turn ? first : second);
+            double const gap = chase(hunters, r.pos);
+            if (n >= steps - 2) least = std::min(least, gap);
+        }
+        return least;
+    };
+    int const ahead = command.fvel || command.svel ? getangle(command.fvel, command.svel) : -1;
+    double best = ahead >= 0 ? room(ahead, ahead) : 0.;
+    if (best > 400.) return -1;
+    int choice = -1;
+    best += 40.;
+    for (int a = 0; a < Ways; ++a)
+        for (int b = -4; b <= 4; b += 2)
+        {
+            int const first = a * 2048 / Ways, second = (first + b * 2048 / Ways) & 2047;
+            double const left = room(first, second);
+            if (left > best) best = left, choice = first;
+        }
+    return choice;
+}
+
 // The view of a shrunken player is below the floor. If anything solid is within
 // reach at the moment when the body is back to full size, the game takes it for
 // a ceiling and crushes the player. Get away from everyone in time.
-void makeRoomToGrow(DukePlayer_t const& p, input_t& command)
+void makeRoomToGrow(DukePlayer_t const& p, SlotState& state, input_t& command)
 {
     constexpr int Notice = 45;
     auto const& body = sprite[p.i];
@@ -10538,18 +16076,31 @@ void makeRoomToGrow(DukePlayer_t const& p, input_t& command)
     if (room.floorz - room.ceilingz < PHEIGHT || room.lotag == ST_1_ABOVE_WATER || room.lotag == ST_2_UNDERWATER) return;
     struct Solid { vec3_t pos; double reach; bool alive; };
     std::vector<Solid> solids;
-    bool close = false;
+    bool close = false, hunted = false;
     for (int status : { STAT_DEFAULT, STAT_ACTOR, STAT_ZOMBIEACTOR, STAT_STANDABLE, STAT_PLAYER })
         for (int i = headspritestat[status]; i >= 0; i = nextspritestat[i])
         {
             auto const& s = sprite[i];
             if (i == p.i || (s.cstat & 49) != 1 || !s.xrepeat || !validSector(s.sectnum) || distance(s.xyz, p.pos) > 2600.
                 || std::abs(double(s.z) - p.pos.z) > (90 << 8)) continue;
-            bool const alive = A_CheckEnemySprite(&s) && s.extra > 0;
+            bool const alive = enemySprite(s) && s.extra > 0;
             Solid const solid{ s.xyz, 4. * s.clipdist + 164. + 60., alive };
             close |= distance(s.xyz, p.pos) < solid.reach + (alive ? 1100. : 0.);
+            hunted |= alive && status == STAT_ACTOR && distance(s.xyz, p.pos) < solid.reach + 1800.;
             solids.push_back(solid);
         }
+    if (state.alone && hunted && body.xrepeat < 20)
+    {
+        if (currentTick - state.growAt >= 4)
+        {
+            state.growAt = currentTick;
+            state.growAngle = outrun(p, std::max(4, shrunkFor(p) + 18 - body.xrepeat), command);
+        }
+        if (state.growAngle < 0) return;
+        command.fvel = mulscale14(BotRunInput, sintable[(state.growAngle + 512) & 2047]) + p.fric.x;
+        command.svel = mulscale14(BotRunInput, sintable[state.growAngle]) + p.fric.y;
+        return;
+    }
     if (!close) return;
     auto const spare = [&](vec3_t const& pos) {
         double least = 1500.;
@@ -10584,6 +16135,36 @@ void makeRoomToGrow(DukePlayer_t const& p, input_t& command)
     command.svel = mulscale14(BotRunInput, sintable[angle]) + p.fric.y;
 }
 
+// There may be a pane, a ledge or a railing in the way of every shot. Staring at
+// each other leads nowhere, so leave them alone and carry on for a while.
+void breakStandoff(SlotState& state, DukePlayer_t const& p, int foe)
+{
+    auto& standoff = state.standoff;
+    int const health = sprite[p.i].extra + p.inv_amount[GET_SHIELD];
+    if (standoff.futile >= 0 && (health < standoff.health || distance(p.pos, standoff.pos) > 1500. || int32_t(standoff.until - currentTick) <= 0))
+        standoff.futile = -1;
+    standoff.health = health;
+    if (!E_SpriteIsValid(foe) || sprite[foe].picnum == APLAYER || (bossTile(sprite[foe].picnum) && !sprite[foe].pal))
+    {
+        if (currentTick - standoff.seenAt > TickRate) standoff.target = -1;
+        return;
+    }
+    int tally = health + sprite[foe].extra;
+    for (int const rounds : p.ammo_amount) tally += rounds;
+    if (foe != standoff.target || tally != standoff.tally || distance(p.pos, standoff.pos) > 300.)
+    {
+        standoff.target = foe;
+        standoff.tally = tally;
+        standoff.pos = p.pos;
+        standoff.since = currentTick;
+    }
+    standoff.seenAt = currentTick;
+    if (currentTick - standoff.since < 4 * TickRate) return;
+    standoff.futile = foe;
+    standoff.until = currentTick + 20 * TickRate;
+    standoff.target = -1;
+}
+
 input_t input(int slot)
 {
     input_t command{};
@@ -10613,11 +16194,27 @@ input_t input(int slot)
         }
     }
     // Stay out of ideas until a last resort has been carried out.
-    if (plan.objective >= 0 && !plan.lastResort) state.lastObjectiveAt = currentTick;
+    if ((plan.objective >= 0 && !plan.lastResort) || plan.drinking || plan.retreating) state.lastObjectiveAt = currentTick;
+    if (plan.drinking || plan.retreating) ++state.newsAt;
+    // Don't wait forever for water which never comes, or doesn't help.
+    if (plan.spring < 0 || !plan.waitingForTransport || sprite[p->i].extra != state.sipHealth) state.sipHealth = sprite[p->i].extra, state.sipAt = currentTick;
+    else if (currentTick - state.sipAt > 8 * TickRate)
+    {
+        state.dryWells.emplace_back(plan.spring, currentTick + 180 * TickRate);
+        state.sipAt = currentTick;
+    }
     if (plan.restocking && !state.restocked)
     {
         state.restocked = true;
         state.restockedFrom = currentTick;
+    }
+    if (unsigned(plan.exploring) < state.discovered.size() && plan.targetId < 0)
+    {
+        // Not every room on the map can be entered. Try the others then.
+        auto& time = state.exploreTime;
+        if (time.size() != state.discovered.size()) time.assign(state.discovered.size(), 0);
+        if ((time[plan.exploring] += plan.nearGoal ? 4 : 1) > 80 * TickRate && !state.discovered[plan.exploring])
+            state.discovered[plan.exploring] = 1;
     }
     if (plan.catchingUp)
     {
@@ -10631,6 +16228,7 @@ input_t input(int slot)
         }
     }
     if (!freshPlan || plan.move < 0) return command;
+    if (DUKE && rules::coop()) breakStandoff(state, *p, plan.targetId);
     if (DUKE && rules::coop() && sprite[p->i].yrepeat < 32
         && shrunkFor(*p) < (nearestHunter(*p) < 1600. ? 5 : 3) * int(TickRate) / 2)
         growClear(*p, plan);
@@ -10663,11 +16261,10 @@ input_t input(int slot)
         plan.move = plan.mineEscape;
         plan.approach = plan.minePos;
     }
-    bool shootSwitch = false;
+    bool shootSwitch = false, switchGun = false;
     if (DUKE && rules::coop() && p->on_ground && distance(p->pos, plan.approach) < 164.
         && plan.open && plan.weapon >= 0 && E_SpriteIsValid(plan.controlSprite)
-        && std::abs(angleDifference(plan.look, fix16_to_int(p->q16ang))) < 64
-        && currentTick - state.usedDoorAt >= TickRate / 2)
+        && std::abs(angleDifference(plan.look, fix16_to_int(p->q16ang))) < 64)
     {
         auto const& s = sprite[plan.controlSprite];
         for (int tile : { DIPSWITCH, DIPSWITCH2, DIPSWITCH3, HANDSWITCH })
@@ -10675,6 +16272,8 @@ input_t input(int slot)
                 && !G_CheckActivatorMotion(plan.controlTag)
                 && !reachableDoor(*p, -1, -1, plan.controlSprite, plan.controlTag))
             {
+                switchGun = true;
+                if (currentTick - state.usedDoorAt < TickRate / 2) break;
                 plan.blocker = plan.controlSprite;
                 shootSwitch = true;
                 break;
@@ -10682,10 +16281,11 @@ input_t input(int slot)
     }
     bool const clearBlocker = plan.targetId < 0 && !plan.placeMine && !rules::spawnProtected(slot)
         && sprite[p->i].xrepeat >= 32 && plan.weapon >= 0 && (plan.weapon == KNEE_WEAPON || p->ammo_amount[plan.weapon] > 0)
-        && (shootSwitch || breakableBlocker(plan.blocker) || (plan.demolitionTarget >= 0 && plan.blocker == plan.demolitionTarget));
+        && (shootSwitch || breakableBlocker(plan.blocker) || (plan.demolitionTarget >= 0 && plan.blocker == plan.demolitionTarget)
+            || (plan.spring >= 0 && plan.blocker == plan.spring && E_SpriteIsValid(plan.spring) && sprite[plan.spring].picnum != TOILETWATER));
     vec3_t target{}, aim{};
     int16_t targetSector = -1, projectedSector = -1;
-    bool floorAim = false;
+    bool floorAim = false, legsHidden = false;
     if (closeStomp && (stomp->pos.x != p->pos.x || stomp->pos.y != p->pos.y))
         look = getangle(stomp->pos.x - p->pos.x, stomp->pos.y - p->pos.y);
     if (clearBlocker)
@@ -10710,6 +16310,12 @@ input_t input(int slot)
         // offset is the projectile's predicted travel after that instant.
         target = spriteCenter(plan.targetId);
         targetSector = sprite[plan.targetId].sectnum;
+        if (state.alone && smallLord(plan.targetId) && !visible(p->pos, p->cursectnum, target, targetSector))
+        {
+            Threat lord{};
+            lord.pos = target, lord.id = plan.targetId, lord.sector = targetSector;
+            if (exposedEdge(p->pos, p->cursectnum, lord, target) >= 40.) updatesector(target.x, target.y, &targetSector);
+        }
         aim = { target.x + plan.leadOffset.x, target.y + plan.leadOffset.y, target.z + plan.leadOffset.z };
         if (validSector(targetSector) && sector[targetSector].lotag == ST_1_ABOVE_WATER)
         {
@@ -10728,13 +16334,16 @@ input_t input(int slot)
             // It isn't the ray which shrinks, but its small blast. That is measured
             // from the feet of the target, and height counts. Aim for the legs.
             int const feet = sprite[plan.targetId].z + plan.leadOffset.z;
+            int const ground = validSector(projectedSector) ? getflorzofslope(projectedSector, aim.x, aim.y) : INT32_MAX;
+            vec3_t const muzzle{ p->pos.x, p->pos.y, p->pos.z + (10 << 8) };
             for (int up : { 8, 16, 24 })
             {
                 vec3_t const legs{ aim.x, aim.y, feet - (up << 8) };
-                if (legs.z < aim.z || !visible(p->pos, p->cursectnum, legs, projectedSector)) continue;
+                if (legs.z < aim.z || legs.z > ground - (4 << 8) || !visible(p->pos, p->cursectnum, legs, projectedSector) || !visible(muzzle, p->cursectnum, legs, projectedSector)) continue;
                 aim = legs;
                 break;
             }
+            legsHidden = feet - aim.z > (28 << 8);
         }
         int speed = explosiveSpeed(plan.weaponKind);
         if (DUKE && speed && !plan.directAim)
@@ -10742,7 +16351,7 @@ input_t input(int slot)
             // Track the target's latest motion between the worker's decisions and the shot.
             if (sector[p->cursectnum].lotag == ST_2_UNDERWATER) speed /= 2;
             auto const& enemy = sprite[plan.targetId];
-            auto const motion = enemy.picnum == APLAYER ? velocity(*g_player[P_Get(plan.targetId)].ps) : velocity(enemy);
+            auto const motion = enemy.picnum == APLAYER ? velocity(*g_player[P_Get(plan.targetId)].ps) : drift(plan.targetId);
             auto const lead = leadOffset(p->pos, target, motion, speed);
             vec3_t const projected { target.x + lead.x, target.y + lead.y, target.z + lead.z };
             floorAim = rocketFloorAim(*p, projected, targetSector, plan.weaponKind, plan.targetId, look, horizon);
@@ -10751,6 +16360,7 @@ input_t input(int slot)
         {
             look = getangle(aim.x - p->pos.x, aim.y - p->pos.y);
             horizon = aimHorizon(*p, aim, plan.weaponKind);
+            if (DUKE && rules::coop() && plan.weaponKind == DEVISTATOR_WEAPON__STATIC) look = clearOfCorners(*p, aim, plan.targetId, look);
         }
     }
     // One more throw sets off any bomb left behind earlier as well.
@@ -10777,7 +16387,12 @@ input_t input(int slot)
     // Don't turn away between pulling the trigger and the launch.
     bool const launching = DUKE && rules::coop() && (p->curr_weapon == RPG_WEAPON || p->curr_weapon == DEVISTATOR_WEAPON)
         && p->kickback_pic > 0 && p->kickback_pic < 5;
-    if (launching && (!canAttack || launchClear(*p, g_rpgRadius))) command.q16avel = command.q16horz = 0;
+    // But keep up with an enemy on the run. The devastator fires in bursts, and
+    // stops as soon as the way is no longer clear.
+    bool const tracking = launching && canAttack && (p->curr_weapon == DEVISTATOR_WEAPON
+        || (plan.targetId == state.launchTarget && std::abs(turn) <= 48 && std::abs(pitch) <= 24));
+    if (!launching) state.launchTarget = canAttack ? plan.targetId : -1;
+    if (launching && !tracking && (!canAttack || launchClear(*p, g_rpgRadius))) command.q16avel = command.q16horz = 0;
     command.fvel = mulscale9(plan.speed, sintable[(plan.move + 512) & 2047]) + p->fric.x;
     command.svel = mulscale9(plan.speed, sintable[plan.move]) + p->fric.y;
     if (plan.precise || closeStomp)
@@ -10809,16 +16424,32 @@ input_t input(int slot)
             command.svel = int(y / longest * BotRunInput) + p->fric.y;
         }
     }
+    if (DUKE && rules::coop() && plan.open && plan.controlSprite >= 0 && p->on_ground && !p->jetpack_on && sprite[p->i].xrepeat >= 32)
+        stepAside(*p, state, plan, switchGun, command);
     if (DUKE && rules::coop() && !plan.jump && plan.jumpTo < 0 && plan.crossing < 0) letGoOfRim(*p, plan.portal, command);
+    if (DUKE && rules::coop() && plan.jumpTo >= 0) landOn(*p, plan, command);
+    if (DUKE && rules::coop() && plan.dodging && !plan.jump && plan.jumpTo < 0 && p->on_ground && !p->jetpack_on && sprite[p->i].xrepeat >= 32
+        && sector[p->cursectnum].lotag != ST_1_ABOVE_WATER && sector[p->cursectnum].lotag != ST_2_UNDERWATER)
+        outrunAim(*p, state, plan, command);
+    if (DUKE && rules::coop() && !plan.jump && plan.jumpTo < 0) shunBoss(*p, command);
+    // Someone who waits for the opening in one has to stand close to it.
+    if (DUKE && rules::coop() && !plan.waitingForTransport && !plan.precise && !plan.open && !plan.jump && plan.jumpTo < 0
+        && plan.crossing < 0 && p->on_ground) shunGears(*p, command);
     bool edge = false;
-    if (!plan.takeFall && (plan.jumpTo < 0 || !DUKE || !rules::coop()))
-        edge = brakeAtHazard(*p, command, plan.portal == plan.shore ? -1 : plan.pool, plan.jetpackLanding);
+    // Don't fall out of a room while fighting or fetching something in it.
+    bool const staying = DUKE && rules::coop() && plan.portal < 0 && plan.pool < 0 && plan.crossing < 0 && plan.dashTo < 0
+        && (plan.targetId >= 0 || plan.objective >= 0 || plan.pickupSprite >= 0) && !plan.fleeing && plan.mineEscape < 0;
+    bool const leaping = DUKE && rules::coop() && !plan.takeFall && plan.jumpTo < 0 && !plan.jump && plan.crossing < 0
+        && crossHole(*p, state, plan, command, plan.portal == plan.shore ? -1 : plan.pool);
+    bool const minding = !leaping && !plan.takeFall && (plan.jumpTo < 0 || !DUKE || !rules::coop());
+    if (minding) edge = brakeAtHazard(*p, command, plan.portal == plan.shore ? -1 : plan.pool, plan.jetpackLanding, staying);
     if (DUKE && rules::coop() && p->on_ground && !plan.jump && plan.jumpTo < 0 && plan.crossing < 0 && plan.pool < 0 && !plan.takeFall
         && !plan.placeMine && plan.mineEscape < 0 && sector[p->cursectnum].lotag != ST_1_ABOVE_WATER && sector[p->cursectnum].lotag != ST_2_UNDERWATER
         && sprite[p->i].yrepeat >= 32 && !rules::spawnProtected(slot))
         dodgeBlasts(*p, slot, plan, command);
-    if (DUKE && rules::coop() && sprite[p->i].xrepeat < 34) makeRoomToGrow(*p, command);
+    if (DUKE && rules::coop() && sprite[p->i].xrepeat < 34) makeRoomToGrow(*p, state, command);
     if (!pistons.empty()) timePistons(*p, command);
+    if (DUKE && rules::coop()) leaveClosingDoor(*p, plan, command);
     if (DUKE && rules::coop()) dodgeSwingingDoor(*p, command);
     command.extbits = 1;
     command.bits = BIT(SK_RUN) | BIT(SK_AIMMODE);
@@ -10849,35 +16480,49 @@ input_t input(int slot)
         if (hit.wall >= 0 && wall[hit.wall].overpicnum == GLASS && distance(p->pos, { hit.x, hit.y, hit.z }) < 800.)
             command.bits |= BIT(SK_QUICK_KICK);
     }
+    if (plan.drinking && std::abs(turn) <= 96) command.bits |= BIT(SK_OPEN);
     bool const wallSwitch = plan.panelWall >= 0 && plan.controlTag > 0;
-    confirmControl(state);
+    confirmControl(state, *p);
     if (plan.open && (plan.controlSprite >= 0 || wallSwitch) && DUKE && rules::coop())
         for (auto const& other : slotStates)
             if ((wallSwitch ? other.plan.panelWall == plan.panelWall : other.plan.controlSprite == plan.controlSprite)
                 && currentTick - other.usedDoorAt < TickRate / 2)
                 panelClosed = false;
     if (plan.open && panelClosed && !p->toggle_key_flag && (!useDoor || (currentTick - state.usedDoorAt >= TickRate / 2
-        && std::abs(turn) <= 64 && reachableDoor(*p, doorWall, plan.doorSector, plan.controlSprite, plan.controlTag))))
+        && std::abs(turn) <= 64 && reachableDoor(*p, doorWall, plan.doorSector, plan.controlSprite, plan.controlTag)
+        && (plan.controlSprite < 0 || controlAhead(*p, plan.controlSprite)))))
     {
         command.bits |= BIT(SK_OPEN);
         state.usedDoorAt = currentTick;
         controlUsed(state);
-        if (plan.latching)
-        {
-            rememberControl(state, plan.controlTag);
-            if (DUKE && rules::coop() && plan.controlSprite >= 0 && switchAccessMask(sprite[plan.controlSprite]) <= 0)
-            {
-                state.pressed.sprite = plan.controlSprite;
-                state.pressed.picture = sprite[plan.controlSprite].picnum;
-                state.pressed.tag = plan.controlTag;
-                state.pressed.at = currentTick;
-            }
-        }
+        if (plan.latching) rememberControl(state, plan.controlTag), watchControl(state);
     }
     if (DUKE && rules::coop() && !plan.crouch && state.stuck >= 12 && (currentTick & 15) < 8 && hopFree(*p, command)) command.bits |= BIT(SK_JUMP);
+    if (DUKE && rules::coop() && !plan.crouch && hopOverSlime(*p, command))
+    {
+        command.bits |= BIT(SK_JUMP);
+        state.hoppedAt = currentTick;
+    }
+    bool swimDown = false;
     if (plan.jump && (p->jetpack_on || plan.jumpTo >= 0 || (currentTick & 7) > 2
         || (DUKE && rules::coop() && sector[p->cursectnum].lotag == ST_2_UNDERWATER && !pauseStroke(*p)))) command.bits |= BIT(SK_JUMP);
-    if ((plan.crouch && !standForPlank(*p, command)) || crouchForStomp) command.bits |= BIT(SK_CROUCH);
+    bool const levelling = plan.swimDepth != INT32_MAX && DUKE && validSector(p->cursectnum)
+        && sector[p->cursectnum].lotag == ST_2_UNDERWATER && state.stuck < 12;
+    if (plan.open && plan.controlSprite >= 0 && std::abs(turn) <= 96 && jumpForControl(*p, plan.controlSprite)) command.bits |= BIT(SK_JUMP);
+    if (levelling)
+    {
+        // Allow for the way it takes to come to a halt.
+        int64_t const speed = p->vel.z;
+        int64_t const depth = p->pos.z + speed * std::abs(speed) / 512;
+        command.bits &= ~(BIT(SK_JUMP) | BIT(SK_CROUCH));
+        if (depth > plan.swimDepth + 512) command.bits |= BIT(SK_JUMP);
+        swimDown = depth < plan.swimDepth - 512;
+    }
+    // The game waits for the key to be released before it accepts another jump.
+    if (DUKE && rules::coop() && p->on_ground && !p->jetpack_on && p->jumping_toggle && !p->jumping_counter
+        && validSector(p->cursectnum) && sector[p->cursectnum].lotag != ST_2_UNDERWATER) command.bits &= ~BIT(SK_JUMP);
+    if (levelling ? swimDown : (plan.crouch && !standForPlank(*p, command) && !sunkBelowDuct(*p, command)) || crouchForStomp)
+        command.bits |= BIT(SK_CROUCH);
     // A slime attached to the player is no longer an ordinary visible target.
     if (DUKE && rules::coop() && ((!canAttack && p->somethingonplayer >= 0)
         || (canAttack && std::abs(turn) <= 96 && distance(p->pos, target) < 768.)))
@@ -10888,6 +16533,10 @@ input_t input(int slot)
         command.bits |= BIT(SK_CROUCH);
         if (std::abs(turn) < 64 && pitch > -32) command.bits |= BIT(SK_QUICK_KICK);
     }
+    // The game neither changes weapons nor uses the medkit for as long as the key
+    // for a kick is held, or while the leg is still up.
+    if (DUKE && rules::coop() && (p->quick_kick || (underfoot < 0 && canAttack && plan.weapon >= 0 && plan.weapon != p->curr_weapon)))
+        command.bits &= ~BIT(SK_QUICK_KICK);
     if (plan.useMedkit && p->inv_amount[GET_FIRSTAID] > 0 && health < p->max_player_health)
     {
         if (!p->interface_toggle_flag) command.bits |= BIT(SK_MEDKIT);
@@ -10900,6 +16549,13 @@ input_t input(int slot)
     {
         if (!p->interface_toggle_flag) command.bits |= BIT(SK_JETPACK);
     }
+    // Treading on someone while the weapons change leaves the next one stuck. It
+    // only works again after changing to another one.
+    else if (DUKE && rules::coop() && p->last_weapon >= 0 && !p->weapon_pos && !p->kickback_pic && !p->knee_incs && !p->holster_weapon)
+    {
+        command.bits &= ~BIT(SK_FIRE);
+        if (!p->interface_toggle_flag) command.bits |= uint32_t((p->curr_weapon == KNEE_WEAPON ? PISTOL_WEAPON : KNEE_WEAPON) + 1) << SK_WEAPON_BITS;
+    }
     else if (plan.throwBomb)
     {
         bool const live = ownBomb(*p);
@@ -10910,7 +16566,10 @@ input_t input(int slot)
         {
             bool const covered = !plan.sprint || distance(p->pos, plan.approach) < 100.;
             bool const ready = !state.ambushAt || ambushReady(*p, currentTick - state.thrownAt);
-            if ((covered && ready && !inOwnBlast(*p, p->pos, p->cursectnum)) || currentTick - state.thrownAt > 6 * TickRate) command.bits |= BIT(SK_FIRE);
+            if ((covered && ready && !inOwnBlast(*p, p->pos, p->cursectnum))
+                // One which had to be left behind can stay there.
+                || (currentTick - state.thrownAt > 6 * TickRate && currentTick - state.thrownAt < 18 * TickRate
+                    && (health > ownBlastDamage(*p) + 20 || (state.alone && !ownBlastDamage(*p))))) command.bits |= BIT(SK_FIRE);
         }
         else if (p->curr_weapon != HANDBOMB_WEAPON)
         {
@@ -10938,19 +16597,25 @@ input_t input(int slot)
         // Cracks are not solid. The rocket goes off at the wall behind them.
         bool const crack = sprite[plan.blocker].picnum >= CRACK1 && sprite[plan.blocker].picnum <= CRACK4
             && distance(sprite[plan.blocker].xyz, { hit.x, hit.y, hit.z }) < 128.;
-        int const splash = p->curr_weapon == RPG_WEAPON ? g_rpgRadius : 0;
+        int const splash = p->curr_weapon == RPG_WEAPON ? g_rpgRadius
+            : DUKE && rules::coop() && p->curr_weapon == DEVISTATOR_WEAPON ? projectileSplashRadius(DEVISTATOR_WEAPON__STATIC, g_rpgRadius) : 0;
         bool const mine = splash && sprite[plan.blocker].picnum == TRIPBOMB && distance(sprite[plan.blocker].xyz, { hit.x, hit.y, hit.z }) < 600.
             && rocketClearance(*p, aim, look, splash);
         // Whatever else is in front of it has to go as well.
         bool const cover = DUKE && rules::coop() && breakableBlocker(plan.blocker) && breakableBlocker(hit.sprite);
-        if ((hit.sprite == plan.blocker || crack || mine || cover) && (!DUKE || !rules::coop() || launchClear(*p, splash, crack ? distance(p->pos, sprite[plan.blocker].xyz) - 200. : Unreachable)) && (!plan.rideShot || ridingOutOfSight(*p, plan.demolitionTarget)))
+        // A switch only gets one shot at a time, don't waste it on a gun still coming up.
+        bool const ready = !shootSwitch || (!p->weapon_pos && !p->kickback_pic && !p->holster_weapon);
+        if (ready && (hit.sprite == plan.blocker || crack || mine || cover) && (!DUKE || !rules::coop() || launchClear(*p, splash, crack ? distance(p->pos, sprite[plan.blocker].xyz) - 200. : Unreachable)) && (!plan.rideShot || ridingOutOfSight(*p, plan.demolitionTarget)))
         {
             command.bits |= BIT(SK_FIRE);
             if (shootSwitch)
             {
+                command.fvel = clamp(-p->vel.x / (64 * TICSPERFRAME), -BotRunInput, BotRunInput);
+                command.svel = clamp(-p->vel.y / (64 * TICSPERFRAME), -BotRunInput, BotRunInput);
+                state.asideUntil = currentTick;
                 state.usedDoorAt = currentTick;
                 controlUsed(state);
-                if (plan.latching) rememberControl(state, plan.controlTag);
+                if (plan.latching) rememberControl(state, plan.controlTag), watchControl(state);
             }
         }
     }
@@ -10967,39 +16632,108 @@ input_t input(int slot)
             && std::abs(turn - fix16_to_int(command.q16avel)) <= 16
             && std::abs(pitch - fix16_to_int(command.q16horz)) <= 6;
         int const splash = projectileSplashRadius(plan.weaponKind, g_rpgRadius);
+        bool const caught = DUKE && rules::coop() && (plan.weaponKind == FREEZE_WEAPON__STATIC || plan.weaponKind == SHRINKER_WEAPON__STATIC)
+            && (legsHidden || !boltClear(*p, target, plan.targetId));
+        // The crystal takes a moment to leave, and a rocket does as well.
+        bool const asleep = state.alone && untouchable(plan.targetId);
+        bool const unsteady = DUKE && rules::coop() && !p->kickback_pic && (splash || p->curr_weapon == SHRINKER_WEAPON)
+            && landingSpoilsShot(*p, p->curr_weapon == SHRINKER_WEAPON ? 14 : 6);
         // One crystal is enough.
         bool spare = true;
         if (DUKE && rules::coop() && p->curr_weapon == SHRINKER_WEAPON)
         {
-            if (p->kickback_pic) state.rayTarget = plan.targetId;
+            if (p->kickback_pic) state.rayTarget = plan.targetId, state.caughtBolts = state.blockedRay.ticks = 0;
             if (rayUnderway(*p, plan.targetId)) state.rayAt = currentTick;
             // The effect only shows a moment after the hit. Someone else next
             // to the target needs another one.
-            spare = !shrinkingEnemy(plan.targetId) && (plan.targetId != state.rayTarget || currentTick - state.rayAt > 8);
+            spare = !shrinkingEnemy(plan.targetId) && sprite[plan.targetId].xrepeat >= SmallestShrinkable && (plan.targetId != state.rayTarget || currentTick - state.rayAt > 8);
+            if (plan.targetId != state.rayTarget || (state.rayAt && currentTick - state.rayAt >= 3 * TickRate)) state.wakeShots = 0;
+            if (p->ammo_amount[SHRINKER_WEAPON] < state.crystals) ++state.wakeShots;
+            state.crystals = p->ammo_amount[SHRINKER_WEAPON];
+            // The first hit only wakes up a battlelord, so the second one has to follow at once. Don't waste more on that.
+            if (sprite[plan.targetId].statnum == STAT_ZOMBIEACTOR && plan.targetId == state.rayTarget && state.rayAt
+                && currentTick - state.rayAt < 3 * TickRate) spare = state.wakeShots == 1 && smallLord(plan.targetId);
         }
-        if ((aligned || canFinishAim) && spare && !delayExplosiveShot(*p, plan, splash)
+        // The crystal takes ten ticks to leave, which is plenty of time to turn. Where
+        // both of them will be by then is what matters, not where the bot looks now.
+        bool const windingUp = state.alone && p->curr_weapon == SHRINKER_WEAPON && !p->kickback_pic && spare && !unsteady && !asleep
+            && std::abs(turn) < 700 && visible(p->pos, p->cursectnum, target, targetSector) && crystalMiss(*p, plan.targetId, 11, command) < 500.;
+        if (windingUp) command.bits |= BIT(SK_FIRE);
+        else if ((aligned || canFinishAim) && spare && !delayExplosiveShot(*p, plan, splash)
             && visible(p->pos, p->cursectnum, target, targetSector)
             && (!DUKE || !rules::coop() || launchClear(*p, splash))
+            && !caught && !unsteady && !asleep
             && (floorAim || (rocketClearance(*p, aim, look, splash)
                 && visible(p->pos, p->cursectnum, aim, projectedSector)))
-            && !(splash && DUKE && rules::coop() && enemyAhead(*p, look, splash + 800.))) command.bits |= BIT(SK_FIRE);
-        if (splash && aligned && !p->kickback_pic && !p->weapon_pos && !(command.bits & BIT(SK_FIRE)))
+            && !(splash && DUKE && rules::coop() && enemyAhead(*p, look, splash))) command.bits |= BIT(SK_FIRE);
+        if (DUKE && rules::coop() && p->curr_weapon == RPG_WEAPON && p->on_ground && p->kickback_pic < 5 && enemyAhead(*p, look, g_rpgRadius))
+        {
+            // Let them come. Running towards them spoils the shot.
+            double const ax = sintable[(look + 512) & 2047] / 16384., ay = sintable[look & 2047] / 16384.;
+            double const ahead = (command.fvel - p->fric.x) * ax + (command.svel - p->fric.y) * ay;
+            if (ahead > 0.)
+            {
+                command.fvel -= int(ahead * ax);
+                command.svel -= int(ahead * ay);
+            }
+        }
+        if (splash && aligned && !asleep && !p->kickback_pic && !p->weapon_pos && !(command.bits & BIT(SK_FIRE)))
         {
             if (++state.heldFire >= 6) state.noLaunchUntil = currentTick + 2 * TickRate;
         }
+        else if (caught && aligned && !p->weapon_pos)
+        {
+            if (state.alone && p->curr_weapon == SHRINKER_WEAPON)
+            {
+                if (state.blockedRay.target != plan.targetId) state.blockedRay = { plan.targetId, 0, currentTick };
+                if (++state.blockedRay.ticks >= 3 * TickRate)
+                {
+                    state.blockedRay.ticks = 0;
+                    state.blockedRay.until = currentTick + 20 * TickRate;
+                }
+            }
+            // A commander won't stay behind it for long.
+            bool const flying = sprite[plan.targetId].picnum == COMMANDER || sprite[plan.targetId].picnum == COMMANDERSTAYPUT;
+            // Nor is there any use in waiting for it while strafing.
+            bool const standoff = ++state.caughtBolts >= 2 * TickRate;
+            if (++state.heldFire >= (flying && distance(p->pos, target) > 1500. ? 15 : 6) || standoff)
+            {
+                state.noBoltUntil = currentTick + (standoff ? 10 : flying ? 2 : 4) * TickRate;
+                if (standoff) state.caughtBolts = 0;
+                state.noBoltTarget = plan.targetId;
+            }
+        }
         else state.heldFire = 0;
-        // Launch from the spot which has just been checked, but keep moving
-        // while the weapon reloads.
-        if (splash && (command.bits & BIT(SK_FIRE)) && (!DUKE || !rules::coop() || !p->kickback_pic)) command.fvel = command.svel = 0;
+        // Launch from the spot which has just been checked. In co-op, the check
+        // allows for the way a running player covers in the meantime.
+        if (splash && (command.bits & BIT(SK_FIRE)) && (!DUKE || !rules::coop())) command.fvel = command.svel = 0;
     }
+    // The way ahead was only checked from this height.
+    if (DUKE && rules::coop() && (command.bits & BIT(SK_FIRE)) && (p->curr_weapon == RPG_WEAPON || p->curr_weapon == DEVISTATOR_WEAPON))
+        command.bits &= ~BIT(SK_JUMP);
     if (launching)
     {
-        command.fvel = command.svel = 0;
+        saveLaunch(*p, command);
+        if (!canAttack) command.fvel = command.svel = 0;
         command.bits &= ~BIT(SK_JUMP);
     }
-    if (DUKE && rules::coop() && plan.hiding && !canAttack) windUpInCover(*p, state.duel, command);
+    if (canAttack && state.alone) saveCrystal(*p, plan.targetId, command);
+    if (!plan.jump && plan.jumpTo < 0 && !plan.takeFall)
+        trailRocket(*p, p->on_ground || sector[p->cursectnum].lotag == ST_2_UNDERWATER, command);
+    if (leaping) driveLeap(*p, state, command);
+    if (DUKE && rules::coop() && plan.hiding && !canAttack) windUpInCover(*p, state, command);
+    if (DUKE && rules::coop() && !snipe(*p, state, plan, command)) strikeFromCover(*p, state, plan, command);
+    if (DUKE && state.alone) windUpAhead(*p, state, plan, command);
+    if (DUKE && rules::coop()) passRotors(*p, command);
     if (DUKE && rules::coop() && !plan.dash) passWires(*p, state, command);
+    // Whatever has changed the course in the meantime, such as a rocket to dodge,
+    // a deadly fall is worse.
+    if (minding && state.alone && !plan.jump) brakeAtHazard(*p, command, plan.portal == plan.shore ? -1 : plan.pool, plan.jetpackLanding, staying);
+    if (state.alone && !leaping) landShort(*p, command);
     if (DUKE && rules::coop()) flyDown(*p, state, edge, command);
+    if (DUKE && rules::coop()) flyAround(*p, state, command);
+    if (DUKE && rules::coop()) stayOverPool(*p, command);
+    if (DUKE && rules::coop()) fightFromDepths(*p, state, command);
     return command;
 }
 
@@ -11019,6 +16753,8 @@ void reset()
     hazardRegions.clear();
     pistons.clear();
     slotStates = {};
+    bossGround.reset();
+    std::fill(trails.begin(), trails.end(), Trail{});
     currentMask = currentTick = nextSnapshot = 0;
 }
 
