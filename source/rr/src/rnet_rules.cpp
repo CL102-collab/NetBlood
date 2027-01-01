@@ -89,6 +89,7 @@ std::map<std::string, Life> departed;
 std::vector<std::string> maps;
 size_t mapIndex = 0;
 uint32_t startedAt = 0, startedAtMap = 0, finishAt = 0, lastStateTick = 0;
+int16_t exitCountdown = 0, exitSound = -1;
 bool ending = false, restartAfter = false, watching = false, pendingCinema = false;
 bool cinemaRunning = false, levelExit = false;
 bool introPending = false;
@@ -421,6 +422,28 @@ bool spectating(int n) { return finiteLives() && validPlayer(n) && life[n].state
 unsigned giveUpProgress(int n) { return validPlayer(n) ? std::min(100u,life[n].hold*100u/(3u*TickRate)) : 0; }
 bool canHolster() { return !active() || coop() || teams() || (!dedicated() && !client() && !playback()) || settings.holster; }
 bool canChase() { return !active() || coop() || teams() || (!dedicated() && !client() && !playback()) || settings.chase; }
+// A boss may die while the player who ends the level for it lies on the floor.
+// The countdown then goes on for somebody who stands, sooner or later.
+static void handOverExit()
+{
+    if (!DUKE || !coop() || mapExitPending()) return;
+    auto const standing=[](int n) {
+        return usable(n) && (!finiteLives() || life[n].state==Alive) && sprite[g_player[n].ps->i].extra>0;
+    };
+    for (int n=0;n<MAXPLAYERS;++n)
+    {
+        if (!usable(n) || standing(n) || g_player[n].ps->timebeforeexit<=1) continue;
+        exitCountdown=g_player[n].ps->timebeforeexit; exitSound=g_player[n].ps->customexitsound;
+        g_player[n].ps->timebeforeexit=0;
+    }
+    for (int n=0;n<MAXPLAYERS && exitCountdown;++n)
+    {
+        if (!standing(n)) continue;
+        auto* p=g_player[n].ps;
+        if (!p->timebeforeexit) { p->timebeforeexit=exitCountdown; p->customexitsound=exitSound; }
+        exitCountdown=0;
+    }
+}
 bool canExitLevel()
 {
     if (!active() || !DUKE) return true;
@@ -591,7 +614,7 @@ void shutdown()
 }
 void mapStart()
 {
-    applySettings(); startedAt=rnet::tick(); ending=watching=pendingCinema=levelExit=false;
+    applySettings(); startedAt=rnet::tick(); exitCountdown=0; ending=watching=pendingCinema=levelExit=false;
     introPending=coop() && !RR && !REALITY && !DEER && ud.volume_number==3 && ud.level_number==0 && !ud.lockout;
     cinemaPending.fill(false); departed.clear();
     scores.fill(Score());
@@ -737,6 +760,12 @@ void cutsceneDone()
     else { std::vector<uint8_t> out; put32(out,cinemaSerial); send(-1,CinematicDone,out); }
     OSD_Printf("NET cinematic local_finished generation=%u\n",cinemaSerial);
 }
+void cutsceneSkip()
+{
+    if (!server() || !watching) return;
+    cinemaPending.fill(false);
+    pendingCinema=false; completeCinema();
+}
 bool cutsceneWaiting() { return active() && watching; }
 bool cinematicPlaying() { return cinemaRunning; }
 void levelEnded(bool mapExit)
@@ -790,6 +819,7 @@ void tick()
         for (int n=0;n<MAXPLAYERS;++n) if (connected(n)) { any=true; ready &= playing(n); }
         if (any && ready) { introPending=false; cutsceneBegin(); return; }
     }
+    handOverExit();
     if (finiteLives())
     {
         bool any=false, allOut=true, anyHuman=false, allHumansOut=true, changed=false;

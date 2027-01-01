@@ -1030,6 +1030,8 @@ void traceBotBenchmark(int baselineSlot, const std::array<BenchmarkFrags, 2>& fr
                 ud.pause_on = 0;
                 G_DoMoveThings();
             }
+            // There is nobody to watch the cutscene which some levels start with.
+            rules::cutsceneSkip();
             rules::tick();
             ototalclock = totalclock;
             if (!pendingError.empty()) botBenchmarkError(pendingError.c_str());

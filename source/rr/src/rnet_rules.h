@@ -84,6 +84,7 @@ const std::vector<std::string>& rotation();
 bool validMap(const std::string& map, bool requireRotation = true);
 void cutsceneBegin();
 void cutsceneDone();
+void cutsceneSkip(); // For everybody
 bool cutsceneWaiting();
 bool cinematicPlaying();
 // Implemented beside the legacy cinematic code, called only from graphical clients.
